@@ -136,7 +136,7 @@ func (a *app) modeText(ctx context.Context, f workflow.Freshness) string {
 		return bannerOffline
 	case cfg != nil && !cfg.HasCredentials(ctx):
 		return bannerNoLogin
-	case f.Mode == workflow.ModeLive:
+	case f.Mode == workflow.ModeLive && slices.ContainsFunc(f.Controllers, func(c workflow.ControllerFreshness) bool { return c.Refreshed }):
 		return bannerLive
 	}
 	return ""

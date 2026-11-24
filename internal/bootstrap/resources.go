@@ -101,17 +101,23 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
-	sshDialer, err := ssh.New(ssh.Options{
-		KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost,
-		Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
+	streams := c.transport
+	if streams == nil {
+		sshDialer, err := ssh.New(ssh.Options{
+			KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost,
+			Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
+		}
+		streams = transport.Retrying{Dialer: sshDialer, Retries: c.SSH.ConnectRetries}
 	}
 	d, err := connector.NewDialer(connector.Options{
 		Registry:    vendors.Builtin(),
 		Credentials: c.credentials(),
-		Transport:   transport.Retrying{Dialer: sshDialer, Retries: c.SSH.ConnectRetries},
+		Transport:   streams,
+		Recorder:    c.recorder,
+		Logger:      c.logger,
 		Port:        c.SSH.Port,
 		Timeout:     durationOr(c.SSH.CommandTimeout, 5*time.Minute),
 		// Large controllers print tens of megabytes of client detail.

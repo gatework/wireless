@@ -3,11 +3,15 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/gatework/expect/record"
+	"github.com/gatework/net-connector/transport"
 
 	nbootstrap "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/evidence"
@@ -32,6 +36,15 @@ type Options struct {
 	Environ []string
 	// Home is the user's home directory, for "~" and default locations.
 	Home string
+	// Transport, when set, replaces SSH for every device session. It is
+	// the seam that lets tests run the commands against a scripted
+	// controller (net-connector connectortest); production leaves it nil.
+	Transport transport.Dialer
+	// Recorder overrides the session transcript recorder; nil keeps the
+	// expect defaults (recording on).
+	Recorder *record.Recorder
+	// Logger receives the connector's session log; nil discards it.
+	Logger *slog.Logger
 }
 
 // file is the wireless.yml document.
@@ -98,6 +111,9 @@ type Config struct {
 	JournalDir string
 	netdisco   *inventory.NetdiscoConfig
 	env        map[string]string
+	transport  transport.Dialer
+	recorder   *record.Recorder
+	logger     *slog.Logger
 }
 
 // Load reads the configuration and credentials. A missing configuration
@@ -109,7 +125,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		path = nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}.Discover()
 	}
 	var f file
-	c := &Config{Models: diagnose.DefaultOptions()}
+	c := &Config{Models: diagnose.DefaultOptions(), transport: o.Transport, recorder: o.Recorder, logger: o.Logger}
 	if path != "" {
 		data, found, err := nbootstrap.ReadFile(ctx, path, !explicit)
 		if err != nil {

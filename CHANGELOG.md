@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `make scripted`：用 net-connector connectortest 的脚本化 H3C 控制器逐字节驱动整条 CLI（自动刷新、缓存命中、刷新失败回退与退避、踢下线、加黑名单并保存、黑名单一致性、watch 写轨迹）。暂经 go.work 运行、不纳入 `make check`：net-connector v0.10.3 的 `Session.Close` 不发送 `quit`，真机上会话会占住 VTY 直到超时，待含 `CloseContext` 的版本发布后再纳入。
+- `bootstrap.Options` 可注入传输、会话录像与日志（测试用；生产不设置）。
+
+### Fixed
+
+- 实时刷新失败时横幅仍显示"已实时刷新"。
+- 处置结果表的 MAC 列显示的是计划编号；结果状态未翻译成中文（netops 的状态名已改为 verified/satisfied 等）。
+
 ### Changed
 
 - 统一 gatework 目录布局：配置默认 `~/.gatework/wireless.yml`（凭据 `~/.gatework/.env`），缓存与快照默认 `~/.local/share/gatework/wireless/`。

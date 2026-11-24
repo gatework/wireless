@@ -104,7 +104,7 @@ var (
 	headSticky         = []string{"MAC", "控制器", "AP", "RSSI", "置信度", "依据"}
 	headTimeline       = []string{"时间", "事件", "从", "到", "信道", "RSSI"}
 	headPlan           = []string{"控制器", "MAC", "动作", "命令", "回读"}
-	headOutcome        = []string{"控制器", "MAC", "结果", "日志", "保存"}
+	headOutcome        = []string{"控制器", "MAC", "结果", "保存", "计划"}
 	headBlacklist      = []string{"MAC", "范围", "控制器"}
 )
 
@@ -120,6 +120,7 @@ const (
 	msgConflictPattern  = "  %s：%d 个 IP —— %s\n"
 	noteForeign         = "非本网常用网段（疑似私设/家用网段）"
 	noteBatch           = "%[2]d 个 MAC 同属 OUI %[1]s（同批设备）"
+	msgJournalAt        = "执行日志：%s\n"
 	msgTruncated        = "（显示前 %d 条，共 %d 条；--limit 0 显示全部）\n"
 	msgDidYouMean       = "是否想用子命令 %[2]s？例如：wireless %[2]s %[3]s（%[1]q 被当作查询文本）\n"
 	msgImportResult     = "读取 %d 台控制器，更新 %d 台，缓存目录 %s\n"
@@ -185,8 +186,9 @@ const (
 
 // outcomeWords name execution results.
 var outcomeWords = map[string]string{
-	"configuration_verified": "已生效并回读确认", "failed": "失败（未下发或前置条件不满足）",
-	"uncertain": "不确定（可能已下发，请人工核对）", "executing": "执行中断", "confirmed": "未开始",
+	"verified": "已生效并回读确认", "satisfied": "本就如此，未下发", "dry_run": "演练，未下发",
+	"failed": "失败（未下发或前置条件不满足）", "uncertain": "不确定（可能已下发，请人工核对）",
+	"executing": "执行中断", "planned": "未开始",
 }
 
 // kindWords name the object kinds of health subjects.

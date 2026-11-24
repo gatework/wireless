@@ -152,7 +152,7 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil && ctx.Err() == nil && len(outcomes) == 0 {
 		return err
 	}
-	return a.finishAction(ctx, cfg.JournalDir, outcomes, f.save && kind != action.KindKick)
+	return a.finishAction(ctx, cfg.JournalDir, plans, outcomes, f.save && kind != action.KindKick)
 }
 
 // operator names who runs the action, for the audit trail.
@@ -351,7 +351,13 @@ func (a *app) confirm(kind action.Kind, targets []wireless.Target, plans int, ye
 
 // finishAction reports every outcome. Anything not verified (or already
 // in effect) exits incomplete.
-func (a *app) finishAction(ctx context.Context, journalDir string, outcomes []ops.Outcome, save bool) error {
+func (a *app) finishAction(ctx context.Context, journalDir string, plans []*change.Plan[action.State], outcomes []ops.Outcome, save bool) error {
+	macs := make(map[string]wireless.MAC, len(plans))
+	for _, p := range plans {
+		if c, ok := action.Of(p); ok {
+			macs[p.Meta().ID] = c.MAC
+		}
+	}
 	t := newTable(headOutcome...)
 	rows := make([]outcomeJSON, 0, len(outcomes))
 	incomplete := false
@@ -365,20 +371,23 @@ func (a *app) finishAction(ctx context.Context, journalDir string, outcomes []op
 			}
 		}
 		incomplete = incomplete || !o.Succeeded()
-		row := outcomeJSON{Controller: o.Device, Plan: o.Plan, Commands: o.Record.Commands, Status: status, Saved: o.Saved}
+		row := outcomeJSON{Controller: o.Device, Plan: o.Plan, MAC: macs[o.Plan], Commands: o.Record.Commands, Status: status, Saved: o.Saved}
 		if !o.Succeeded() {
 			row.Diagnostics = o.Record.Diagnostics
 			row.Codes = o.Codes
 		}
-		t.add(o.Device.Label(), o.Plan, statusText(status), dash(journalDir), dash(note))
+		t.add(o.Device.Label(), macCell(macs[o.Plan]), statusText(status), dash(note), o.Plan)
 		rows = append(rows, row)
 	}
 	if a.json {
 		if err := a.emitJSON(rows); err != nil {
 			return err
 		}
-	} else if err := t.render(a.env.Stdout); err != nil {
-		return err
+	} else {
+		if err := t.render(a.env.Stdout); err != nil {
+			return err
+		}
+		a.printf(msgJournalAt, journalDir)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -394,6 +403,7 @@ func (a *app) finishAction(ctx context.Context, journalDir string, outcomes []op
 type outcomeJSON struct {
 	Controller  device.Device      `json:"controller"`
 	Plan        string             `json:"plan"`
+	MAC         wireless.MAC       `json:"mac,omitzero"`
 	Commands    []string           `json:"commands"`
 	Status      string             `json:"status"`
 	Saved       bool               `json:"saved,omitempty"`

@@ -3,6 +3,7 @@ module github.com/gatework/wireless
 go 1.26.0
 
 require (
+	github.com/gatework/expect v0.2.0
 	github.com/gatework/net-connector v0.10.3
 	github.com/gatework/netops v0.4.0
 	github.com/spf13/cobra v1.10.2
@@ -17,7 +18,6 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.10 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/gatework/expect v0.2.0 // indirect
 	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect

@@ -41,6 +41,9 @@ type Env struct {
 	// Interactive reports whether stdin is a terminal.
 	Interactive bool
 	Now         func() time.Time
+	// Configure, when set, adjusts the bootstrap options before the
+	// configuration loads; tests use it to inject a scripted transport.
+	Configure func(*bootstrap.Options)
 }
 
 // app holds global flags and lazily built resources for one invocation.
@@ -168,9 +171,13 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
-	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
+	opts := bootstrap.Options{
 		ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
-	})
+	}
+	if a.env.Configure != nil {
+		a.env.Configure(&opts)
+	}
+	cfg, err := bootstrap.Load(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
