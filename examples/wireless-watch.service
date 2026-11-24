@@ -15,7 +15,7 @@ Restart=on-failure
 RestartSec=30s
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/home/netops/.local/share/wireless
+ReadWritePaths=/home/netops/.local/share/gatework/wireless
 
 [Install]
 WantedBy=multi-user.target

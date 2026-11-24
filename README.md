@@ -27,7 +27,7 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 ## 配置
 
-复制 [examples/wireless.yml](examples/wireless.yml) 到 `~/.config/wireless/wireless.yml`。凭据放在同目录的 `.env` 中（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
+复制 [examples/wireless.yml](examples/wireless.yml) 到 `~/.gatework/wireless.yml`。凭据放在同目录的 `.env` 中（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
 
 ## 使用
 
@@ -60,7 +60,7 @@ wireless block list                      # 全网黑名单一致性
 通用参数：
 
 - `--snapshot DIR`：离线快照目录，只读导入本地缓存；
-- `--cache DIR`：本地缓存目录（默认 `~/.local/share/wireless/cache`）；
+- `--cache DIR`：本地缓存目录（默认 `~/.local/share/gatework/wireless/cache`）；
 - `--offline` / `--live`：只用缓存 / 忽略有效期强制刷新；
 - `--limit N`：列表最多 N 条（默认 50，0 为全部）；
 - `--verbose`：终端面板显示全部诊断项；

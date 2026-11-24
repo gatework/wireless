@@ -145,7 +145,7 @@ func resolve(p, home string) string {
 }
 
 func (c *Config) apply(f file, home string) error {
-	data := filepath.Join(home, ".local", "share", "wireless")
+	data := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
 	c.Snapshot = resolve(firstNonEmpty(c.env["WIRELESS_SNAPSHOT"], f.Snapshot), home)
 	c.CacheDir = resolve(firstNonEmpty(c.env["WIRELESS_CACHE"], f.Cache.Dir, filepath.Join(data, "cache")), home)
 	policy, err := cachePolicy(f.Cache)

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 统一 gatework 目录布局：配置默认 `~/.gatework/wireless.yml`（凭据 `~/.gatework/.env`），缓存与快照默认 `~/.local/share/gatework/wireless/`。
+
 ## [0.1.1] - 2026-11-20
 
 - 无线认证会话的 VLAN 过滤改用 `netops/set`。

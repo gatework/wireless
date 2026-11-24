@@ -242,7 +242,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 
 ## 7.1 本地缓存与自动刷新
 
-缓存目录默认是 `~/.local/share/wireless/cache`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
+缓存目录默认是 `~/.local/share/gatework/wireless/cache`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
 
 | 环节 | 规则 |
 | --- | --- |
