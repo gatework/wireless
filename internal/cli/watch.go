@@ -47,8 +47,8 @@ func (a *app) watchCommand() *cobra.Command {
 // their schedules until cancelled or rounds sampling runs are done. The
 // first sampling runs at once. Runs never overlap, every run is recorded,
 // and failures go to the event log and webhook.
-func (a *app) watch(ctx context.Context, interval time.Duration, rounds int) error {
-	cfg, err := a.config(ctx)
+func (a *app) watch(parent context.Context, interval time.Duration, rounds int) (result error) {
+	cfg, err := a.config(parent)
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (a *app) watch(ctx context.Context, interval time.Duration, rounds int) err
 	notify := ops.Notify{Publisher: bus, Tool: "wireless", OnError: func(err error) {
 		fmt.Fprintf(a.env.Stderr, msgEventUndelivered, failureText(err))
 	}}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	every, err := job.ParseSpec(fmt.Sprintf("@every %s", interval), cfg.Location)
 	if err != nil {
@@ -94,14 +94,19 @@ func (a *app) watch(ctx context.Context, interval time.Duration, rounds int) err
 	if err != nil {
 		return err
 	}
+	restore, err := quietWatchInput(a.env.Stdin)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, restore()) }()
 	s.RunNow(ctx, clients)
 	if ctx.Err() != nil {
-		return nil
+		return parent.Err()
 	}
 	if err := s.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
-	return nil
+	return parent.Err()
 }
 
 // watchRound collects dims (every dimension when nil) and reports the round

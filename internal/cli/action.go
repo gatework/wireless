@@ -120,11 +120,12 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil {
 		return err
 	}
-	a.renderPlans(plans)
-	if f.planOnly {
-		return nil
+	if f.planOnly || !a.json {
+		if err := a.renderPlans(plans); err != nil || f.planOnly {
+			return err
+		}
 	}
-	if err := a.confirm(kind, targets, len(plans), f.yes); err != nil {
+	if err := a.confirm(ctx, kind, targets, len(plans), f.yes); err != nil {
 		return err
 	}
 	dialer, err := cfg.Dialer(ctx)
@@ -316,34 +317,54 @@ func controllerDevice(c wireless.Controller) (device.Device, bool) {
 	return device.Device{ID: addr.String(), Name: c.Name, Mgmt: addr, Platform: h3c.Platform, Version: c.Version}, true
 }
 
-func (a *app) renderPlans(plans []*change.Plan[action.State]) {
-	a.printf(msgPlanTitle, len(plans))
-	t := newTable(headPlan...)
+type planRow struct {
+	Controller string   `json:"controller"`
+	MAC        string   `json:"mac"`
+	Action     string   `json:"action"`
+	Commands   []string `json:"commands"`
+	Readback   string   `json:"readback"`
+}
+
+func (a *app) renderPlans(plans []*change.Plan[action.State]) error {
+	rows := make([]planRow, 0, len(plans))
 	for _, p := range plans {
 		c, _ := action.Of(p)
-		cmds := make([]string, 0, len(p.Commands()))
+		row := planRow{Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
 		for _, cmd := range p.Commands() {
-			cmds = append(cmds, cmd.Display())
+			row.Commands = append(row.Commands, cmd.Display())
 		}
-		t.add(p.Target().Label(), c.MAC.H3C(), string(c.Action), strings.Join(cmds, " ; "), c.Script.Readback)
+		rows = append(rows, row)
 	}
-	_ = t.render(a.env.Stdout)
+	if a.json {
+		return a.emitJSON(rows)
+	}
+	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
+		return err
+	}
+	t := newTable(headPlan...)
+	for _, row := range rows {
+		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback)
+	}
+	return t.render(a.env.Stdout)
 }
 
 // confirm requires the operator to type the action and the MAC (one
 // station) or the number of plans (several), unless --yes.
-func (a *app) confirm(kind action.Kind, targets []wireless.Target, plans int, yes bool) error {
+func (a *app) confirm(ctx context.Context, kind action.Kind, targets []wireless.Target, plans int, yes bool) error {
 	want := strings.ToUpper(string(kind)) + " " + fmt.Sprint(plans)
 	if len(targets) == 1 {
 		want = strings.ToUpper(string(kind)) + " " + targets[0].MAC.H3C()
 	}
-	p := term.Prompt{In: a.env.Stdin, Out: a.env.Stdout, Interactive: a.env.Interactive}
+	p := term.Prompt{In: a.env.Stdin, Out: a.env.Stderr, Interactive: a.env.Interactive}
 	if !yes && !a.env.Interactive {
-		a.printf(msgNeedTTY)
+		fmt.Fprint(a.env.Stderr, msgNeedTTY)
 		return errAborted
 	}
-	if err := p.Confirm(fmt.Sprintf(msgConfirmLead, plans), want, yes); err != nil {
-		a.printf(msgAborted)
+	if err := p.ConfirmContext(ctx, fmt.Sprintf(msgConfirmLead, plans), want, yes); err != nil {
+		if !errors.Is(err, term.ErrAborted) {
+			return err
+		}
+		fmt.Fprint(a.env.Stderr, msgAborted)
 		return errAborted
 	}
 	return nil

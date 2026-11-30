@@ -83,7 +83,7 @@ func TestRun_queries(t *testing.T) {
 		{[]string{"block", "add", "192.0.2.10", "--plan"}, cli.ExitOK, []string{"wlan static-blacklist mac-address 0200-5e10-0001 ; return ; reset wlan client"}},
 		{[]string{"block", "add", "０２００－５ｅ１０－００ｆｆ", "--plan"}, cli.ExitOK, []string{"wlan static-blacklist mac-address 0200-5e10-00ff ; return"}},
 		{[]string{"block", "add", "5e10", "--plan"}, cli.ExitIncomplete, []string{"--all"}},
-		{[]string{"block", "add", "0200-5e10-0001"}, cli.ExitIncomplete, []string{"--yes"}},
+
 		{[]string{"192.0.2.10"}, cli.ExitOK, []string{"结论", "质量"}},
 		{[]string{"rf"}, cli.ExitOK, []string{"信道规划", "default-group"}},
 		{[]string{"roam"}, cli.ExitOK, []string{"没有漫游轨迹", "疑似粘滞"}},
@@ -101,6 +101,20 @@ func TestRun_queries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestActionOutputStreams(t *testing.T) {
+	t.Parallel()
+	src := snapshotRoot(t)
+	code, out, diag := run(t, "block", "add", "0200-5e10-0001", "--snapshot", src, "--json")
+	if code != cli.ExitIncomplete || out != "" || !strings.Contains(diag, "--yes") {
+		t.Fatalf("unconfirmed action: exit %d, stdout %q, stderr %q", code, out, diag)
+	}
+	code, out, diag = run(t, "kick", "192.0.2.10", "--snapshot", src, "--plan", "--json")
+	var doc struct{ Result []struct{ Commands []string } }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result) != 1 || len(doc.Result[0].Commands) == 0 {
+		t.Fatalf("plan: exit %d, stdout %q, stderr %q", code, out, diag)
 	}
 }
 
