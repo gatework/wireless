@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 
 	"github.com/spf13/cobra"
@@ -28,11 +29,14 @@ import (
 const (
 	ExitOK          = term.ExitOK
 	ExitIncomplete  = term.ExitError
+	ExitFindings    = term.ExitFindings
 	ExitError       = term.ExitUsage
 	ExitInterrupted = term.ExitInterrupted
 )
 
 // errNotFound marks a query that matched nothing; it exits 1.
+var errFindings = errors.New("cli: findings above threshold")
+
 var errNotFound = errors.New("cli: not found")
 
 // Env is the process context the command runs in.
@@ -48,6 +52,7 @@ type Env struct {
 
 // app holds global flags and lazily built resources for one invocation.
 type app struct {
+	invocation  *ncli.Invocation
 	env         Env
 	noSettings  bool
 	configPath  string
@@ -73,6 +78,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	}
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
+	a.invocation = ncli.Configure(root)
 	root.SetArgs(args)
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
@@ -83,10 +89,15 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return ExitOK
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return ExitInterrupted
+	case errors.Is(err, errFindings):
+		return ExitFindings
 	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, errAborted):
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
+		if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, syscall.EPIPE) {
+			return ExitIncomplete
+		}
 		return ExitError
 	}
 }
@@ -112,10 +123,7 @@ func (a *app) root() *cobra.Command {
 			return err
 		},
 	}
-	root.Version = "(devel)"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		root.Version = info.Main.Version
-	}
+	root.Version = ncli.Version()
 	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 		switch name {
 		case "config":
@@ -246,11 +254,10 @@ func (a *app) selects(host, name string) bool {
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present
 // whenever the result was computed from the cache.
 func (a *app) emitJSON(v any) error {
-	doc := struct {
-		Freshness *workflow.Freshness `json:"freshness,omitempty"`
-		Result    any                 `json:"result"`
-	}{a.fresh, v}
-	return term.WriteJSON(a.env.Stdout, doc)
+	if a.fresh == nil {
+		return a.invocation.WriteResult(v, nil)
+	}
+	return a.invocation.WriteResult(v, a.fresh)
 }
 
 func (a *app) printf(format string, args ...any) {

@@ -137,11 +137,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
 	}
-	envConfig := c.Path
-	if !o.NoSettings && envConfig == "" {
-		envConfig = settings.ConfigPath()
-	}
-	env, err := nbootstrap.LoadEnv(ctx, nbootstrap.ResolvePath(o.EnvPath, ".", o.Home), envConfig, process)
+	env, err := settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
 	if err != nil {
 		return nil, err
 	}

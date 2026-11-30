@@ -38,7 +38,6 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 	shortCacheRefresh = "刷新已过有效期的数据（--all 全部刷新）"
 	shortCacheImport  = "把离线快照目录导入本地缓存（只读来源，较新者胜）"
 	shortCachePrune   = "清理中断写入留下的临时目录"
-	shortHelp         = "查看帮助"
 	shortBlock        = "静态黑名单：add / remove / list"
 	shortBlockAdd     = "加入静态黑名单（MAC/IP/账号，默认全网所有 AC）"
 	shortBlockDel     = "移出静态黑名单（MAC/IP/账号，默认全网所有 AC）"
@@ -76,8 +75,6 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 	flagRefreshAll = "忽略有效期，刷新全部维度"
 	flagDetail     = "逐条列出每个发现（默认按规则汇总）"
 	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 1"
-	flagHelp       = "查看帮助"
-	flagVersion    = "显示版本"
 )
 
 // Table headers.

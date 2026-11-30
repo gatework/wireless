@@ -225,7 +225,7 @@ func TestCacheImportOutputFailure(t *testing.T) {
 			Home: t.TempDir(), Stdout: writer, Stderr: &diag,
 		})
 		_ = writer.Close()
-		if code != cli.ExitError || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
+		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
 			t.Errorf("flags %v: exit %d, stderr %q", format, code, diag.String())
 		}
 	}
@@ -295,7 +295,7 @@ func TestRun_cacheLifecycle(t *testing.T) {
 	if code, _, errOut := env("find", ""); code != cli.ExitError || !strings.Contains(errOut, "查询内容为空") {
 		t.Errorf("empty query: %d %s", code, errOut)
 	}
-	if code, _, _ := env("health", "--fail-on", "medium"); code != cli.ExitIncomplete {
+	if code, _, _ := env("health", "--fail-on", "medium"); code != cli.ExitFindings {
 		t.Errorf("fail-on exit = %d", code)
 	}
 	if code, out, _ := env("conflicts"); code != cli.ExitOK || !strings.Contains(out, "两 MAC 反复互抢") && !strings.Contains(out, "偶发") {

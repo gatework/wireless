@@ -75,10 +75,13 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 	if err != nil {
 		return err
 	}
-	n := 0
+	n, failed := 0, 0
 	clients := job.Job{Name: jobClients, Spec: every, Timeout: 2 * interval, Run: func(ctx context.Context) (string, error) {
 		n++
 		summary, err := a.watchRound(ctx, n, []evidence.Dimension{wireless.DimensionClients}, notify)
+		if err != nil && ctx.Err() == nil {
+			failed++
+		}
 		if rounds > 0 && n >= rounds {
 			cancel()
 		}
@@ -95,13 +98,29 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 		return err
 	}
 	s.RunNow(ctx, clients)
-	if ctx.Err() != nil {
-		return parent.Err()
+	if ctx.Err() == nil {
+		if err := s.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
 	}
-	if err := s.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return err
+	return a.finishWatch(parent, n, failed)
+}
+
+func (a *app) finishWatch(ctx context.Context, rounds, failed int) error {
+	status := job.StatusSucceeded
+	var err error
+	switch {
+	case ctx.Err() != nil:
+		status, err = job.StatusCancelled, ctx.Err()
+	case failed > 0:
+		status, err = job.StatusFailed, errIncomplete
 	}
-	return parent.Err()
+	if a.json {
+		if writeErr := a.emitJSON(map[string]any{"status": status, "rounds": rounds, "failed": failed}); writeErr != nil {
+			return writeErr
+		}
+	}
+	return err
 }
 
 // watchRound collects dims (every dimension when nil) and reports the round
