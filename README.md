@@ -59,6 +59,7 @@ wireless block list                      # 全网黑名单一致性
 
 通用参数：
 
+- `--settings FILE` 指定运行设置，兼容旧名 `--config`。
 - `--snapshot DIR`：离线快照目录，只读导入本地缓存；
 - `--cache-dir DIR`：本地缓存目录（默认 `~/.local/share/wireless/cache`）；
 - `--offline` / `--live`：只用缓存 / 忽略有效期强制刷新；

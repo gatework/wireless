@@ -83,14 +83,7 @@ func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wirel
 // noClient explains a query that matched no associated station: show
 // what did match, such as a stale authentication session.
 func (a *app) noClient(q wireless.Query, r wireless.Result) error {
-	if a.json {
-		return a.emitJSON(r)
-	}
-	if r.Empty() {
-		a.printf(msgNotFound, q.String())
-		return errNotFound
-	}
-	if err := a.renderResult(r); err != nil {
+	if err := a.writeMatches(q, r); err != nil {
 		return err
 	}
 	return errNotFound

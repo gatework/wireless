@@ -28,20 +28,30 @@ func (a *app) findCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r := ix.Find(q)
-			if a.json {
-				return a.emitJSON(r)
-			}
-			if r.Empty() {
-				a.printf(msgNotFound, q.String())
-				return errNotFound
-			}
-			return a.renderResult(r)
+			return a.writeMatches(q, ix.Find(q))
 		},
 	}
 }
 
+// writeMatches preserves the lookup outcome across text and JSON output.
+func (a *app) writeMatches(q wireless.Query, r wireless.Result) error {
+	if a.json {
+		if err := a.emitJSON(r); err != nil {
+			return err
+		}
+	} else if r.Empty() {
+		a.printf(msgNotFound, q.String())
+	} else {
+		return a.renderResult(r)
+	}
+	if r.Empty() {
+		return errNotFound
+	}
+	return nil
+}
+
 func (a *app) renderResult(r wireless.Result) error {
+	conflicts := groupConflicts(r.Conflicts)
 	sections := []struct {
 		title string
 		n     int
@@ -50,7 +60,7 @@ func (a *app) renderResult(r wireless.Result) error {
 		{msgSectionClients, len(r.Clients), clientsTable(r.Clients)},
 		{msgSectionOrphans, len(r.Sessions), sessionsTable(r.Sessions)},
 		{msgSectionAPs, len(r.APs), apsTable(r.APs)},
-		{msgSectionConfl, len(groupConflicts(r.Conflicts)), conflictsTable(groupConflicts(r.Conflicts))},
+		{msgSectionConfl, len(conflicts), conflictsTable(conflicts)},
 		{msgSectionBlocked, len(r.Blocked), blockedTable(r.Blocked)},
 	}
 	first := true

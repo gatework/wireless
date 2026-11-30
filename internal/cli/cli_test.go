@@ -104,6 +104,17 @@ func TestRun_queries(t *testing.T) {
 	}
 }
 
+func TestLookupMissingJSON(t *testing.T) {
+	t.Parallel()
+	root := snapshotRoot(t)
+	for _, args := range [][]string{{"nobody-here"}, {"find", "nobody-here"}, {"client", "nobody-here"}} {
+		code, out, _ := run(t, append(args, "--json", "--snapshot", root)...)
+		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) {
+			t.Errorf("%v: exit %d, JSON %q", args, code, out)
+		}
+	}
+}
+
 func TestRun_findJSON(t *testing.T) {
 	t.Parallel()
 	code, out, _ := run(t, "find", "alice", "--json", "--snapshot", snapshotRoot(t))
@@ -243,6 +254,9 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		if got, ok := doc.Result[tc.key]; !ok || got != tc.want {
 			t.Errorf("%v: result = %v", tc.args, doc.Result)
 		}
+	}
+	if code, body, diag := env("cache", "refresh", "--offline", "--all", "--json"); code != cli.ExitError || body != "" || !strings.Contains(diag, "离线") {
+		t.Errorf("offline forced refresh: exit %d, stdout %q, stderr %q", code, body, diag)
 	}
 	// No flag needed afterwards; nothing is imported again.
 	code, again, errOut := env("summary")

@@ -19,6 +19,7 @@ import (
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 )
 
@@ -68,6 +69,9 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
+	}
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		return workflow.Collected{}, bootstrap.ErrOffline
 	}
 	targets, err := cfg.Targets(ctx, a.controllers)
 	if err != nil {

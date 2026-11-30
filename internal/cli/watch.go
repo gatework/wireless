@@ -52,6 +52,9 @@ func (a *app) watch(ctx context.Context, interval time.Duration, rounds int) err
 	if err != nil {
 		return err
 	}
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		return bootstrap.ErrOffline
+	}
 	if interval == 0 {
 		interval = cfg.Watch.Interval
 	}

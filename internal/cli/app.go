@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/gatework/netops/term"
 
@@ -19,15 +21,12 @@ import (
 	"github.com/gatework/wireless/internal/workflow"
 )
 
-// Version is the release of the command.
-const Version = "0.3.1"
-
 // Exit codes.
 const (
-	ExitOK          = 0
-	ExitIncomplete  = 1
-	ExitError       = 2
-	ExitInterrupted = 130
+	ExitOK          = term.ExitOK
+	ExitIncomplete  = term.ExitError
+	ExitError       = term.ExitUsage
+	ExitInterrupted = term.ExitInterrupted
 )
 
 // errNotFound marks a query that matched nothing; it exits 1.
@@ -91,10 +90,11 @@ func Run(ctx context.Context, args []string, env Env) int {
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use: "wireless [IP|MAC|账号|AP名]", Short: shortRoot, Long: longRoot,
-		SilenceUsage: true, SilenceErrors: true, Version: Version,
+		SilenceUsage: true, SilenceErrors: true,
 		// Anything that is not a subcommand is a lookup: the most common
 		// question needs no command to remember.
-		Args: cobra.ArbitraryArgs,
+		Args:              cobra.ArbitraryArgs,
+		PersistentPreRunE: validateCounts,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
@@ -108,16 +108,29 @@ func (a *app) root() *cobra.Command {
 			return err
 		},
 	}
+	root.Version = "(devel)"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		root.Version = info.Main.Version
+	}
+	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		switch name {
+		case "config":
+			return "settings"
+		case "cache":
+			return "cache-dir"
+		default:
+			return pflag.NormalizedName(name)
+		}
+	})
 	f := root.PersistentFlags()
-	f.StringVar(&a.configPath, "config", "", flagConfig)
+	f.StringVar(&a.configPath, "settings", "", flagConfig)
 	f.StringVar(&a.envPath, "env-file", "", flagEnvFile)
 	f.StringVar(&a.snapshot, "snapshot", "", flagSnapshot)
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	f.BoolVar(&a.live, "live", false, flagLive)
 	f.BoolVar(&a.offline, "offline", false, flagOffline)
+	root.MarkFlagsMutuallyExclusive("offline", "live")
 	f.StringVar(&a.cacheDir, "cache-dir", "", flagCache)
-	f.StringVar(&a.cacheDir, "cache", "", flagCache)
-	_ = f.MarkHidden("cache")
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVarP(&a.controllers, "controller", "c", nil, flagController)
@@ -141,6 +154,23 @@ func (a *app) root() *cobra.Command {
 	return root
 }
 
+// validateCounts runs before any command reads the cache or opens a controller.
+func validateCounts(cmd *cobra.Command, _ []string) error {
+	flags := cmd.Flags()
+	for _, name := range []string{"limit", "parallel", "rounds", "days", "top"} {
+		if flags.Changed(name) {
+			value, err := flags.GetInt(name)
+			if err != nil {
+				return err
+			}
+			if value < 0 {
+				return fmt.Errorf("--%s 必须大于或等于 0", name)
+			}
+		}
+	}
+	return nil
+}
+
 // lookup answers a bare query: one associated station gets its full
 // panel, several get a table, nothing gets a hint.
 func (a *app) lookup(ctx context.Context, text string) error {
@@ -156,15 +186,11 @@ func (a *app) lookup(ctx context.Context, text string) error {
 	if len(r.Clients) == 1 && !a.json {
 		return a.showClients(ctx, ix, r.Clients, defaultSince)
 	}
-	if a.json {
-		return a.emitJSON(r)
-	}
-	if r.Empty() {
-		a.printf(msgNotFound, q.String())
+	err = a.writeMatches(q, r)
+	if !a.json && errors.Is(err, errNotFound) {
 		a.printf(msgLookupHint)
-		return errNotFound
 	}
-	return a.renderResult(r)
+	return err
 }
 
 func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
@@ -234,6 +260,8 @@ func errText(err error) string {
 		return errEmptyQuery
 	case errors.Is(err, wireless.ErrInvalidMAC):
 		return errInvalidMAC
+	case errors.Is(err, bootstrap.ErrOffline):
+		return "离线模式下无法连接控制器，请使用在线模式执行此操作"
 	case errors.Is(err, bootstrap.ErrCredentials):
 		return errNoLogin
 	case errors.Is(err, bootstrap.ErrConfig):

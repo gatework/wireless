@@ -25,8 +25,12 @@ import (
 	"github.com/gatework/wireless/adapter/sightings"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/health"
+	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/vendors/h3c"
 )
+
+// ErrOffline reports a device connection requested in offline mode.
+var ErrOffline = errors.New("bootstrap: offline mode prevents device connections")
 
 // ErrCredentials reports missing device credentials.
 var ErrCredentials = errors.New("bootstrap: device username and password required (NC_H3C_WIRELESS_USERNAME/PASSWORD or NC_DEVICE_USERNAME/PASSWORD)")
@@ -98,6 +102,9 @@ func (c *Config) Redactor(ctx context.Context) secret.Redactor {
 // credentials and SSH settings. Host keys are checked strictly unless
 // configured otherwise.
 func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
+	if c.Cache.Mode == workflow.ModeOffline {
+		return nil, ErrOffline
+	}
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
@@ -150,7 +157,7 @@ func (c *Config) Targets(ctx context.Context, selectors []string) ([]device.Devi
 		static = append(static, device.Device{Name: e.Name, Mgmt: addr, Platform: h3c.Platform})
 	}
 	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: static}}
-	if c.netdisco != nil {
+	if c.netdisco != nil && c.Cache.Mode != workflow.ModeOffline {
 		nd := *c.netdisco
 		nd.URL = firstNonEmpty(nd.URL, c.env["ND_URL"])
 		if len(nd.Platforms) == 0 {

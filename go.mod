@@ -3,9 +3,10 @@ module github.com/gatework/wireless
 go 1.26.0
 
 require (
-	github.com/gatework/net-connector v0.12.0
-	github.com/gatework/netops v0.5.3
+	github.com/gatework/net-connector v0.12.1
+	github.com/gatework/netops v0.5.4
 	github.com/spf13/cobra v1.10.2
+	github.com/spf13/pflag v1.1.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
@@ -32,7 +33,6 @@ require (
 	github.com/pkg/sftp v1.13.12 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
-	github.com/spf13/pflag v1.1.0 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

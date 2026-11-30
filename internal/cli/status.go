@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 )
 
@@ -123,6 +124,9 @@ func (a *app) cacheCommand() *cobra.Command {
 				return err
 			}
 			if all {
+				if cfg.Cache.Mode == workflow.ModeOffline {
+					return bootstrap.ErrOffline
+				}
 				cfg.Cache.Mode = workflow.ModeLive
 			}
 			captures, err := a.selectedCaptures(cmd.Context(), cfg, nil)
