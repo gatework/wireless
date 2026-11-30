@@ -54,7 +54,6 @@ func run(t *testing.T, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := cli.Run(t.Context(), args, cli.Env{
 		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, Home: t.TempDir(),
-		Environ: []string{"WIRELESS_CONFIG=" + filepath.Join(t.TempDir(), "absent.yml")},
 	})
 	return code, out.String(), errOut.String()
 }
@@ -240,7 +239,6 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		var out, errOut bytes.Buffer
 		code := cli.Run(t.Context(), args, cli.Env{
 			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, Home: home,
-			Environ: []string{"WIRELESS_CONFIG=" + filepath.Join(home, "absent.yml")},
 		})
 		return code, out.String(), errOut.String()
 	}
@@ -280,6 +278,14 @@ func TestRun_cacheLifecycle(t *testing.T) {
 	if code, out, _ := env("status"); code != cli.ExitOK || !strings.Contains(out, "AC-1") || !strings.Contains(out, "天前") {
 		t.Errorf("status: %d\n%s", code, out)
 	}
+	code, body, diag := env("status", "--json")
+	var status struct {
+		Result struct{ Controllers []struct{ Name string } }
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(body), &status) != nil || len(status.Result.Controllers) != 1 || status.Result.Controllers[0].Name != "AC-1" {
+		t.Fatalf("cached JSON status: exit %d, stdout %q, stderr %q", code, body, diag)
+	}
+
 	if code, _, errOut := env("summary", "-c", "nope"); code != cli.ExitIncomplete || !strings.Contains(errOut, "可选：AC-1") {
 		t.Errorf("no match: %d %s", code, errOut)
 	}

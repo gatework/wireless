@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -23,6 +24,7 @@ var ErrConfig = nbootstrap.ErrConfig
 
 // Options locates the configuration.
 type Options struct {
+	NoSettings bool
 	// ConfigPath is an explicit wireless.yml; empty means discovery.
 	ConfigPath string
 	// EnvPath is an explicit credentials file; empty means the .env next
@@ -123,25 +125,23 @@ type Config struct {
 // file is not an error when it was discovered rather than named.
 func Load(ctx context.Context, o Options) (*Config, error) {
 	process := nbootstrap.Environ(o.Environ)
-	path, explicit := o.ConfigPath, o.ConfigPath != ""
-	if !explicit {
-		path = nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}.Discover()
+	settings := nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}
+	document, err := settings.ReadSettings(ctx, o.ConfigPath, o.NoSettings)
+	if err != nil {
+		return nil, err
 	}
 	var f file
-	c := &Config{Models: diagnose.DefaultOptions()}
-	if path != "" {
-		data, found, err := nbootstrap.ReadFile(ctx, path, !explicit)
-		if err != nil {
-			return nil, fmt.Errorf("bootstrap: read %s: %w", path, err)
-		}
-		if found {
-			if err := nbootstrap.DecodeYAML(data, &f); err != nil {
-				return nil, fmt.Errorf("bootstrap: %s: %w", path, err)
-			}
-			c.Path = path
+	c := &Config{Models: diagnose.DefaultOptions(), Path: document.Path}
+	if document.Path != "" {
+		if err := nbootstrap.DecodeYAML(document.Body, &f); err != nil {
+			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
 	}
-	env, err := nbootstrap.LoadEnv(ctx, o.EnvPath, c.Path, process)
+	envConfig := c.Path
+	if !o.NoSettings && envConfig == "" {
+		envConfig = settings.ConfigPath()
+	}
+	env, err := nbootstrap.LoadEnv(ctx, nbootstrap.ResolvePath(o.EnvPath, ".", o.Home), envConfig, process)
 	if err != nil {
 		return nil, err
 	}
@@ -156,17 +156,27 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 // environment over the credentials file.
 func (c *Config) Env(name string) string { return c.env[name] }
 
-func resolve(p, home string) string {
-	if p == "" {
-		return ""
+// dataDir preserves an existing legacy installation until the shared root exists.
+func dataDir(home string) string {
+	current := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
+	if current != "" {
+		if _, err := os.Stat(current); os.IsNotExist(err) {
+			legacy := filepath.Join(home, ".local", "share", "wireless")
+			if info, err := os.Stat(legacy); err == nil && info.IsDir() {
+				return legacy
+			}
+		}
 	}
-	return nbootstrap.ResolvePath(p, ".", home)
+	return current
 }
 
 func (c *Config) apply(f file, home string) error {
-	data := filepath.Join(home, ".local", "share", "wireless")
-	c.Snapshot = resolve(firstNonEmpty(c.env["WIRELESS_SNAPSHOT"], f.Snapshot), home)
-	c.CacheDir = resolve(firstNonEmpty(c.env["WIRELESS_CACHE"], f.Cache.Dir, filepath.Join(data, "cache")), home)
+	data := dataDir(home)
+	yamlPath := func(p string) string {
+		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
+	}
+	c.Snapshot = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_SNAPSHOT"], ".", home), yamlPath(f.Snapshot))
+	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
 		return err
@@ -205,11 +215,16 @@ func (c *Config) apply(f file, home string) error {
 	}
 	c.History = time.Duration(max(f.HistoryDays, 0)) * 24 * time.Hour
 	c.Controllers, c.SSH = f.Controllers, f.SSH
-	c.PolicyPath = resolve(f.Policy, home)
-	c.JournalDir = resolve(firstNonEmpty(f.Journal, filepath.Join(data, "actions")), home)
+	c.SSH.KnownHosts = yamlPath(f.SSH.KnownHosts)
+	c.PolicyPath = yamlPath(f.Policy)
+	c.JournalDir = firstNonEmpty(yamlPath(f.Journal), filepath.Join(data, "actions"))
 	c.netdisco = f.Netdisco
+	if c.netdisco != nil {
+		c.netdisco.CacheDirectory = yamlPath(c.netdisco.CacheDirectory)
+		c.netdisco.DBSSLRootCert = yamlPath(c.netdisco.DBSSLRootCert)
+	}
 	c.DataDir = data
-	w, err := watchConfig(f.Watch, c.Location, data, home)
+	w, err := watchConfig(f.Watch, c.Location, data, yamlPath)
 	if err != nil {
 		return err
 	}
@@ -250,4 +265,10 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// ValidateSettings checks the wireless YAML schema without opening resources.
+func ValidateSettings(body []byte) error {
+	var f file
+	return nbootstrap.DecodeYAML(body, &f)
 }

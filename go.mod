@@ -3,13 +3,13 @@ module github.com/gatework/wireless
 go 1.26.0
 
 require (
-	github.com/gatework/net-connector v0.13.0
-	github.com/gatework/netops v0.7.0
+	github.com/gatework/expect v0.4.2
+	github.com/gatework/net-connector v0.13.1
+	github.com/gatework/netops v0.10.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0
 )
@@ -19,7 +19,6 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.10 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/gatework/expect v0.4.2 // indirect
 	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
@@ -37,4 +36,5 @@ require (
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )

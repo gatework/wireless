@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/expect/record"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 
@@ -88,11 +89,87 @@ func TestLoad_rejects(t *testing.T) {
 
 func TestDialer_requiresCredentials(t *testing.T) {
 	t.Parallel()
-	cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Environ: []string{"WIRELESS_CONFIG=" + filepath.Join(t.TempDir(), "none.yml")}})
+	cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Home: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cfg.Dialer(t.Context()); !errors.Is(err, bootstrap.ErrCredentials) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestLoadPathsAndPrecedence(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "wireless.yml")
+	write(t, cfg, "snapshot: snapshots\ncache: {dir: captures}\npolicy: policy.yml\njournal: actions\nssh: {known_hosts: hosts}\n", 0600)
+	load := func(o bootstrap.Options) *bootstrap.Config {
+		t.Helper()
+		o.Home = home
+		c, err := bootstrap.Load(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	o := bootstrap.Options{ConfigPath: cfg}
+	c := load(o)
+	if c.Snapshot != filepath.Join(dir, "snapshots") || c.CacheDir != filepath.Join(dir, "captures") || c.PolicyPath != filepath.Join(dir, "policy.yml") || c.JournalDir != filepath.Join(dir, "actions") || c.SSH.KnownHosts != filepath.Join(dir, "hosts") {
+		t.Fatal("YAML paths did not resolve beside settings")
+	}
+	write(t, filepath.Join(dir, ".env"), "WIRELESS_CACHE=from-dotenv\n", 0600)
+	if got := load(o).CacheDir; got != "from-dotenv" {
+		t.Fatal(got)
+	}
+	o.Environ = []string{"WIRELESS_CACHE=from-process"}
+	if got := load(o).CacheDir; got != "from-process" {
+		t.Fatal(got)
+	}
+	legacy := filepath.Join(home, ".local", "share", "wireless")
+	current := filepath.Join(home, ".local", "share", "gatework", "wireless")
+	o = bootstrap.Options{NoSettings: true}
+	for _, tc := range []struct{ create, want string }{{"", current}, {legacy, legacy}, {current, current}} {
+		if tc.create != "" {
+			if err := os.MkdirAll(tc.create, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := load(o).CacheDir; got != filepath.Join(tc.want, "cache") {
+			t.Fatal(got)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gatework"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(home, ".gatework", ".env"), "WIRELESS_CACHE=home-dotenv\n", 0600)
+	if got := load(bootstrap.Options{}).CacheDir; got != "home-dotenv" {
+		t.Fatal(got)
+	}
+	if got := load(o).CacheDir; got != filepath.Join(current, "cache") {
+		t.Fatal(got)
+	}
+}
+
+func TestLiveRecorderUsesMergedEnvironment(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "wireless.yml")
+	write(t, path, "{}", 0600)
+	write(t, filepath.Join(home, ".env"), "NC_DEVICE_USERNAME=u\nNC_DEVICE_PASSWORD=p\nEXPECT_RECORD=invalid\n", 0600)
+	options := bootstrap.Options{Home: home, ConfigPath: path}
+	dial := func() error {
+		cfg, err := bootstrap.Load(t.Context(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = cfg.Dialer(t.Context())
+		return err
+	}
+	if err := dial(); !errors.Is(err, record.ErrConfig) {
+		t.Fatalf("dialer error = %v", err)
+	}
+	options.Environ = []string{"EXPECT_RECORD=off"}
+	if err := dial(); err != nil {
+		t.Fatal(err)
 	}
 }

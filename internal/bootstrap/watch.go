@@ -31,7 +31,7 @@ type Watch struct {
 	WebhookMinSeverity assess.Severity
 }
 
-func watchConfig(f watchFile, loc *time.Location, data, home string) (Watch, error) {
+func watchConfig(f watchFile, loc *time.Location, data string, yamlPath func(string) string) (Watch, error) {
 	w := Watch{Interval: f.Interval, Webhook: f.Events.Webhook, WebhookMinSeverity: assess.SeverityMedium}
 	if w.Interval == 0 {
 		w.Interval = 2 * time.Minute
@@ -51,7 +51,7 @@ func watchConfig(f watchFile, loc *time.Location, data, home string) (Watch, err
 	case "":
 		w.EventFile = filepath.Join(data, "events.jsonl")
 	default:
-		w.EventFile = resolve(f.Events.File, home)
+		w.EventFile = yamlPath(f.Events.File)
 	}
 	if f.Events.MinSeverity != "" {
 		s, err := assess.ParseSeverity(f.Events.MinSeverity)

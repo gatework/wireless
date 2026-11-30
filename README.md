@@ -29,6 +29,10 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 复制 [examples/wireless.yml](examples/wireless.yml) 到 `~/.gatework/wireless.yml`。凭据放在同目录的 `.env` 中（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
 
+YAML 中的相对路径以配置文件所在目录为基准。进程环境变量优先于凭据文件中的同名值；`WIRELESS_CACHE` 和 `WIRELESS_SNAPSHOT` 优先于 YAML，变量中的相对路径以工作目录为基准。可用 `--env-file` 指定凭据文件。没有 YAML 时默认读取 `~/.gatework/.env`，`--no-settings` 跳过自动发现。
+
+默认数据目录为 `~/.local/share/gatework/wireless`；该目录不存在且旧目录 `~/.local/share/wireless` 已存在时，继续使用旧目录。
+
 ## 使用
 
 ```sh
@@ -61,7 +65,7 @@ wireless block list                      # 全网黑名单一致性
 
 - `--settings FILE` 指定运行设置，兼容旧名 `--config`。
 - `--snapshot DIR`：离线快照目录，只读导入本地缓存；
-- `--cache-dir DIR`：本地缓存目录（默认 `~/.local/share/wireless/cache`）；
+- `--cache-dir DIR`：本地缓存目录（默认数据目录下的 `cache`）；
 - `--offline` / `--live`：只用缓存 / 忽略有效期强制刷新；
 - `--limit N`：列表最多 N 条（默认 50，0 为全部）；
 - `--verbose`：终端面板显示全部诊断项；
@@ -117,3 +121,9 @@ for _, view := range ix.Find(q).Clients {
 | 单元 | `go test ./...` | 合成样例，不访问网络或设备 |
 | 模糊 | `make fuzz` | 全部 H3C 解析器 |
 | 私有语料 | `make corpus WIRELESS_CORPUS=~/Documents/Snapshots/wireless` | 真实快照，只输出聚合计数 |
+
+## 工具运行设置
+
+`wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
+
+用 `wireless settings import FILE --dry-run` 预览默认位置，去掉 `--dry-run` 即可导入。默认位置的符号链接引用源文件，配置中的相对路径和相邻凭据继续从源目录读取。重复导入同一文件可直接成功，替换其他已有设置需加 `--replace`。

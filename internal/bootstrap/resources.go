@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/transport"
 	"github.com/gatework/net-connector/transport/ssh"
@@ -108,6 +109,14 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
+	cfg, err := record.ParseConfig(c.env)
+	if err != nil {
+		return nil, fmt.Errorf("%w: recorder: %w", ErrConfig, err)
+	}
+	recorder, err := record.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: recorder: %w", ErrConfig, err)
+	}
 	sshDialer, err := ssh.New(ssh.Options{
 		KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost,
 		Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second),
@@ -117,10 +126,10 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	}
 	d, err := connector.NewDialer(connector.Options{
 		Registry:    vendors.Builtin(),
-		Credentials: c.credentials(),
-		Transport:   transport.Retrying{Dialer: sshDialer, Retries: c.SSH.ConnectRetries},
-		Port:        c.SSH.Port,
-		Timeout:     durationOr(c.SSH.CommandTimeout, 5*time.Minute),
+		Credentials: c.credentials(), Recorder: recorder,
+		Transport: transport.Retrying{Dialer: sshDialer, Retries: c.SSH.ConnectRetries},
+		Port:      c.SSH.Port,
+		Timeout:   durationOr(c.SSH.CommandTimeout, 5*time.Minute),
 		// Large controllers print tens of megabytes of client detail.
 		MaxOutput: 64 << 20,
 	})

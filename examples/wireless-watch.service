@@ -15,7 +15,8 @@ Restart=on-failure
 RestartSec=30s
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/home/netops/.local/share/wireless
+# Create the selected data directory before starting the service.
+ReadWritePaths=-/home/netops/.local/share/gatework/wireless -/home/netops/.local/share/wireless
 
 [Install]
 WantedBy=multi-user.target

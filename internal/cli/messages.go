@@ -13,7 +13,7 @@ const (
 AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数据，
 按 IP / 网段 / MAC / MAC 片段 / 账号 / AP 名快速定位，并给出分层诊断。
 
-数据来源：本地缓存（~/.local/share/wireless/cache）。首次用 --snapshot <离线快照目录>
+数据来源：本地缓存（~/.local/share/gatework/wireless/cache）。首次用 --snapshot <离线快照目录>
 导入，之后直接查询；配置了控制器与凭据时，过期数据自动刷新，刷新失败回退缓存并在
 横幅中注明数据时间。--live 强制刷新，--offline 只用缓存。运行 wireless status 查看状态。
 
@@ -51,7 +51,7 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 	flagLive       = "忽略缓存有效期，实时刷新所需数据"
 	flagVerbose    = "显示全部诊断项（含正常项）"
 	flagOffline    = "只用本地缓存，绝不连接设备"
-	flagCache      = "本地缓存目录（默认 ~/.local/share/wireless/cache，或 $WIRELESS_CACHE）"
+	flagCache      = "本地缓存目录（默认 ~/.local/share/gatework/wireless/cache，或 $WIRELESS_CACHE）"
 	flagController = "限定控制器：IP、网段或名称片段，可重复"
 	flagDimension  = "只采集指定维度，可重复：clients dot1x_sessions mac_sessions access_points bss ip_conflicts blocked_macs configuration"
 	flagParallel   = "并发控制器数（默认取配置 parallel）"

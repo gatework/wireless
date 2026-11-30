@@ -11,7 +11,7 @@ snapshot: ~/Documents/Snapshots/wireless
 # when controllers and credentials are configured; a failed refresh falls
 # back to the cache and the banner says how old the data is.
 cache:
-  dir: ~/.local/share/wireless/cache
+  # dir: ~/custom-wireless-cache
   refresh: auto                  # auto | live | offline
   timeout: 45s                   # refresh budget of one query
   retry_after: 2m                # leave a failing controller alone this long

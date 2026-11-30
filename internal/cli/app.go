@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cli/settings"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -46,6 +49,7 @@ type Env struct {
 // app holds global flags and lazily built resources for one invocation.
 type app struct {
 	env         Env
+	noSettings  bool
 	configPath  string
 	envPath     string
 	snapshot    string
@@ -123,6 +127,7 @@ func (a *app) root() *cobra.Command {
 		}
 	})
 	f := root.PersistentFlags()
+	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVar(&a.configPath, "settings", "", flagConfig)
 	f.StringVar(&a.envPath, "env-file", "", flagEnvFile)
 	f.StringVar(&a.snapshot, "snapshot", "", flagSnapshot)
@@ -134,6 +139,8 @@ func (a *app) root() *cobra.Command {
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVarP(&a.controllers, "controller", "c", nil, flagController)
+	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
+	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, bootstrap.ValidateSettings))
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.kickCommand(), a.blockCommand(),
@@ -198,7 +205,7 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 		return a.cfg, nil
 	}
 	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
-		ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
+		NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
 	})
 	if err != nil {
 		return nil, err

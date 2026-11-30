@@ -47,7 +47,7 @@ func (a *app) watchCommand() *cobra.Command {
 // their schedules until cancelled or rounds sampling runs are done. The
 // first sampling runs at once. Runs never overlap, every run is recorded,
 // and failures go to the event log and webhook.
-func (a *app) watch(parent context.Context, interval time.Duration, rounds int) (result error) {
+func (a *app) watch(parent context.Context, interval time.Duration, rounds int) error {
 	cfg, err := a.config(parent)
 	if err != nil {
 		return err
@@ -94,11 +94,6 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 	if err != nil {
 		return err
 	}
-	restore, err := quietWatchInput(a.env.Stdin)
-	if err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, restore()) }()
 	s.RunNow(ctx, clients)
 	if ctx.Err() != nil {
 		return parent.Err()
