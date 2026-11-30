@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the release of the command.
-const Version = "0.3.0"
+const Version = "0.3.1"
 
 // Exit codes.
 const (
