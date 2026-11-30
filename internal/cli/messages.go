@@ -19,7 +19,7 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 
 最常用：wireless <IP|MAC|账号>  直接给出终端位置、入网链路、质量与诊断。
 
-退出码：0 成功；1 未找到或数据不完整；2 参数、配置或 I/O 错误；130 中断。`
+退出码：0 成功；1 未找到或数据不完整；2 参数、配置或 I/O 错误；3 发现达到指定级别；130 中断。`
 
 	shortCollect      = "并发采集控制器回显并写入快照目录"
 	shortFind         = "跨控制器定位终端/AP（IP、网段、MAC、MAC 片段、账号、AP 名）"
@@ -74,7 +74,7 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 	flagRounds     = "采集轮数（0 表示直到 Ctrl-C）"
 	flagRefreshAll = "忽略有效期，刷新全部维度"
 	flagDetail     = "逐条列出每个发现（默认按规则汇总）"
-	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 1"
+	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"
 )
 
 // Table headers.
