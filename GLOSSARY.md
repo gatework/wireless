@@ -1,5 +1,8 @@
 # 术语
 
+跨模块术语与命令约定见 [NetOps 开发契约](https://github.com/gatework/netops/blob/HEAD/GLOSSARY.md)。
+
+
 | 术语 | 含义 |
 | --- | --- |
 | 控制器（AC, Controller） | 集中管理 AP 的无线控制器，以管理 IP 标识，以 sysname 命名 |
@@ -18,7 +21,7 @@
 | 信道利用率 | 射频空口忙碌时间百分比 |
 | IP 冲突 | AC 记录的"新终端使用了旧终端持有的地址"，时间无年份 |
 | 随机 MAC | 本地管理位置 1 的 MAC，手机按 SSID 生成，会使基于 MAC 的认证失效 |
-| 快照（Snapshot） | 一台 AC 在一个时刻的全部观测，每个维度带完整性状态 |
+| 快照（Snapshot） | 从一台 AC 的采集回显解码的观测视图，各维度带完整性状态，查询时按各自的采集时间判断新鲜度 |
 | 维度（Dimension） | 一类观测，如 clients、access_points、dot1x_sessions |
 | 计数漂移（count_drift） | 设备报告总数与解析记录数的小幅差异，大表打印期间变化所致，不影响完整性 |
 | 索引（Index） | 跨控制器按 MAC、IP、账号、AP 关联的只读视图 |
@@ -38,3 +41,7 @@
 | 新鲜度横幅 | 每次查询在 stderr 输出的数据时间、过期数量与刷新失败说明 |
 | 退避 | 刷新失败后在一段时间内不再尝试该 AC |
 | 冲突模式 | 按 IP 聚合的冲突历史分类：多 MAC 抢 IP、两 MAC 互抢、偶发 |
+
+`--snapshot DIR` 指定导入来源，`--cache-dir DIR` 指定可写缓存。旧参数 `--cache DIR` 仍可使用。
+
+缓存维护命令支持 `--json`。导入返回 `result.devices`（读到的设备数）和 `result.updated`（本次实际更新的设备数）。重复导入相同数据时，更新数为零。刷新返回 `result.devices`（可供读取的设备数），各控制器的刷新结果在 `freshness.controllers` 中。清理返回 `result.removed`（删除的临时目录数）。

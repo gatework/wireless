@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -135,6 +136,30 @@ func TestRun_findJSON(t *testing.T) {
 	}
 }
 
+// A controller without a capture still belongs to the coverage of a query.
+func TestFindReportsUncachedTarget(t *testing.T) {
+	t.Parallel()
+	cfg := filepath.Join(t.TempDir(), "wireless.yml")
+	if err := os.WriteFile(cfg, []byte("controllers:\n  - {host: 198.51.100.2, name: AC-2}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diag := run(t, "find", "alice", "--config", cfg, "--snapshot", snapshotRoot(t), "--offline", "--json")
+	var doc struct {
+		Freshness struct {
+			Controllers []struct{ Host, Skipped string }
+		}
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil {
+		t.Fatalf("exit %d: %s %s", code, diag, out)
+	}
+	for _, c := range doc.Freshness.Controllers {
+		if c.Host == "198.51.100.2" && c.Skipped != "" {
+			return
+		}
+	}
+	t.Errorf("missing uncached controller: %s", out)
+}
+
 func TestRun_emptySnapshot(t *testing.T) {
 	t.Parallel()
 	code, _, errOut := run(t, "find", "x", "--snapshot", t.TempDir())
@@ -165,6 +190,23 @@ func TestRun_roamTimeline(t *testing.T) {
 	}
 }
 
+func TestCacheImportOutputFailure(t *testing.T) {
+	t.Parallel()
+	src := snapshotRoot(t)
+	for _, format := range [][]string{nil, {"--json"}} {
+		reader, writer := io.Pipe()
+		_ = reader.Close()
+		var diag bytes.Buffer
+		code := cli.Run(t.Context(), append([]string{"cache", "import", src}, format...), cli.Env{
+			Home: t.TempDir(), Stdout: writer, Stderr: &diag,
+		})
+		_ = writer.Close()
+		if code != cli.ExitError || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
+			t.Errorf("flags %v: exit %d, stderr %q", format, code, diag.String())
+		}
+	}
+}
+
 func TestRun_cacheLifecycle(t *testing.T) {
 	t.Parallel()
 	src := snapshotRoot(t)
@@ -183,6 +225,24 @@ func TestRun_cacheLifecycle(t *testing.T) {
 	code, out, errOut := env("summary", "--snapshot", src)
 	if code != cli.ExitOK || !strings.Contains(errOut, "导入 1 台") || !strings.Contains(errOut, "数据：1 台 AC") {
 		t.Fatalf("import: %d\n%s\n%s", code, out, errOut)
+	}
+	for _, tc := range []struct {
+		args []string
+		key  string
+		want int
+	}{
+		{[]string{"cache", "import", src}, "updated", 0},
+		{[]string{"cache", "refresh", "--offline"}, "devices", 1},
+		{[]string{"cache", "prune"}, "removed", 0},
+	} {
+		code, body, diag := env(append(tc.args, "--json")...)
+		var doc struct{ Result map[string]int }
+		if code != cli.ExitOK || json.Unmarshal([]byte(body), &doc) != nil {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", tc.args, code, body, diag)
+		}
+		if got, ok := doc.Result[tc.key]; !ok || got != tc.want {
+			t.Errorf("%v: result = %v", tc.args, doc.Result)
+		}
 	}
 	// No flag needed afterwards; nothing is imported again.
 	code, again, errOut := env("summary")

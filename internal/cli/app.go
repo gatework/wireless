@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/term"
+
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 )
 
 // Version is the release of the command.
-const Version = "0.2.1"
+const Version = "0.3.0"
 
 // Exit codes.
 const (
@@ -114,7 +115,9 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	f.BoolVar(&a.live, "live", false, flagLive)
 	f.BoolVar(&a.offline, "offline", false, flagOffline)
+	f.StringVar(&a.cacheDir, "cache-dir", "", flagCache)
 	f.StringVar(&a.cacheDir, "cache", "", flagCache)
+	_ = f.MarkHidden("cache")
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVarP(&a.controllers, "controller", "c", nil, flagController)
@@ -210,21 +213,15 @@ func (a *app) selects(host, name string) bool {
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present
 // whenever the result was computed from the cache.
 func (a *app) emitJSON(v any) error {
-	enc := json.NewEncoder(a.env.Stdout)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
 	doc := struct {
 		Freshness *workflow.Freshness `json:"freshness,omitempty"`
 		Result    any                 `json:"result"`
 	}{a.fresh, v}
-	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("cli: %w", err)
-	}
-	return nil
+	return term.WriteJSON(a.env.Stdout, doc)
 }
 
 func (a *app) printf(format string, args ...any) {
-	fmt.Fprintf(a.env.Stdout, format, safeArgs(args)...)
+	_ = term.Printf(a.env.Stdout, format, args...)
 }
 
 func sysnameOf(prompt string) string { return strings.Trim(strings.TrimSpace(prompt), "<>[]") }

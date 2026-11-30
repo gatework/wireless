@@ -125,8 +125,16 @@ func (a *app) cacheCommand() *cobra.Command {
 			if all {
 				cfg.Cache.Mode = workflow.ModeLive
 			}
-			_, err = a.index(cmd.Context())
-			return err
+			captures, err := a.selectedCaptures(cmd.Context(), cfg, nil)
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.emitJSON(struct {
+					Devices int `json:"devices"`
+				}{len(captures)})
+			}
+			return nil
 		},
 	}
 	refresh.Flags().BoolVar(&all, "all", false, flagRefreshAll)
@@ -145,8 +153,10 @@ func (a *app) cacheCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a.printf(msgImportResult, r.Devices, r.Updated, cfg.CacheDir)
-			return nil
+			if a.json {
+				return a.emitJSON(r)
+			}
+			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, cfg.CacheDir)
 		},
 	}
 	prune := &cobra.Command{
@@ -164,8 +174,12 @@ func (a *app) cacheCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a.printf(msgPruned, n)
-			return nil
+			if a.json {
+				return a.emitJSON(struct {
+					Removed int `json:"removed"`
+				}{n})
+			}
+			return term.Printf(a.env.Stdout, msgPruned, n)
 		},
 	}
 	cache.AddCommand(refresh, imp, prune)

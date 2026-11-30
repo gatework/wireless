@@ -25,12 +25,32 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 	if err != nil {
 		return nil, err
 	}
-	captures, fresh, err := a.refresh(ctx, dims)
+	captures, err := a.selectedCaptures(ctx, cfg, dims)
+	if err != nil {
+		return nil, err
+	}
+	return workflow.Decode(ctx, cfg.Vendor(), captures, cfg.Parallel)
+}
+
+func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
+	captures, fresh, err := a.refresh(ctx, cfg, dims)
 	if err != nil {
 		return nil, err
 	}
 	all := captures
-	captures = slices.DeleteFunc(slices.Clone(captures), func(c capture.Capture) bool { return !a.selects(c.Host.String(), sysnameOf(c.Prompt)) })
+	// Refresh already selects live targets. Only cached controllers outside
+	// the selection need removing. A failed target may have no capture.
+	if len(a.controllers) > 0 {
+		excluded := make(map[string]bool)
+		captures = slices.DeleteFunc(slices.Clone(all), func(c capture.Capture) bool {
+			host := c.Host.String()
+			excluded[host] = !a.selects(host, sysnameOf(c.Prompt))
+			return excluded[host]
+		})
+		fresh.Controllers = slices.DeleteFunc(fresh.Controllers, func(c workflow.ControllerFreshness) bool {
+			return excluded[c.Host]
+		})
+	}
 	switch {
 	case len(all) == 0:
 		fmt.Fprintf(a.env.Stderr, msgNoCache, cfg.CacheDir)
@@ -39,23 +59,16 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 		fmt.Fprintf(a.env.Stderr, msgNoMatch, strings.Join(a.controllers, " "), controllerNames(all))
 		return nil, errNotFound
 	}
-	fresh.Controllers = slices.DeleteFunc(fresh.Controllers, func(c workflow.ControllerFreshness) bool {
-		return !slices.ContainsFunc(captures, func(x capture.Capture) bool { return x.Host.String() == c.Host })
-	})
 	a.fresh = &fresh
 	if !a.json {
 		a.banner(ctx, fresh, captures)
 	}
-	return workflow.Decode(ctx, cfg.Vendor(), captures, cfg.Parallel)
+	return captures, nil
 }
 
 // refresh imports the offline snapshot, then brings the cache up to the
 // policy. Without credentials or targets it reads the cache as it is.
-func (a *app) refresh(ctx context.Context, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return nil, workflow.Freshness{}, err
-	}
+func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
 	st, err := cfg.Store()
 	if err != nil {
 		return nil, workflow.Freshness{}, err

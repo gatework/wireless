@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
+- 缓存命令支持 JSON；新增 `--cache-dir`，保留 `--cache`。查询报告无快照控制器的采集状态。
+- 更新 NetOps v0.5.3、Net Connector v0.11.0、Expect v0.4.1。
+
 ### Changed
 
 - `wireless watch` 改用 netops `job` 调度：
