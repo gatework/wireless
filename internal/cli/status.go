@@ -8,8 +8,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"fmt"
+
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/cli/cachecmd"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
@@ -194,6 +197,18 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 
 func (a *app) cacheCommand() *cobra.Command {
 	cache := &cobra.Command{Use: "cache", Short: shortCache, GroupID: groupCache}
+	status := &cobra.Command{Use: "status", Short: "查看设备环境的运行回显覆盖与采集状态", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		cfg, err := a.localCacheConfig(cmd.Context())
+		if err != nil {
+			return err
+		}
+		scope, err := a.cacheScope(cmd.Context(), cfg)
+		if err != nil {
+			return err
+		}
+		return scope.Status(cmd)
+	}}
+	cache.AddCommand(status)
 	var all bool
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
@@ -279,29 +294,43 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
+func (a *app) localCacheConfig(ctx context.Context) (*bootstrap.Config, error) {
+	if a.live {
+		return nil, fmt.Errorf("%w: 环境缓存操作与 --live 冲突", bootstrap.ErrConfig)
+	}
+	a.offline = true
+	return a.config(ctx)
+}
+
+func (a *app) cacheScope(ctx context.Context, cfg *bootstrap.Config) (cachecmd.Scope, error) {
+	if cfg.Environment == nil {
+		return cachecmd.Scope{}, fmt.Errorf("%w: 请使用 --environment 指定设备环境", bootstrap.ErrConfig)
+	}
+	targets, err := a.targets(ctx, cfg)
+	if err != nil {
+		return cachecmd.Scope{}, err
+	}
+	inv, _ := device.New(targets)
+	return cachecmd.Scope{Profile: *cfg.Environment, Members: inv}, nil
+}
+
 func (a *app) cacheImportCommand() *cobra.Command {
 	var dryRun bool
 	imp := &cobra.Command{
 		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := a.config(cmd.Context())
+			cfg, err := a.localCacheConfig(cmd.Context())
 			if err != nil {
 				return err
 			}
 			var r snapshot.ImportResult
 			dest := cfg.CacheDir
 			if cfg.Environment != nil {
-				ds, err := a.targets(cmd.Context(), cfg)
+				scope, err := a.cacheScope(cmd.Context(), cfg)
 				if err != nil {
 					return err
 				}
-				inv, _ := device.New(ds)
-				dest = cfg.Environment.CacheDir
-				result, importErr := snapshot.NewFleet(dest, inv).Import(cmd.Context(), args[0], dryRun)
-				if importErr != nil {
-					return importErr
-				}
-				r = result
+				return scope.Import(cmd, args[0], dryRun)
 			} else if dryRun {
 				r, err = snapshot.PreviewImport(cmd.Context(), cfg.CacheDir, args[0])
 			} else {

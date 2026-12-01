@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -84,7 +85,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 			return nil, workflow.Freshness{}, err
 		}
-		captures, err := snapshot.ReadAll(ctx, cfg.Snapshot)
+		captures, err := snapshot.ReadSelected(ctx, cfg.Snapshot, a.snapshotHosts(cfg))
 		if err != nil {
 			return nil, workflow.Freshness{}, err
 		}
@@ -111,6 +112,25 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		}
 	}
 	return workflow.Refresh(ctx, req)
+}
+
+// snapshotHosts filters on directory identities before opening any command output.
+func (a *app) snapshotHosts(cfg *bootstrap.Config) func(netip.Addr) bool {
+	if cfg.Environment != nil {
+		return func(h netip.Addr) bool { return a.matched[h] }
+	}
+	if len(a.controllers) == 0 {
+		return nil
+	}
+	hosts := map[netip.Addr]bool{}
+	for _, value := range a.controllers {
+		host, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil
+		} // A name or inventory expression may require the recorded prompt.
+		hosts[host.Unmap()] = true
+	}
+	return func(h netip.Addr) bool { return hosts[h.Unmap()] }
 }
 
 // banner prints one line on how current the data is, and one line per
