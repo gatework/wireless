@@ -121,15 +121,22 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	dims := dimensions(r.Dimensions)
 	rctx, cancel := context.WithTimeout(ctx, r.Policy.Timeout)
 	defer cancel()
-	res, err := ops.Refresh(rctx, ops.RefreshRequest{
+	var cached []capture.Capture
+	var freshness []cache.Freshness
+	err := ops.Read(rctx, ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Cache,
 		Policy: r.Policy.Cache(), Workers: r.Workers, Events: r.Events, Now: r.Now,
 		OnCapture: sightings(r.Vendor, r.Sightings),
+	}, func(group ops.Refreshed) error {
+		freshness = append(freshness, group.Freshness...)
+		if r.Policy.Mode == ModeLive {
+			cached = append(cached, group.Captures...)
+		}
+		return nil
 	})
 	if err != nil && ctx.Err() != nil {
 		return nil, Freshness{}, err
 	}
-	cached := res.Captures
 	if r.Policy.Mode != ModeLive {
 		if err != nil {
 			return nil, Freshness{}, err
@@ -141,7 +148,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	}
 	f := Freshness{Mode: r.Policy.Mode}
 	targeted := map[netip.Addr]bool{}
-	for _, fr := range res.Freshness {
+	for _, fr := range freshness {
 		targeted[fr.Device.Mgmt] = true
 		f.Controllers = append(f.Controllers, ControllerFreshness{
 			Host: fr.Device.Mgmt.String(), Oldest: fr.Oldest, Stale: fr.Stale,
