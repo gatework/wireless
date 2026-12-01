@@ -15,7 +15,7 @@ func (a *app) healthCommand() *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use: "health", Short: shortHealth, Args: cobra.NoArgs,
-		Example: "  wireless health                  # 按规则汇总\n  wireless health --detail -c SZX9  # 逐条明细\n  wireless health --fail-on high   # 用于 cron/监控：有高危即退出码 1",
+		Example: "  wireless health                  # 按规则汇总\n  wireless health --detail --select SZX9  # 逐条明细\n  wireless health --fail-on high   # 用于 cron/监控：有高危即退出码 3",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			threshold, err := parseSeverity(failOn)
 			if err != nil {
@@ -49,12 +49,12 @@ func (a *app) healthCommand() *cobra.Command {
 			} else if err := a.renderHealth(findings, report.Controllers, tracks == nil, detail); err != nil {
 				return err
 			}
-			if threshold != assess.SeverityUnset && len(findings) > 0 && findings[0].Severity >= threshold {
-				return errIncomplete
-			}
 			_, skipped := ruleCounts(report.Controllers)
 			if len(skipped) > 0 {
 				return errIncomplete
+			}
+			if threshold != assess.SeverityUnset && len(findings) > 0 && findings[0].Severity >= threshold {
+				return errFindings
 			}
 			return nil
 		},
@@ -68,6 +68,10 @@ func (a *app) renderHealth(findings []assess.Finding, reports []healthReport, no
 	ran, skipped := ruleCounts(reports)
 	if noHistory {
 		a.printf(msgNoHistory)
+	}
+	if len(reports) == 0 && a.incomplete {
+		a.printf("没有可评估的控制器观测。\n")
+		return nil
 	}
 	if len(findings) == 0 {
 		a.printf(msgHealthNone, ran, len(skipped))

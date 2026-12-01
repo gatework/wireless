@@ -4,21 +4,22 @@ package main
 import (
 	"context"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"golang.org/x/term"
+
+	ncli "github.com/gatework/netops/cli"
 
 	"github.com/gatework/wireless/internal/cli"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	os.Exit(ncli.RunProcess(run))
+}
+
+func run(ctx context.Context) int {
 	home, _ := os.UserHomeDir()
-	code := cli.Run(ctx, os.Args[1:], cli.Env{
+	return cli.Run(ctx, os.Args[1:], cli.Env{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(), Home: home,
 		Interactive: term.IsTerminal(int(os.Stdin.Fd())),
 	})
-	stop()
-	os.Exit(code)
 }

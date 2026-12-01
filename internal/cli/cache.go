@@ -4,142 +4,290 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
+	"maps"
+	"net/netip"
+	"path/filepath"
 	"time"
 
-	"github.com/gatework/netops/capture"
+	nbootstrap "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/term"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 )
 
-// index loads the local cache, importing the configured offline snapshot
-// and refreshing what the policy considers stale for dims, then keeps the
-// controllers selected by --controller.
+// index decodes the selected evidence and records coverage for all query commands.
 func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.Index, error) {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return nil, err
 	}
-	captures, fresh, err := a.refresh(ctx, dims)
+	if len(dims) == 0 {
+		dims = wireless.Dimensions()
+	}
+	caps, f, err := a.queryEvidence(ctx, cfg, dims)
 	if err != nil {
 		return nil, err
 	}
-	all := captures
-	captures = slices.DeleteFunc(slices.Clone(captures), func(c capture.Capture) bool { return !a.selects(c.Host.String(), sysnameOf(c.Prompt)) })
-	switch {
-	case len(all) == 0:
-		fmt.Fprintf(a.env.Stderr, msgNoCache, cfg.CacheDir)
-		return nil, errNotFound
-	case len(captures) == 0:
-		fmt.Fprintf(a.env.Stderr, msgNoMatch, strings.Join(a.controllers, " "), controllerNames(all))
-		return nil, errNotFound
+	if len(caps) == 0 && len(f.Controllers) == 0 {
+		if !a.selector.Empty() {
+			fmt.Fprintf(a.env.Stderr, msgNoMatch, a.selector.String())
+		} else {
+			fmt.Fprintf(a.env.Stderr, msgNoCache, firstNonEmpty(cfg.Snapshot, cfg.CacheDir))
+		}
+		return nil, errIncomplete
 	}
-	fresh.Controllers = slices.DeleteFunc(fresh.Controllers, func(c workflow.ControllerFreshness) bool {
-		return !slices.ContainsFunc(captures, func(x capture.Capture) bool { return x.Host.String() == c.Host })
-	})
-	a.fresh = &fresh
+	ix, err := workflow.Decode(ctx, cfg.Vendor(), caps, cfg.Parallel)
+	if err != nil {
+		return nil, err
+	}
+	byHost := make(map[string]*wireless.Snapshot, len(caps))
+	for _, snapshot := range ix.Snapshots() {
+		byHost[snapshot.Controller.Host] = snapshot
+	}
+	for i := range f.Controllers {
+		c := &f.Controllers[i]
+		if !c.Observe(byHost[c.Host], dims) {
+			a.incomplete = true
+		}
+	}
+	a.fresh = &f
 	if !a.json {
-		a.banner(ctx, fresh, captures)
+		a.banner(f, caps)
 	}
-	return workflow.Decode(ctx, cfg.Vendor(), captures, cfg.Parallel)
+	return ix, nil
 }
 
-// refresh imports the offline snapshot, then brings the cache up to the
-// policy. Without credentials or targets it reads the cache as it is.
-func (a *app) refresh(ctx context.Context, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
-	cfg, err := a.config(ctx)
+func (a *app) queryEvidence(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
+	if a.collectFirst {
+		return a.acquire(ctx, cfg, dims, false, ops.Notify{})
+	}
+	caps, targets, err := a.savedCaptures(ctx, cfg)
 	if err != nil {
 		return nil, workflow.Freshness{}, err
 	}
+	return caps, workflow.Saved(caps, targets, dims, cfg.Vendor(), cfg.Cache, a.env.Now()), nil
+}
+
+type savedControllers struct {
+	hosts []netip.Addr
+	load  func(context.Context, netip.Addr) (capture.Capture, bool, error)
+	root  string
+}
+
+// savedSource opens a named snapshot read-only. The working collection also includes
+// status-only hosts that produced no successful capture.
+func savedSource(cfg *bootstrap.Config) (savedControllers, error) {
+	if cfg.Snapshot == "" {
+		st, err := cfg.Store()
+		if err != nil {
+			return savedControllers{}, err
+		}
+		hosts, err := st.StatusHosts()
+		return savedControllers{hosts, st.Load, st.Root()}, err
+	}
+	dirs, err := snapshot.List(cfg.Snapshot)
+	if err != nil {
+		return savedControllers{}, err
+	}
+	var hosts []netip.Addr
+	for _, dir := range dirs {
+		host, err := netip.ParseAddr(filepath.Base(dir))
+		if err != nil {
+			return savedControllers{}, err
+		}
+		hosts = append(hosts, host)
+	}
+	return savedControllers{hosts: hosts, root: cfg.Snapshot, load: func(ctx context.Context, host netip.Addr) (capture.Capture, bool, error) {
+		c, err := snapshot.ReadDir(ctx, filepath.Join(cfg.Snapshot, host.String()))
+		return c, err == nil, err
+	}}, nil
+}
+
+// savedCaptures resolves each complete selector against one device's recorded identity,
+// local inventory attributes and the sysname from its capture.
+func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]capture.Capture, []device.Device, error) {
+	src, err := savedSource(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	configured, err := cfg.LocalTargets(ctx, device.Selector{})
+	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+		return nil, nil, err
+	}
+	known := make(map[netip.Addr]device.Device, len(configured))
+	for _, d := range configured {
+		known[d.Mgmt] = d
+	}
+	var caps []capture.Capture
+	var targets []device.Device
+	for _, host := range src.hosts {
+		d := known[host]
+		delete(known, host)
+		if !a.selector.MayMatchAddress(host) {
+			continue
+		}
+		st, _, err := snapshot.ReadStatus(ctx, src.root, host)
+		if err != nil {
+			return nil, nil, err
+		}
+		var archived device.Device
+		if st.Receipt != nil && st.Receipt.Device.Mgmt == host {
+			archived = st.Receipt.Device
+		}
+		d = controllerIdentity(host, d, archived)
+		if !a.selector.MayMatchKnown(d, archived.Name) {
+			continue
+		}
+		c, ok, err := src.load(ctx, host)
+		if err != nil {
+			return nil, nil, err
+		}
+		observedName := sysnameOf(c.Prompt)
+		if !a.selector.MatchNames(d, archived.Name, observedName) {
+			continue
+		}
+		d.Name = firstNonEmpty(d.Name, observedName)
+		targets = append(targets, d)
+		if ok {
+			caps = append(caps, c)
+		}
+	}
+	if cfg.Snapshot == "" {
+		for _, d := range configured {
+			if _, remaining := known[d.Mgmt]; remaining && a.selector.Match(d) {
+				targets = append(targets, d)
+			}
+		}
+	}
+	return caps, targets, nil
+}
+
+func controllerIdentity(host netip.Addr, local, archived device.Device) device.Device {
+	d := archived.Clone()
+	d.Mgmt = host
+	d.Name = firstNonEmpty(local.Name, archived.Name)
+	d.ID = firstNonEmpty(local.ID, archived.ID, host.String())
+	if d.ID == host.String() && archived.ID != "" {
+		d.ID = archived.ID
+	}
+	d.Site = firstNonEmpty(local.Site, archived.Site)
+	d.Role = firstNonEmpty(local.Role, archived.Role)
+	d.Model = firstNonEmpty(local.Model, archived.Model)
+	d.Vendor = firstNonEmpty(local.Vendor, archived.Vendor, "H3C")
+	d.Platform = firstNonEmpty(local.Platform, archived.Platform, "h3c_wireless")
+	if len(local.Labels) > 0 {
+		if d.Labels == nil {
+			d.Labels = make(map[string]string)
+		}
+		maps.Copy(d.Labels, local.Labels)
+	}
+	return d
+}
+
+func (a *app) collectionPolicy(cfg *bootstrap.Config) workflow.Policy {
+	policy := cfg.Cache
+	policy.Mode = cache.ModeLive
+	if a.maxAge > 0 {
+		policy.Mode = cache.ModeAuto
+		policy.TTL = nil
+		policy.DefaultTTL = a.maxAge
+	}
+	policy.Backoff = 0
+	return policy
+}
+
+func (a *app) acquire(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension, quiet bool, notify ops.Notify) ([]capture.Capture, workflow.Freshness, error) {
+	targets, err := cfg.Targets(ctx, a.selector)
+	if err != nil {
+		return nil, workflow.Freshness{}, err
+	}
+	policy := a.collectionPolicy(cfg)
 	st, err := cfg.Store()
 	if err != nil {
 		return nil, workflow.Freshness{}, err
 	}
-	if cfg.Snapshot != "" {
-		r, err := st.Import(ctx, cfg.Snapshot)
+	req := workflow.CollectRequest{Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st, Sightings: cfg.Sightings(), Policy: policy, Workers: cfg.Parallel, Now: a.env.Now, Notify: notify}
+	if cfg.HasCredentials(ctx) {
+		req.Dialer, err = cfg.Dialer(ctx)
 		if err != nil {
 			return nil, workflow.Freshness{}, err
 		}
-		if r.Updated > 0 && !a.json {
-			fmt.Fprintf(a.env.Stderr, msgImported, r.Updated, cfg.Snapshot, cfg.CacheDir)
+	} else if a.maxAge == 0 {
+		return nil, workflow.Freshness{}, bootstrap.ErrCredentials
+	}
+	if err := nbootstrap.PrepareFileLimit(ctx, min(len(targets), cfg.Parallel)); err != nil {
+		return nil, workflow.Freshness{}, err
+	}
+	if !a.quiet && !quiet {
+		p := a.batchProgress(ctx)
+		defer p.Close()
+		req.OnPlan = func(n int) {
+			fmt.Fprintf(a.env.Stderr, "采集目标 %d 台，并发 %d\n", n, min(cfg.Parallel, n))
+			p.Begin(phaseCollect, n)
 		}
+		req.Events = captureEvents(p)
 	}
-	targets, err := cfg.Targets(ctx, a.controllers)
-	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-		fmt.Fprintf(a.env.Stderr, msgTargetsFailed, err)
-	}
-	req := workflow.RefreshRequest{
-		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st,
-		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
-	}
-	if cfg.HasCredentials(ctx) && cfg.Cache.Mode != workflow.ModeOffline {
-		if dialer, err := cfg.Dialer(ctx); err == nil {
-			req.Dialer = dialer
-			if !a.json {
-				req.Events.Started = func(d device.Device) { fmt.Fprintf(a.env.Stderr, msgRefreshing, d.Label()) }
-			}
-		}
-	}
-	return workflow.Refresh(ctx, req)
+	return workflow.Collect(ctx, req)
 }
 
-// banner prints one line on how current the data is, and one line per
-// controller whose refresh did not happen as it should.
-func (a *app) banner(ctx context.Context, f workflow.Freshness, captures []capture.Capture) {
+func (a *app) banner(f workflow.Freshness, caps []capture.Capture) {
+	var oldest time.Time
 	names := map[string]string{}
-	for _, c := range captures {
+	for _, c := range caps {
 		names[c.Host.String()] = sysnameOf(c.Prompt)
 	}
-	var oldest time.Time
-	stale := 0
+	incomplete, stale, reused := 0, 0, 0
 	var notes []string
 	for _, c := range f.Controllers {
+		if c.Receipt != nil && c.Receipt.Source == cache.SourceReused && c.Receipt.Failure == "" {
+			reused++
+		}
 		if !c.Oldest.IsZero() && (oldest.IsZero() || c.Oldest.Before(oldest)) {
 			oldest = c.Oldest
 		}
 		if len(c.Stale) > 0 {
 			stale++
 		}
-		name := firstNonEmpty(names[c.Host], c.Host)
-		switch {
-		case c.Failure != "":
-			notes = append(notes, fmt.Sprintf(bannerFailed, name, c.Failure, a.age(c.Oldest)))
-		case c.Skipped == workflow.SkipNotConfigured && len(c.Stale) > 0 && a.cfg.HasCredentials(ctx):
-			notes = append(notes, fmt.Sprintf(bannerNotConfigured, name))
+		if len(c.Missing) > 0 || c.Failure != "" {
+			incomplete++
+			note := firstNonEmpty(names[c.Host], c.Host) + "  " + fmt.Sprintf("缺少 %d 项", len(c.Missing))
+			if c.Failure != "" {
+				note += "（" + string(c.Failure) + "）"
+			}
+			if c.Skipped == cache.SkipNoCredentials {
+				note += "（缺少采集凭据）"
+			}
+			notes = append(notes, note)
 		}
 	}
-	line := fmt.Sprintf(bannerHead, len(f.Controllers), a.age(oldest))
+	source := "已保存快照"
+	if f.CollectionRequested {
+		source = "采集回执"
+	}
+	observed := ageUnknown
+	if !oldest.IsZero() {
+		observed = oldest.Local().Format(time.DateTime)
+	}
+	fmt.Fprintf(a.env.Stderr, "%s  控制器 %d 台  最早观测 %s  不完整 %d 台", source, len(f.Controllers), observed, incomplete)
+	if reused > 0 {
+		fmt.Fprintf(a.env.Stderr, "  时限内复用 %d 台", reused)
+	}
 	if stale > 0 {
-		line += fmt.Sprintf(bannerStale, stale)
+		fmt.Fprintf(a.env.Stderr, "  过期 %d 台", stale)
 	}
-	if mode := a.modeText(ctx, f); mode != "" {
-		line += bannerSep + mode
+	fmt.Fprintln(a.env.Stderr)
+	for _, n := range notes[:min(len(notes), 5)] {
+		fmt.Fprintln(a.env.Stderr, "  "+term.SingleLine(n))
 	}
-	fmt.Fprintln(a.env.Stderr, line)
-	for _, n := range notes[:min(len(notes), maxBannerNotes)] {
-		fmt.Fprintln(a.env.Stderr, "  "+n)
-	}
-}
-
-// maxBannerNotes keeps the banner short on large fleets.
-const maxBannerNotes = 5
-
-func (a *app) modeText(ctx context.Context, f workflow.Freshness) string {
-	cfg := a.cfg
-	switch {
-	case f.Mode == workflow.ModeOffline:
-		return bannerOffline
-	case cfg != nil && !cfg.HasCredentials(ctx):
-		return bannerNoLogin
-	case f.Mode == workflow.ModeLive && slices.ContainsFunc(f.Controllers, func(c workflow.ControllerFreshness) bool { return c.Refreshed }):
-		return bannerLive
-	}
-	return ""
 }
 
 // age renders how long ago t was: "刚刚", "5 分钟前", "6 天前".
@@ -149,6 +297,8 @@ func (a *app) age(t time.Time) string {
 	}
 	d := a.env.Now().Sub(t)
 	switch {
+	case d < 0:
+		return ageUnknown
 	case d < time.Minute:
 		return ageJustNow
 	case d < time.Hour:
@@ -157,14 +307,6 @@ func (a *app) age(t time.Time) string {
 		return fmt.Sprintf(ageHours, int(d/time.Hour))
 	}
 	return fmt.Sprintf(ageDays, int(d/(24*time.Hour)))
-}
-
-func controllerNames(caps []capture.Capture) string {
-	names := make([]string, 0, len(caps))
-	for _, c := range caps {
-		names = append(names, firstNonEmpty(sysnameOf(c.Prompt), c.Host.String())+"("+c.Host.String()+")")
-	}
-	return strings.Join(names, " ")
 }
 
 func firstNonEmpty(values ...string) string {

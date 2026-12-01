@@ -31,4 +31,4 @@
 - 单元测试只用 `testdata/` 中的合成样例（RFC 5737/3849 地址、本地管理 MAC），真实回显不进仓库（TST-3）。
 - 私有语料：`make corpus WIRELESS_CORPUS=<快照根目录>`，逐台断言所有维度完整且无未识别行，只输出聚合计数。
 - 模糊测试：`make fuzz`。
-- 脚本化控制器：`make scripted`（build tag `scripted`，用 net-connector connectortest 逐字节驱动整条 CLI：刷新、回退、退避、踢下线、黑名单、watch）。它经 go.work 使用本地 netops/net-connector/expect；在 wireless 依赖的 net-connector 发布版带上会话登出（v0.10.3 的 `Session.Close` 不发 `quit`，真机上会占住 VTY 直到超时）之前，不纳入 `make check`。
+- `make scripted` 使用脚本化 H3C 控制器验证显式采集、保存数据查询、处置回读和 watch 轨迹。该测试已纳入 `make check`。

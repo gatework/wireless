@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -14,8 +15,10 @@ import (
 	"github.com/gatework/net-connector/transport"
 
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/store"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -27,6 +30,7 @@ var ErrConfig = nbootstrap.ErrConfig
 
 // Options locates the configuration.
 type Options struct {
+	NoSettings bool
 	// ConfigPath is an explicit wireless.yml; empty means discovery.
 	ConfigPath string
 	// EnvPath is an explicit credentials file; empty means the .env next
@@ -36,14 +40,11 @@ type Options struct {
 	Environ []string
 	// Home is the user's home directory, for "~" and default locations.
 	Home string
-	// Transport, when set, replaces SSH for every device session. It is
-	// the seam that lets tests run the commands against a scripted
-	// controller (net-connector connectortest); production leaves it nil.
+	// Transport overrides SSH for controller sessions.
 	Transport transport.Dialer
-	// Recorder overrides the session transcript recorder; nil keeps the
-	// expect defaults (recording on).
+	// Recorder overrides the recorder selected by the environment.
 	Recorder *record.Recorder
-	// Logger receives the connector's session log; nil discards it.
+	// Logger receives connector session events.
 	Logger *slog.Logger
 }
 
@@ -62,6 +63,21 @@ type file struct {
 	Policy      string                    `yaml:"policy"`
 	Journal     string                    `yaml:"journal"`
 	Netdisco    *inventory.NetdiscoConfig `yaml:"netdisco"`
+	Watch       watchFile                 `yaml:"watch"`
+}
+
+// watchFile configures wireless watch: its schedules and where its events
+// go.
+type watchFile struct {
+	Interval time.Duration `yaml:"interval"`
+	Sweep    string        `yaml:"sweep"`
+	Events   eventsFile    `yaml:"events"`
+}
+
+type eventsFile struct {
+	File        string `yaml:"file"`
+	Webhook     string `yaml:"webhook"`
+	MinSeverity string `yaml:"min_severity"`
 }
 
 type cacheFile struct {
@@ -73,8 +89,13 @@ type cacheFile struct {
 }
 
 type controllerEntry struct {
-	Host string `yaml:"host"`
-	Name string `yaml:"name"`
+	ID     string            `yaml:"id"`
+	Site   string            `yaml:"site"`
+	Role   string            `yaml:"role"`
+	Model  string            `yaml:"model"`
+	Labels map[string]string `yaml:"labels"`
+	Host   string            `yaml:"host"`
+	Name   string            `yaml:"name"`
 }
 
 type sshFile struct {
@@ -91,10 +112,9 @@ type sshFile struct {
 type Config struct {
 	// Path is the configuration file read, or empty when none was found.
 	Path string
-	// Snapshot is an external snapshot directory imported into the cache
-	// on use; it is only read. Empty when none is configured.
+	// Snapshot selects an external read-only source for saved-data queries.
 	Snapshot string
-	// CacheDir is the local capture cache every query reads.
+	// CacheDir is the working collection shared by collection and saved-data queries.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
 	Cache       workflow.Policy
@@ -109,41 +129,42 @@ type Config struct {
 	History    time.Duration
 	PolicyPath string
 	JournalDir string
-	netdisco   *inventory.NetdiscoConfig
-	env        map[string]string
-	transport  transport.Dialer
-	recorder   *record.Recorder
-	logger     *slog.Logger
+	// DataDir holds the tool's own data: run history and the event log.
+	DataDir string
+	// Watch configures wireless watch.
+	Watch     Watch
+	netdisco  *inventory.NetdiscoConfig
+	env       map[string]string
+	transport transport.Dialer
+	recorder  *record.Recorder
+	logger    *slog.Logger
 }
 
 // Load reads the configuration and credentials. A missing configuration
 // file is not an error when it was discovered rather than named.
 func Load(ctx context.Context, o Options) (*Config, error) {
 	process := nbootstrap.Environ(o.Environ)
-	path, explicit := o.ConfigPath, o.ConfigPath != ""
-	if !explicit {
-		path = nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}.Discover()
+	settings := nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}
+	document, err := settings.ReadSettings(ctx, o.ConfigPath, o.NoSettings)
+	if err != nil {
+		return nil, err
 	}
 	var f file
-	c := &Config{Models: diagnose.DefaultOptions(), transport: o.Transport, recorder: o.Recorder, logger: o.Logger}
-	if path != "" {
-		data, found, err := nbootstrap.ReadFile(ctx, path, !explicit)
-		if err != nil {
-			return nil, fmt.Errorf("bootstrap: read %s: %w", path, err)
-		}
-		if found {
-			if err := nbootstrap.DecodeYAML(data, &f); err != nil {
-				return nil, fmt.Errorf("bootstrap: %s: %w", path, err)
-			}
-			c.Path = path
+	c := &Config{
+		Models: diagnose.DefaultOptions(), Path: document.Path,
+		transport: o.Transport, recorder: o.Recorder, logger: o.Logger,
+	}
+	if document.Path != "" {
+		if err := nbootstrap.DecodeYAML(document.Body, &f); err != nil {
+			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
 	}
-	env, err := nbootstrap.LoadEnv(ctx, o.EnvPath, c.Path, process)
+	env, err := settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
 	if err != nil {
 		return nil, err
 	}
 	c.env = env
-	if err := c.apply(f, o.Home); err != nil {
+	if err := c.apply(f, settings); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -153,17 +174,32 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 // environment over the credentials file.
 func (c *Config) Env(name string) string { return c.env[name] }
 
-func resolve(p, home string) string {
-	if p == "" {
+// dataDir keeps legacy run history and journals when opening latest is
+// the only reason the new tool directory exists.
+func dataDir(home string) string {
+	current := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
+	if current == "" {
 		return ""
 	}
-	return nbootstrap.ResolvePath(p, ".", home)
+	legacy := filepath.Join(home, ".local", "share", "wireless")
+	if info, err := os.Stat(legacy); err != nil || !info.IsDir() {
+		return current
+	}
+	entries, err := os.ReadDir(current)
+	if os.IsNotExist(err) || (err == nil && len(entries) == 1 && entries[0].Name() == "latest") {
+		return legacy
+	}
+	return current
 }
 
-func (c *Config) apply(f file, home string) error {
-	data := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
-	c.Snapshot = resolve(firstNonEmpty(c.env["WIRELESS_SNAPSHOT"], f.Snapshot), home)
-	c.CacheDir = resolve(firstNonEmpty(c.env["WIRELESS_CACHE"], f.Cache.Dir, filepath.Join(data, "cache")), home)
+func (c *Config) apply(f file, settings nbootstrap.Env) error {
+	home := settings.Home
+	data := dataDir(home)
+	yamlPath := func(p string) string {
+		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
+	}
+	c.Snapshot = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_SNAPSHOT"], ".", home), yamlPath(f.Snapshot))
+	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), store.LatestDir(settings.CollectionDir()))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
 		return err
@@ -202,9 +238,20 @@ func (c *Config) apply(f file, home string) error {
 	}
 	c.History = time.Duration(max(f.HistoryDays, 0)) * 24 * time.Hour
 	c.Controllers, c.SSH = f.Controllers, f.SSH
-	c.PolicyPath = resolve(f.Policy, home)
-	c.JournalDir = resolve(firstNonEmpty(f.Journal, filepath.Join(data, "actions")), home)
+	c.SSH.KnownHosts = yamlPath(f.SSH.KnownHosts)
+	c.PolicyPath = yamlPath(f.Policy)
+	c.JournalDir = firstNonEmpty(yamlPath(f.Journal), filepath.Join(data, "actions"))
 	c.netdisco = f.Netdisco
+	if c.netdisco != nil {
+		c.netdisco.CacheDirectory = yamlPath(c.netdisco.CacheDirectory)
+		c.netdisco.DBSSLRootCert = yamlPath(c.netdisco.DBSSLRootCert)
+	}
+	c.DataDir = data
+	w, err := watchConfig(f.Watch, c.Location, data, yamlPath)
+	if err != nil {
+		return err
+	}
+	c.Watch = w
 	return nil
 }
 
@@ -212,13 +259,13 @@ func (c *Config) apply(f file, home string) error {
 func cachePolicy(f cacheFile) (workflow.Policy, error) {
 	p := workflow.DefaultPolicy()
 	if f.Refresh != "" {
-		p.Mode = workflow.Mode(f.Refresh)
+		p.Mode = cache.Mode(f.Refresh)
 	}
 	if f.Timeout > 0 {
 		p.Timeout = f.Timeout
 	}
 	if f.RetryAfter > 0 {
-		p.RetryAfter = f.RetryAfter
+		p.Backoff = f.RetryAfter
 	}
 	known := wireless.Dimensions()
 	for name, ttl := range f.TTL {
@@ -241,4 +288,10 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// ValidateSettings checks the wireless YAML schema without opening resources.
+func ValidateSettings(body []byte) error {
+	var f file
+	return nbootstrap.DecodeYAML(body, &f)
 }

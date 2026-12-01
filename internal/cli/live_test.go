@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,22 +14,15 @@ import (
 
 	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/connectortest"
+	"github.com/gatework/netops/cache"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
-// These tests drive the real command line through net-connector against a
-// scripted H3C controller: dial, login, paging, collection, parsing, the
-// cache and the actions all run as in production. They prove the session
-// logic and the command dialogue only; they are no evidence that a real
-// controller answers like the script.
-//
-// They run in the "make scripted" stage (build tag scripted) against the
-// workspace checkouts: every script ends with the logout "quit", which
-// net-connector v0.10.3 never sends (its Session.Close drops the stream);
-// the logout came with CloseContext after that release.
+// The scripted controller exercises the CLI through configuration, transport,
+// persistence and readback. Each session must finish its exact dialogue.
 
 type step = connectortest.Step
 
@@ -77,14 +71,14 @@ type lab struct {
 	home string
 }
 
-func newLab(t *testing.T, cacheYAML ...string) *lab {
+func newLab(t *testing.T) *lab {
 	t.Helper()
 	home := t.TempDir()
 	dir := filepath.Join(home, ".gatework")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "controllers:\n  - {host: 198.51.100.1, name: AC-1}\ncache:\n  timeout: 10s\n" + strings.Join(cacheYAML, "")
+	cfg := "controllers:\n  - {host: 198.51.100.1, name: AC-1}\ncache:\n  timeout: 10s\n"
 	if err := os.WriteFile(filepath.Join(dir, "wireless.yml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +94,7 @@ func (l *lab) run(scripts [][]step, args ...string) (int, string, string) {
 	l.t.Helper()
 	var out, errOut bytes.Buffer
 	dialer := connectortest.NewDialer(l.t, scripts...)
+	args = append(args, "--settings", filepath.Join(l.home, ".gatework", "wireless.yml"), "--collection-dir", filepath.Join(l.home, "collection"))
 	code := cli.Run(l.t.Context(), args, cli.Env{
 		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, Home: l.home, Now: time.Now,
 		Configure: func(o *bootstrap.Options) {
@@ -107,6 +102,9 @@ func (l *lab) run(scripts [][]step, args ...string) (int, string, string) {
 			o.Logger = slog.New(slog.NewTextHandler(testLog{l.t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		},
 	})
+	if len(dialer.Auth) != len(scripts) {
+		l.t.Errorf("expected %d controller sessions, used %d", len(scripts), len(dialer.Auth))
+	}
 	return code, out.String(), errOut.String()
 }
 
@@ -120,46 +118,59 @@ func clientsDialogue(t *testing.T) []step {
 	)
 }
 
-func TestLive_autoRefreshThenCache(t *testing.T) {
+func locateDialogue(t *testing.T) []step {
+	t.Helper()
+	return session(
+		answer(t, h3c.CommandAccessPoints, "aps.txt"),
+		answer(t, h3c.CommandBlocked, "blocked.txt"),
+		answer(t, h3c.CommandClients, "clients.txt"),
+		answer(t, h3c.CommandDot1X, "dot1x.txt"),
+		answer(t, h3c.CommandConflicts, "conflicts.txt"),
+		answer(t, h3c.CommandMAC, "mac.txt"),
+	)
+}
+
+func TestLive_collectThenQuery(t *testing.T) {
 	l := newLab(t)
-	// An empty cache is stale: the query refreshes what find needs.
-	code, out, errOut := l.run([][]step{clientsDialogue(t)}, "find", "192.0.2.10")
-	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(errOut, "刷新 AC-1") {
-		t.Fatalf("auto refresh: exit %d\n%s\n%s", code, out, errOut)
+	code, out, diag := l.run([][]step{locateDialogue(t)}, "locate", "192.0.2.10", "--collect")
+	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(diag, "采集回执") {
+		t.Fatalf("collection: exit %d\n%s\n%s", code, out, diag)
 	}
-	// Within the TTL the cache answers: a dial now would fail the test.
-	code, out, errOut = l.run(nil, "find", "192.0.2.10")
-	if code != cli.ExitOK || !strings.Contains(out, "alice") || strings.Contains(errOut, "刷新 AC-1") {
-		t.Fatalf("cached: exit %d\n%s\n%s", code, out, errOut)
+	code, out, diag = l.run(nil, "locate", "192.0.2.10")
+	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(diag, "已保存快照") {
+		t.Fatalf("saved query: exit %d\n%s\n%s", code, out, diag)
 	}
-	if code, out, _ := l.run(nil, "status"); code != cli.ExitOK || !strings.Contains(out, "已配置") || !strings.Contains(out, "AC-1") {
+	code, out, diag = l.run(nil, "locate", "alice", "--collect", "--max-age", "5m")
+	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(diag, "复用 1 台") {
+		t.Fatalf("verified reuse: exit %d\n%s\n%s", code, out, diag)
+	}
+	if code, out, _ := l.run(nil, "collection", "status"); code != cli.ExitOK || !strings.Contains(out, "已配置") || !strings.Contains(out, "AC-1") {
 		t.Errorf("status: %d\n%s", code, out)
 	}
 }
 
-func TestLive_failedRefreshFallsBack(t *testing.T) {
-	// Client data expires at once, so every query wants a refresh.
-	l := newLab(t, "  ttl: {clients: 1ms, dot1x_sessions: 1ms, mac_sessions: 1ms}\n")
-	if code, _, _ := l.run([][]step{clientsDialogue(t)}, "find", "alice"); code != cli.ExitOK {
-		t.Fatal("seed")
+func TestLive_failedCollectionKeepsSavedObservations(t *testing.T) {
+	l := newLab(t)
+	if code, _, diag := l.run([][]step{locateDialogue(t)}, "locate", "alice", "--collect"); code != cli.ExitOK {
+		t.Fatalf("seed: %d %s", code, diag)
 	}
-	// The controller drops the session during collection: the query still
-	// answers from the cache and says the refresh failed.
-	broken := append(login(), connectortest.Hangup(h3c.CommandClients+"\n"))
-	code, out, errOut := l.run([][]step{broken}, "find", "alice")
-	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(errOut, "刷新失败") {
-		t.Fatalf("fallback: exit %d\n%s\n%s", code, out, errOut)
+	broken := append(login(), connectortest.Hangup(h3c.CommandAccessPoints+"\n"))
+	code, out, diag := l.run([][]step{broken}, "locate", "alice", "--collect", "--json")
+	var query struct {
+		Freshness struct {
+			Controllers []struct{ Receipt cache.Receipt }
+		}
 	}
-	// Back-off: the next query leaves the failing controller alone.
-	code, out, errOut = l.run(nil, "find", "alice")
-	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(errOut, "刷新失败") || strings.Contains(errOut, "刷新 AC-1") {
-		t.Errorf("back-off: exit %d\n%s", code, errOut)
+	if err := json.Unmarshal([]byte(out), &query); err != nil || code != cli.ExitIncomplete || len(query.Freshness.Controllers) != 1 {
+		t.Fatalf("failed collection: %v exit %d\n%s\n%s", err, code, out, diag)
 	}
-	// --live is an explicit override and dials despite the back-off; a
-	// failed live refresh must not claim the data is live.
-	code, _, errOut = l.run([][]step{broken}, "find", "alice", "--live")
-	if code != cli.ExitOK || strings.Contains(errOut, "已实时刷新") || !strings.Contains(errOut, "刷新失败") {
-		t.Errorf("live override: exit %d\n%s", code, errOut)
+	r := query.Freshness.Controllers[0].Receipt
+	if r.Failure == "" || r.Source == cache.SourceReused || r.Source == cache.SourceStored || strings.Contains(out, "alice") {
+		t.Fatalf("failed collection used prior evidence: %+v %s", r, out)
+	}
+	code, out, diag = l.run(nil, "locate", "alice")
+	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(diag, "已保存快照") {
+		t.Fatalf("saved evidence after failure: exit %d\n%s\n%s", code, out, diag)
 	}
 }
 
@@ -176,7 +187,7 @@ func one(t *testing.T, command string) step {
 	return plain(command, lines...)
 }
 
-func TestLive_kick(t *testing.T) {
+func TestLive_disconnect(t *testing.T) {
 	l := newLab(t)
 	readback := "display wlan client mac-address 0200-5e10-0001 verbose"
 	apply := session(
@@ -184,7 +195,11 @@ func TestLive_kick(t *testing.T) {
 		plain("reset wlan client mac-address 0200-5e10-0001"),
 		plain(readback),
 	)
-	code, out, errOut := l.run([][]step{clientsDialogue(t), apply}, "kick", "192.0.2.10", "--yes")
+	code, out, errOut := l.run([][]step{clientsDialogue(t)}, "client", "disconnect", "plan", "192.0.2.10", "--collect")
+	if code != cli.ExitOK || !strings.Contains(out, "reset wlan client mac-address 0200-5e10-0001") {
+		t.Fatalf("plan: exit %d\n%s\n%s", code, out, errOut)
+	}
+	code, out, errOut = l.run([][]step{clientsDialogue(t), apply}, "client", "disconnect", "apply", "192.0.2.10", "--yes")
 	if code != cli.ExitOK || !strings.Contains(out, "已生效并回读确认") || !strings.Contains(out, "执行日志") {
 		t.Fatalf("kick: exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -208,12 +223,22 @@ func TestLive_blockSavesAndLists(t *testing.T) {
 		plain(h3c.CommandStaticBlacklist, "Total entries: 1", listed),
 		plain("save force", "Validating file. Please wait....", "Saved the current configuration to mainboard device successfully."),
 	)
-	code, out, errOut := l.run([][]step{clientsDialogue(t), apply}, "block", "add", "alice", "--yes", "--save")
-	if code != cli.ExitOK || !strings.Contains(out, "已生效并回读确认") || !strings.Contains(out, "已保存") {
-		t.Fatalf("block: exit %d\n%s\n%s", code, out, errOut)
+	code, out, errOut := l.run([][]step{clientsDialogue(t), apply}, "block", "add", "apply", "alice", "--yes", "--save", "--json")
+	var doc struct {
+		Result []struct {
+			MAC, Plan, Status string
+			Saved             bool
+		}
 	}
-	list := session(plain(h3c.CommandStaticBlacklist, "Total entries: 1", listed))
-	code, out, errOut = l.run([][]step{list}, "block", "list")
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || code != cli.ExitOK || len(doc.Result) != 1 {
+		t.Fatalf("block: %v exit %d\n%s\n%s", err, code, out, errOut)
+	}
+	row := doc.Result[0]
+	if row.MAC != "02:00:5e:10:00:01" || row.Plan == "" || row.Plan == row.MAC || row.Status != "verified" || !row.Saved {
+		t.Fatalf("block receipt: %+v", row)
+	}
+	list := session(plain(h3c.CommandConfiguration, "#", " sysname AC-1", "#", "wlan static-blacklist mac-address "+mac, "#", "return"))
+	code, out, errOut = l.run([][]step{list}, "block", "list", "--collect")
 	if code != cli.ExitOK || !strings.Contains(out, mac) || !strings.Contains(out, "全网一致") {
 		t.Fatalf("list: exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -223,7 +248,7 @@ func TestLive_blockAlreadyListedIsSatisfied(t *testing.T) {
 	l := newLab(t)
 	mac := "0200-5e10-0002"
 	apply := session(plain(h3c.CommandStaticBlacklist, "Total entries: 1", mac+"   permanent"))
-	code, out, errOut := l.run([][]step{clientsDialogue(t), apply}, "block", "add", mac, "--yes")
+	code, out, errOut := l.run([][]step{clientsDialogue(t), apply}, "block", "add", "apply", mac, "--yes")
 	if code != cli.ExitOK || !strings.Contains(out, "本就如此") {
 		t.Fatalf("satisfied: exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -236,7 +261,7 @@ func TestLive_watchFeedsTheJournal(t *testing.T) {
 	if code != cli.ExitOK || !strings.Contains(errOut, "第 1 轮") {
 		t.Fatalf("watch: exit %d\n%s", code, errOut)
 	}
-	code, out, _ := l.run(nil, "status", "--offline")
+	code, out, _ := l.run(nil, "collection", "status")
 	if code != cli.ExitOK || !strings.Contains(out, "漫游轨迹") || strings.Contains(out, "漫游轨迹  无") {
 		t.Errorf("journal not written: %d\n%s", code, out)
 	}

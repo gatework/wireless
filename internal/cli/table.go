@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"strings"
 	"time"
 
 	"github.com/gatework/netops/term"
@@ -45,12 +44,7 @@ func (t *table) render(w io.Writer) error {
 
 func displayWidth(s string) int { return term.Width(s) }
 
-func dash(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "-"
-	}
-	return s
-}
+func dash(s string) string { return term.Dash(s) }
 
 func macCell(m wireless.MAC) string {
 	if m.IsZero() {

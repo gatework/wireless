@@ -18,7 +18,7 @@ func (a *app) roamCommand() *cobra.Command {
 	var top int
 	cmd := &cobra.Command{
 		Use: "roam [MAC|IP|账号]", Short: shortRoam, Args: cobra.MaximumNArgs(1),
-		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam aa32-ed65-d5c7 --since 2h\n  wireless roam aa32-ed65-d5c7 --live   # 读取 AC 自身的漫游记录",
+		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam aa32-ed65-d5c7 --since 2h\n  wireless roam aa32-ed65-d5c7 --collect   # 读取 AC 自身的漫游记录",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ix, err := a.index(cmd.Context(), wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration)
 			if err != nil {
@@ -96,6 +96,9 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, text string, s
 	}
 	targets := wireless.Actionable(ix.Resolve(q))
 	if len(targets) == 0 {
+		if a.json {
+			return a.emitJSON([]roam.Track{})
+		}
 		a.printf(msgNotFound, text)
 		return errNotFound
 	}

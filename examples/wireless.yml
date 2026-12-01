@@ -3,18 +3,14 @@
 # credentials.env.example) or the process environment.
 
 # Optional offline snapshot directory (one directory per controller IP).
-# It is only read: every run imports it into the local cache, newer data
-# wins, so after the first import no flag is needed.
-snapshot: ~/Documents/Snapshots/wireless
+# Queries read this directory directly. To import, use wireless snapshot import.
+# snapshot: ~/Documents/Snapshots/wireless
 
-# Local cache every query reads. Stale dimensions refresh automatically
-# when controllers and credentials are configured; a failed refresh falls
-# back to the cache and the banner says how old the data is.
+# Saved observations used by queries. Collection is always explicit.
 cache:
-  dir: ~/.local/share/gatework/wireless/cache
-  refresh: auto                  # auto | live | offline
-  timeout: 45s                   # refresh budget of one query
-  retry_after: 2m                # leave a failing controller alone this long
+  # dir: ~/.local/share/gatework/wireless/latest
+  timeout: 45s                   # per-controller collection timeout
+  # Per-dimension ages shown in collection status.
   ttl:
     clients: 5m
     dot1x_sessions: 5m
@@ -82,3 +78,15 @@ history_days: 7
 #   cache_directory: ~/.cache/wireless/netdisco
 #   cache_ttl: 72h
 #   include_names: ["*-AC*"]
+
+# wireless watch: client sampling, an optional full sweep, and where its
+# events go. Events are JSON Lines in the data directory by default
+# (file: "-" disables); a webhook receives events at or above
+# min_severity, signed with $WIRELESS_WEBHOOK_SECRET (HMAC-SHA256 in the
+# X-Netops-Signature header).
+# watch:
+#   interval: 2m
+#   sweep: "0 */6 * * *"
+#   events:
+#     webhook: https://hooks.example.com/wireless
+#     min_severity: medium

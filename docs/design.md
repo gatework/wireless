@@ -136,7 +136,7 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 **数据来源**有两个：
 
 - `collect` 或 `watch` 每采到一次 clients，就向 `<snapshot>/journal/<UTC日期>.jsonl` 追加每个终端一条记录：`{t, ctrl, mac, ap, radio, ch, rssi, ip, online}`，保留 `history_days` 天；
-- `--live` 时读取 `display wlan mobility roam-track mac-address M`，即 AC 自己的漫游历史。各列按内容识别，不依赖位置；同时兼容旧版 `d:h:m:s` / `-HOME AC-` 格式。
+- `--collect` 时读取 `display wlan mobility roam-track mac-address M`，即 AC 自己的漫游历史。各列按内容识别，不依赖位置；同时兼容旧版 `d:h:m:s` / `-HOME AC-` 格式。
 
 **事件提取**：在相邻两次观测之间判定。
 
@@ -224,39 +224,38 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 ## 7. 数据流
 
 ```
-            ┌──────── collect / --live ────────┐
+            ┌──────── collect / --collect ────────┐
 controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command（ops.Collect / ops.Refresh）
                                                    ▼
                     netops store/snapshot <root>/<IP>/NN-<cmd>.output + .json (sha256)
                                                    │ LoadAll
                                                 ▼
                           vendors/h3c.Decode ─▶ Snapshot × N ─▶ Index
-                                                                 ├─ find / client / ap / auth / conflicts / summary
+                                                                 ├─ locate / client / ap / auth / conflicts / summary
                                                                  ├─ diagnose.Client
                                                                  └─ health.Inspector (assess)
 ```
 
 - 查询默认只读快照，9 台 AC、约 6300 个终端的全量解析在 1 秒以内完成。
-- `--live` 先刷新所需维度，再按命令粒度合并进快照。例如 `find` 只采终端和认证会话，已有的 AP 和配置保持不动。
-- 采集失败的 AC 也会保存已经收到的回显。
+- 查询带 `--collect` 时，采集该业务需要的维度。每个实际访问的控制器独立产生回执。
+- 采集失败时仍保存已经收到的回显。
 
-## 7.1 本地缓存与自动刷新
+## 7.1 采集与证据来源
 
-缓存目录默认是 `~/.local/share/gatework/wireless/cache`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
+采集目录默认为 `~/.local/share/gatework/wireless/latest`。每台控制器一个子目录，各命令记录自己的观测时间。
 
-| 环节 | 规则 |
+| 操作 | 证据与副作用 |
 | --- | --- |
-| 导入 | `--snapshot DIR` 或 `snapshot:` 配置的离线目录只读取，从不写入。每次运行按命令合并进缓存，较新的回显胜出；之后无需再指定 |
-| 有效期 | 按维度设置：终端和会话 5m、黑名单 10m、AP/BSS 30m、冲突 1h、配置 24h。每个命令只检查自己用到的维度 |
-| 刷新 | `auto` 只刷新过期维度；`--live` 强制刷新；`--offline` 绝不连接设备。没有凭据或该控制器不在配置中时，只用缓存 |
-| 预算 | 一次查询的刷新最多 45s，超时的控制器视为本次刷新失败 |
-| 回退 | 刷新失败时，旧回显不会被删除（Merge 的规则是失败不覆盖已有回显）；失败码写入 `.status/<ip>.json` |
-| 退避 | 失败后 2m 内不再尝试该控制器，避免每次查询都等待，也避免反复认证失败导致账号被锁 |
-| 并发 | 每台控制器一把写锁（`.locks/<ip>.lock`），watch 与交互查询可以同时运行 |
-| 可见性 | stderr 横幅显示数据时间、已过期的控制器数、刷新失败的原因与回退的缓存时间；`--json` 的输出形如 `{freshness, result}` |
-| 处置 | kick/block 解析目标前，强制刷新终端和会话数据 |
+| 普通查询 | 只读已有观测。时间和缺失维度随结果显示。 |
+| 指定快照 | `--snapshot DIR` 直接读取指定目录，`snapshot import DIR` 显式导入。 |
+| 显式采集 | `collect` 或查询的 `--collect` 按控制器清单和 `--select` 访问设备。同一控制器的维度按同一组命令采集。 |
+| 按时限复用 | `--max-age 10m` 允许复用时限内且解析完整的维度。 |
+| 失败与历史 | 本次失败和缺失维度在回执中可见。持久化保留已有成功回显，下一次本地查询可读取历史观测。 |
+| 并发 | `--parallel` 设置控制器并发数，写入使用设备锁。 |
+| 输出 | stderr 显示采集进度和诊断，stdout 输出查询结果。JSON 含 `schema`、`generated`、`result` 和可用的 `freshness`。 |
+| 变更 | `client disconnect`、`block add`、`block remove` 下使用 `plan` 预览和 `apply` 确认执行。执行时验证目标并回读。 |
 
-保持缓存常热：用 `wireless watch` 作为常驻服务（示例见 `examples/` 中的 systemd 和 launchd 配置）。这样交互查询几乎总能直接命中新鲜缓存。
+`wireless watch` 周期采集终端关联记录。定时服务示例见 `examples/`。
 
 ## 7.2 冲突模式
 
@@ -285,7 +284,7 @@ plan（渲染命令 + 回读命令，指纹）→ 人工确认（输入 "KICK aa
 
 - 命令执行后才失败的情况记为 `uncertain`，不自动重试。
 - 只有显式指定 `--save` 时才保存配置，且在执行变更的同一会话中进行。
-- 这些命令在现有快照中没有样例，首次使用前应在测试 AC 上先用 `--plan` 预览并核对语法。
+- 这些命令在现有快照中没有样例，首次使用前应在测试 AC 上先用对应业务动作的 `plan` 子命令 预览并核对语法。
 
 ## 9. 复用
 

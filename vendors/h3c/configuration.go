@@ -46,6 +46,8 @@ func parseConfiguration(o capture.Output) (evidence.Observation[wireless.Configu
 	var loc *time.Location
 	for s := range sections(content.Cursor()) {
 		switch kind, name := sectionName(s.header); kind {
+		case "wlan static-blacklist mac-address":
+			globals(&cfg, []string{s.header}, &loc)
 		case "wlan service-template":
 			cfg.Templates[name] = serviceTemplate(name, s.lines)
 		case "domain":
@@ -113,7 +115,7 @@ func sectionName(header string) (kind, name string) {
 	if strings.TrimSpace(header) == "wlan global-configuration" {
 		return "wlan global-configuration", ""
 	}
-	for _, k := range []string{"wlan service-template", "wlan ap-group", "wlan ap", "radius scheme", "portal web-server", "domain"} {
+	for _, k := range []string{"wlan static-blacklist mac-address", "wlan service-template", "wlan ap-group", "wlan ap", "radius scheme", "portal web-server", "domain"} {
 		if rest, ok := strings.CutPrefix(header, k+" "); ok {
 			return k, strings.TrimSpace(rest)
 		}
@@ -197,6 +199,12 @@ func radiusScheme(name string, lines []string) wireless.RadiusScheme {
 func globals(cfg *wireless.Configuration, lines []string, loc **time.Location) {
 	for _, l := range lines {
 		switch {
+		case strings.HasPrefix(l, "wlan static-blacklist mac-address "):
+			for field := range strings.FieldsSeq(strings.TrimPrefix(l, "wlan static-blacklist mac-address ")) {
+				if mac, err := wireless.ParseMAC(field); err == nil {
+					cfg.StaticBlacklist = append(cfg.StaticBlacklist, mac)
+				}
+			}
 		case strings.HasPrefix(l, "sysname "):
 			cfg.Sysname = strings.TrimPrefix(l, "sysname ")
 		case strings.HasPrefix(l, "version "):

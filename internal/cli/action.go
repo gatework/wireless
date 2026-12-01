@@ -14,8 +14,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/change"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
@@ -41,52 +41,46 @@ type actionFlags struct {
 	file                     string
 }
 
-func (f *actionFlags) bind(cmd *cobra.Command, save bool) {
-	cmd.Flags().BoolVar(&f.yes, "yes", false, flagYes)
-	cmd.Flags().BoolVar(&f.planOnly, "plan", false, flagPlanOnly)
-	cmd.Flags().BoolVar(&f.all, "all", false, flagAll)
-	cmd.Flags().StringVarP(&f.file, "file", "f", "", flagFile)
-	if save {
-		cmd.Flags().BoolVar(&f.save, "save", false, flagSave)
+// actionCommand exposes a preview and a separately confirmed execution.
+func (a *app) actionCommand(name, short string, kind action.Kind) *cobra.Command {
+	parent := &cobra.Command{Use: name, Short: short}
+	for _, stage := range []string{"plan", "apply"} {
+		flags := actionFlags{planOnly: stage == "plan"}
+		description := "预览变更命令与回读校验"
+		if !flags.planOnly {
+			description = "确认、执行变更并回读校验"
+		}
+		c := &cobra.Command{Use: stage + " <MAC|IP|账号>...", Short: description, Args: cobra.ArbitraryArgs,
+			RunE: func(cmd *cobra.Command, args []string) error { return a.runAction(cmd.Context(), kind, args, flags) }}
+		c.Flags().BoolVar(&flags.all, "all", false, flagAll)
+		c.Flags().StringVarP(&flags.file, "file", "f", "", flagFile)
+		if !flags.planOnly {
+			c.Flags().BoolVar(&flags.yes, "yes", false, flagYes)
+			if kind != action.KindKick {
+				c.Flags().BoolVar(&flags.save, "save", false, flagSave)
+			}
+		}
+		if flags.planOnly {
+			ncli.CollectionFlags(c.Flags(), &a.collectFirst, &a.maxAge)
+		}
+		parent.AddCommand(c)
 	}
-}
-
-func (a *app) kickCommand() *cobra.Command {
-	var f actionFlags
-	cmd := &cobra.Command{
-		Use: "kick <MAC|IP|账号>...", Short: shortKick, Args: cobra.ArbitraryArgs,
-		Example: "  wireless kick 10.158.8.247 --plan\n  wireless kick aa32-ed65-d5c7\n  wireless kick -f list.txt --yes",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindKick, args, f)
-		},
+	// Giving a target directly must stop before resolving or changing it.
+	parent.Args = cobra.ArbitraryArgs
+	parent.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return cmd.Help()
+		}
+		return fmt.Errorf("请使用 %s plan 或 %s apply", cmd.CommandPath(), cmd.CommandPath())
 	}
-	f.bind(cmd, false)
-	return cmd
+	return parent
 }
 
 func (a *app) blockCommand() *cobra.Command {
 	block := &cobra.Command{Use: "block", Short: shortBlock}
-	var add, del actionFlags
-	addCmd := &cobra.Command{
-		Use: "add <MAC|IP|账号>...", Short: shortBlockAdd, Args: cobra.ArbitraryArgs,
-		Example: "  wireless block add 10.158.8.247 --plan   # 全网所有控制器\n  wireless block add aa32-ed65-d5c7 -c SZX10\n  wireless block add -f incident.txt --save",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindBlock, args, add)
-		},
-	}
-	add.bind(addCmd, true)
-	delCmd := &cobra.Command{
-		Use: "remove <MAC|IP|账号>...", Aliases: []string{"rm", "del"}, Short: shortBlockDel, Args: cobra.ArbitraryArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindUnblock, args, del)
-		},
-	}
-	del.bind(delCmd, true)
-	listCmd := &cobra.Command{
-		Use: "list", Short: shortBlockList, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.listBlacklist(cmd.Context()) },
-	}
-	block.AddCommand(addCmd, delCmd, listCmd)
+	list := &cobra.Command{Use: "list", Short: shortBlockList, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.listBlacklist(cmd.Context()) }}
+	ncli.CollectionFlags(list.Flags(), &a.collectFirst, &a.maxAge)
+	block.AddCommand(a.actionCommand("add", shortBlockAdd, action.KindBlock), a.actionCommand("remove", shortBlockDel, action.KindUnblock), list)
 	return block
 }
 
@@ -101,16 +95,18 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil {
 		return err
 	}
-	// Resolve targets on current data: a station may have roamed since the
-	// cache was written. Without credentials the cache is all there is,
-	// and the banner says how old it is.
-	if cfg.Cache.Mode == workflow.ModeAuto {
-		cfg.Cache.Mode = workflow.ModeLive
-		defer func() { cfg.Cache.Mode = workflow.ModeAuto }()
+	// Apply revalidates the current association before displaying a plan for
+	// confirmation. It never resolves an IP or username to a historical MAC.
+	if !f.planOnly && cfg.HasCredentials(ctx) {
+		a.collectFirst = true
+		a.maxAge = 0
 	}
 	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
-	if err != nil && !errors.Is(err, errNotFound) {
+	if err != nil {
 		return err
+	}
+	if a.incomplete {
+		return errIncomplete
 	}
 	targets, err := a.resolveTargets(ix, inputs, f.all)
 	if err != nil {
@@ -120,11 +116,12 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil {
 		return err
 	}
-	a.renderPlans(plans)
-	if f.planOnly {
-		return nil
+	if f.planOnly || !a.json {
+		if err := a.renderPlans(plans); err != nil || f.planOnly {
+			return err
+		}
 	}
-	if err := a.confirm(kind, targets, len(plans), f.yes); err != nil {
+	if err := a.confirm(ctx, kind, targets, len(plans), f.yes); err != nil {
 		return err
 	}
 	dialer, err := cfg.Dialer(ctx)
@@ -216,7 +213,7 @@ func (a *app) resolveTargets(ix *wireless.Index, inputs []string, all bool) ([]w
 		}
 	}
 	if failed {
-		return nil, errNotFound
+		return nil, errIncomplete
 	}
 	return out, nil
 }
@@ -230,7 +227,7 @@ func (a *app) planTargets(ctx context.Context, kind action.Kind, targets []wirel
 	}
 	var fleet []device.Device
 	if kind != action.KindKick {
-		if fleet, err = a.fleet(ctx, ix); err != nil {
+		if fleet, err = selectedFleet(ix); err != nil {
 			return nil, err
 		}
 	}
@@ -239,7 +236,7 @@ func (a *app) planTargets(ctx context.Context, kind action.Kind, targets []wirel
 	for _, t := range targets {
 		ctrls := fleet
 		if kind == action.KindKick {
-			ctrls = a.onlineSelected(t)
+			ctrls = onlineSelected(t)
 			if len(ctrls) == 0 {
 				a.printf(msgNotOnline, t.MAC.H3C())
 				continue
@@ -261,45 +258,32 @@ func (a *app) planTargets(ctx context.Context, kind action.Kind, targets []wirel
 		plans = append(plans, batch...)
 	}
 	if len(plans) == 0 {
-		return nil, errNotFound
+		return nil, errIncomplete
 	}
 	return plans, nil
 }
 
-// fleet returns the selected controllers: the configured ones, or, when
-// none are configured, those present in the snapshot.
-func (a *app) fleet(ctx context.Context, ix *wireless.Index) ([]device.Device, error) {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := cfg.Targets(ctx, a.controllers)
-	if err == nil {
-		return devices, nil
-	}
-	if !errors.Is(err, bootstrap.ErrNoTargets) || ix == nil {
-		return nil, err
-	}
+// selectedFleet uses precisely the index against which the operator's input
+// was resolved; re-reading dynamic inventory here could enlarge the action.
+func selectedFleet(ix *wireless.Index) ([]device.Device, error) {
 	var out []device.Device
-	for _, s := range ix.Snapshots() {
-		if d, ok := controllerDevice(s.Controller); ok {
-			out = append(out, d)
+	if ix != nil {
+		for _, s := range ix.Snapshots() {
+			if d, ok := controllerDevice(s.Controller); ok {
+				out = append(out, d)
+			}
 		}
 	}
 	if len(out) == 0 {
-		return nil, err
+		return nil, bootstrap.ErrNoTargets
 	}
 	return out, nil
 }
 
-// onlineSelected returns the controllers where t is online, limited by
-// --controller.
-func (a *app) onlineSelected(t wireless.Target) []device.Device {
+// onlineSelected returns the serving controllers in the selected evidence.
+func onlineSelected(t wireless.Target) []device.Device {
 	var out []device.Device
 	for _, c := range t.Online {
-		if !a.selects(c.Host, c.Name) {
-			continue
-		}
 		if d, ok := controllerDevice(c); ok {
 			out = append(out, d)
 		}
@@ -316,34 +300,54 @@ func controllerDevice(c wireless.Controller) (device.Device, bool) {
 	return device.Device{ID: addr.String(), Name: c.Name, Mgmt: addr, Platform: h3c.Platform, Version: c.Version}, true
 }
 
-func (a *app) renderPlans(plans []*change.Plan[action.State]) {
-	a.printf(msgPlanTitle, len(plans))
-	t := newTable(headPlan...)
+type planRow struct {
+	Controller string   `json:"controller"`
+	MAC        string   `json:"mac"`
+	Action     string   `json:"action"`
+	Commands   []string `json:"commands"`
+	Readback   string   `json:"readback"`
+}
+
+func (a *app) renderPlans(plans []*change.Plan[action.State]) error {
+	rows := make([]planRow, 0, len(plans))
 	for _, p := range plans {
 		c, _ := action.Of(p)
-		cmds := make([]string, 0, len(p.Commands()))
+		row := planRow{Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
 		for _, cmd := range p.Commands() {
-			cmds = append(cmds, cmd.Display())
+			row.Commands = append(row.Commands, cmd.Display())
 		}
-		t.add(p.Target().Label(), c.MAC.H3C(), string(c.Action), strings.Join(cmds, " ; "), c.Script.Readback)
+		rows = append(rows, row)
 	}
-	_ = t.render(a.env.Stdout)
+	if a.json {
+		return a.emitJSON(rows)
+	}
+	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
+		return err
+	}
+	t := newTable(headPlan...)
+	for _, row := range rows {
+		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback)
+	}
+	return t.render(a.env.Stdout)
 }
 
 // confirm requires the operator to type the action and the MAC (one
 // station) or the number of plans (several), unless --yes.
-func (a *app) confirm(kind action.Kind, targets []wireless.Target, plans int, yes bool) error {
+func (a *app) confirm(ctx context.Context, kind action.Kind, targets []wireless.Target, plans int, yes bool) error {
 	want := strings.ToUpper(string(kind)) + " " + fmt.Sprint(plans)
 	if len(targets) == 1 {
 		want = strings.ToUpper(string(kind)) + " " + targets[0].MAC.H3C()
 	}
-	p := term.Prompt{In: a.env.Stdin, Out: a.env.Stdout, Interactive: a.env.Interactive}
+	p := term.Prompt{In: a.env.Stdin, Out: a.env.Stderr, Interactive: a.env.Interactive}
 	if !yes && !a.env.Interactive {
-		a.printf(msgNeedTTY)
+		fmt.Fprint(a.env.Stderr, msgNeedTTY)
 		return errAborted
 	}
-	if err := p.Confirm(fmt.Sprintf(msgConfirmLead, plans), want, yes); err != nil {
-		a.printf(msgAborted)
+	if err := p.ConfirmContext(ctx, fmt.Sprintf(msgConfirmLead, plans), want, yes); err != nil {
+		if !errors.Is(err, term.ErrAborted) {
+			return err
+		}
+		fmt.Fprint(a.env.Stderr, msgAborted)
 		return errAborted
 	}
 	return nil
@@ -387,7 +391,9 @@ func (a *app) finishAction(ctx context.Context, journalDir string, plans []*chan
 		if err := t.render(a.env.Stdout); err != nil {
 			return err
 		}
-		a.printf(msgJournalAt, journalDir)
+		if err := term.Printf(a.env.Stdout, msgJournalAt, journalDir); err != nil {
+			return err
+		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -415,45 +421,28 @@ type outcomeJSON struct {
 // and flags entries missing on some of them: a station blocked on one
 // controller can still join through another.
 func (a *app) listBlacklist(ctx context.Context) error {
-	cfg, err := a.config(ctx)
+	ix, err := a.index(ctx, wireless.DimensionConfiguration)
 	if err != nil {
 		return err
 	}
-	targets, err := cfg.Targets(ctx, a.controllers)
-	if err != nil {
-		return err
-	}
-	dialer, err := cfg.Dialer(ctx)
-	if err != nil {
-		return err
-	}
-	vendor := cfg.Vendor()
 	on := map[wireless.MAC][]string{}
 	var order []wireless.MAC
 	read := 0
-	for _, t := range targets {
-		var c capture.Capture
-		opErr, closeErr := dialer.Open(ctx, t, func(ctx context.Context, s ops.Session) error {
-			var err error
-			c, err = s.Collect(ctx, []string{h3c.CommandStaticBlacklist})
-			return err
-		})
-		if err := errors.Join(opErr, closeErr); err != nil {
-			a.printf(msgListFailed, t.Label(), failureText(err))
-			continue
-		}
-		o, ok := c.Answer(h3c.CommandStaticBlacklist)
-		if !ok {
+	for _, s := range ix.Snapshots() {
+		cfg, ok := s.Config()
+		if !ok || !s.Configuration.Status.Complete() {
+			a.incomplete = true
 			continue
 		}
 		read++
-		for _, e := range vendor.StaticBlacklist(ctx, o) {
-			if on[e.MAC] == nil {
-				order = append(order, e.MAC)
+		for _, mac := range cfg.StaticBlacklist {
+			if on[mac] == nil {
+				order = append(order, mac)
 			}
-			on[e.MAC] = append(on[e.MAC], t.Label())
+			on[mac] = append(on[mac], s.Controller.Label())
 		}
 	}
+	slices.SortFunc(order, func(a, b wireless.MAC) int { return strings.Compare(a.String(), b.String()) })
 	if a.json {
 		return a.emitJSON(map[string]any{"controllers": read, "entries": on})
 	}

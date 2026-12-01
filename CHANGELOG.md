@@ -4,19 +4,68 @@
 
 ## [Unreleased]
 
-### Added
+- 修复处置结果的 MAC、计划编号和状态文案。JSON 执行结果包含目标 MAC。
+- `make scripted` 使用脚本化 H3C 控制器验证采集、查询、处置和轨迹记录。测试可通过 `bootstrap.Options` 注入传输、录像器和日志。
 
-- `make scripted`：用 net-connector connectortest 的脚本化 H3C 控制器逐字节驱动整条 CLI（自动刷新、缓存命中、刷新失败回退与退避、踢下线、加黑名单并保存、黑名单一致性、watch 写轨迹）。暂经 go.work 运行、不纳入 `make check`：net-connector v0.10.3 的 `Session.Close` 不发送 `quit`，真机上会话会占住 VTY 直到超时，待含 `CloseContext` 的版本发布后再纳入。
-- `bootstrap.Options` 可注入传输、会话录像与日志（测试用；生产不设置）。
+## v0.6.1（2026-12-01）
 
-### Fixed
+- 修正帮助和 README 中的发现阈值退出码为 3。
 
-- 实时刷新失败时横幅仍显示"已实时刷新"。
-- 处置结果表的 MAC 列显示的是计划编号；结果状态未翻译成中文（netops 的状态名已改为 verified/satisfied 等）。
+## v0.6.0（2026-12-01）
+
+- 无线查询的业务数据在 `.result`，缓存观测信息在 `.freshness`。
+- 普通 JSON 查询使用 `--json` 或 `--format json`，脚本从 `.result` 取数。设置路径由 `.path` 迁移至 `.result.path`。
+- 与其他运维工具共享中文帮助、补全、凭据文件和终端契约。
+
+## v0.5.0（2026-12-01）
+
+- 新增共享设置命令。默认数据目录兼容旧布局，设置文件内的相对路径按来源解析，状态查询支持 JSON。
+
+## [0.4.1] - 2026-11-30
+
+- macOS 和 Linux 前台 watch 抑制回车回显，退出时恢复终端。动作确认可中断，JSON 计划与执行结果使用独立的单文档输出。
+- NetOps v0.7.0, Net Connector v0.13.0.
+
+## [0.4.0] - 2026-11-30
+
+- 统一运行设置与版本查询，保留旧参数。离线模式禁止设备连接与 Netdisco 发现。
+- 查询无匹配时 JSON 和文本均返回 1。计数参数拒绝负数。
+- 更新 Net Connector v0.12.1 与 NetOps v0.5.4。
+
+## [0.3.1] - 2026-11-30
+
+- 更新 Net Connector 到 v0.12.0。
+
+## [0.3.0] - 2026-11-30
+
+- 缓存命令支持 JSON；新增 `--cache-dir`，保留 `--cache`。查询报告无快照控制器的采集状态。
+- 更新 NetOps v0.5.3、Net Connector v0.11.0、Expect v0.4.1。
 
 ### Changed
 
-- 统一 gatework 目录布局：配置默认 `~/.gatework/wireless.yml`（凭据 `~/.gatework/.env`），缓存与快照默认 `~/.local/share/gatework/wireless/`。
+- `wireless watch` 改用 netops `job` 调度：
+  - 启动时立即采集一轮，之后按 `watch.interval`（或 `--interval`）执行；上一轮未结束不会开始下一轮，错过的时间点不补跑。
+  - 可选 `watch.sweep`（cron 或 `@every`）按计划采集全部维度。
+  - 每轮运行记入 `<数据目录>/runs`，`wireless status` 显示各作业上次运行的时间与结果。
+
+### Added
+
+- 运维事件：采集失败（`collect.failed`）与作业失败（`job.failed`）写入 `<数据目录>/events.jsonl`；可配置 `watch.events.webhook`，按 `min_severity` 过滤，使用 `$WIRELESS_WEBHOOK_SECRET` 做 HMAC 签名推送。
+- 共享运维内核更新至 netops v0.5.1。
+
+### Fixed
+
+- `collect` 与 `status` 表格中的成功、未执行、已取消状态此前显示为空白。
+
+## [0.2.1] - 2026-11-21
+
+- 更新设备会话依赖至 net-connector v0.10.3，更新共享运维内核至 netops v0.4.0。
+
+## [0.2.0] - 2026-11-20
+
+### Changed
+
+- 升级到 netops v0.3.0，默认配置改为 `~/.gatework/wireless.yml`。旧配置及同目录的 `.env` 可迁至 `~/.gatework/`，也可通过 `WIRELESS_CONFIG` 指定原配置。
 
 ## [0.1.1] - 2026-11-20
 

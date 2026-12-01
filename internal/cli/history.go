@@ -2,14 +2,19 @@ package cli
 
 import (
 	"context"
-	"net/netip"
+	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -26,29 +31,42 @@ func (a *app) tracks(ctx context.Context, d time.Duration, keep func(wireless.MA
 	if err != nil {
 		return nil, err
 	}
-	var filter func(roam.Observation) bool
-	if keep != nil {
-		filter = func(o roam.Observation) bool { return keep(o.MAC) }
+	selected := map[string]bool{}
+	if a.fresh != nil {
+		for _, c := range a.fresh.Controllers {
+			selected[c.Host] = true
+		}
 	}
-	obs, err := cfg.Sightings().Read(ctx, a.env.Now().Add(-d), filter)
+	filter := func(o roam.Observation) bool {
+		return (len(selected) == 0 || selected[o.Host]) && (keep == nil || keep(o.MAC))
+	}
+	journal := cfg.Sightings()
+	if !a.collectFirst {
+		journal = cfg.SavedSightings()
+	}
+	obs, err := journal.Read(ctx, a.env.Now().Add(-d), filter)
 	if err != nil || len(obs) == 0 {
 		return nil, err
 	}
 	return cfg.Models.Roaming.Tracks(obs), nil
 }
 
-// trackOf returns one station's track: the controller's own roam history
-// when live and available, otherwise the sighting journal.
+// trackOf prefers the controller's own roaming history when available. A
+// collection failure is reported as missing evidence, even if a journal exists.
 func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Duration) *roam.Track {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return nil
 	}
 	params := cfg.Models.Roaming
-	if a.live {
-		if records, ok := a.roamTrack(ctx, v.Controller.Host, v.Client.MAC); ok && len(records) > 0 {
-			t := params.Analyze(roam.FromRoamTrack(v.Controller.Host, v.Client.MAC, records))
-			return &t
+	if v.Controller.Host != "" {
+		records, known := a.roamTrack(ctx, cfg, v.Controller, v.Client.MAC)
+		if known && len(records) > 0 {
+			track := params.Analyze(roam.FromRoamTrack(v.Controller.Host, v.Client.MAC, records))
+			return &track
+		}
+		if a.collectFirst || known {
+			return nil
 		}
 	}
 	tracks, err := a.tracks(ctx, d, func(m wireless.MAC) bool { return m == v.Client.MAC })
@@ -58,36 +76,95 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 	return &tracks[0]
 }
 
-// roamTrack asks the controller for a station's roam history. Failures
-// are not errors: the history is supplementary evidence.
-func (a *app) roamTrack(ctx context.Context, host string, mac wireless.MAC) ([]wireless.RoamRecord, bool) {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return nil, false
-	}
-	dialer, err := cfg.Dialer(ctx)
-	if err != nil {
-		return nil, false
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return nil, false
-	}
-	command := h3c.RoamTrackCommand(mac)
-	var c capture.Capture
-	opErr, closeErr := dialer.Open(ctx, device.Device{ID: addr.String(), Mgmt: addr, Platform: h3c.Platform},
-		func(ctx context.Context, s ops.Session) error {
-			var err error
-			c, err = s.Collect(ctx, []string{command})
-			return err
-		})
-	if opErr != nil || closeErr != nil {
-		return nil, false
-	}
-	o, ok := c.Answer(command)
+// roamTrack records the station-specific read under its serving controller.
+func (a *app) roamTrack(ctx context.Context, cfg *bootstrap.Config, ctrl wireless.Controller, mac wireless.MAC) ([]wireless.RoamRecord, bool) {
+	d, ok := controllerDevice(ctrl)
 	if !ok {
 		return nil, false
 	}
-	records, err := cfg.Vendor().RoamTrack(ctx, o)
+	cmd := h3c.RoamTrackCommand(mac)
+	dim := evidence.Dimension("roam_track")
+	v := cfg.Vendor()
+	if !a.collectFirst {
+		return a.savedRoamTrack(ctx, cfg, d, cmd)
+	}
+	store, err := cfg.Store()
+	if err != nil {
+		a.incomplete = true
+		return nil, false
+	}
+	var dialer ops.Dialer
+	if cfg.HasCredentials(ctx) {
+		dialer, err = cfg.Dialer(ctx)
+		if err != nil {
+			a.incomplete = true
+			return nil, false
+		}
+	}
+	policy := a.collectionPolicy(cfg)
+	validate := func(ctx context.Context, c capture.Capture) error {
+		o, ok := c.Answer(cmd)
+		if !ok {
+			return failure.New(failure.CodeIncomplete, "roam-track")
+		}
+		_, err := v.RoamTrack(ctx, o)
+		return err
+	}
+	res, err := ops.Refresh(ctx, ops.RefreshRequest{
+		Devices: []device.Device{d}, Dimensions: []evidence.Dimension{dim}, Probes: ops.ProbeTable{dim: cmd}, Snapshots: store, Dialer: dialer, Policy: policy.Policy, Timeout: policy.Timeout, Now: a.env.Now,
+		Eligible: func(ctx context.Context, _ device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
+			return map[evidence.Dimension]bool{dim: validate(ctx, c) == nil}, ctx.Err()
+		},
+		OnCapture: func(ctx context.Context, _ device.Device, c capture.Capture) error { return validate(ctx, c) },
+	})
+	if err != nil {
+		a.incomplete = true
+		return nil, false
+	}
+	for _, r := range res.Receipts {
+		a.fresh.Supplemental = append(a.fresh.Supplemental, r)
+		if r.Failure != "" {
+			a.incomplete = true
+			if !a.json && !a.quiet {
+				fmt.Fprintf(a.env.Stderr, "漫游记录采集失败  %s（%s）\n", d.Mgmt, r.Failure)
+			}
+			return nil, false
+		}
+	}
+	if len(res.Captures) == 0 {
+		a.incomplete = true
+		return nil, false
+	}
+	o, ok := res.Captures[0].Answer(cmd)
+	if !ok {
+		a.incomplete = true
+		return nil, false
+	}
+	records, err := v.RoamTrack(ctx, o)
+	if err != nil {
+		a.incomplete = true
+	}
 	return records, err == nil
+}
+
+func (a *app) savedRoamTrack(ctx context.Context, cfg *bootstrap.Config, d device.Device, cmd string) ([]wireless.RoamRecord, bool) {
+	root := firstNonEmpty(cfg.Snapshot, cfg.CacheDir)
+	c, err := snapshot.ReadDirSome(ctx, filepath.Join(root, d.Mgmt.String()), func(s string) bool { return s == cmd })
+	if err != nil {
+		a.incomplete = true
+		return nil, false
+	}
+	o, ok := c.Output(cmd)
+	if !ok {
+		return nil, false
+	}
+	if !o.OK() {
+		a.incomplete = true
+		return nil, true
+	}
+	records, err := cfg.Vendor().RoamTrack(ctx, o)
+	if err != nil {
+		a.incomplete = true
+	}
+	return records, true
 }
