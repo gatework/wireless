@@ -71,11 +71,11 @@ func (a *app) queryEvidence(ctx context.Context, cfg *bootstrap.Config, dims []e
 	if a.collectFirst {
 		return a.acquire(ctx, cfg, dims, false, ops.Notify{})
 	}
-	caps, targets, err := a.savedCaptures(ctx, cfg)
+	saved, err := a.savedCaptures(ctx, cfg)
 	if err != nil {
 		return nil, workflow.Freshness{}, err
 	}
-	return caps, workflow.Saved(caps, targets, dims, cfg.Vendor(), cfg.Cache, a.env.Now()), nil
+	return saved.captures, workflow.Saved(saved.captures, saved.targets, dims, cfg.Vendor(), cfg.Cache, a.env.Now()), nil
 }
 
 type savedControllers struct {
@@ -106,47 +106,52 @@ func savedSource(cfg *bootstrap.Config, configured []device.Device) (savedContro
 		hosts, err := st.StatusHosts()
 		return savedControllers{hosts, st.Load, st.Status}, err
 	}
-	dirs, err := snapshot.List(cfg.Snapshot)
+	hosts, err := snapshot.ListStatusHosts(cfg.Snapshot)
 	if err != nil {
 		return savedControllers{}, err
-	}
-	var hosts []netip.Addr
-	for _, dir := range dirs {
-		host, err := netip.ParseAddr(filepath.Base(dir))
-		if err != nil {
-			return savedControllers{}, err
-		}
-		hosts = append(hosts, host)
 	}
 	return savedControllers{hosts: hosts, status: func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
 		return snapshot.ReadStatus(ctx, cfg.Snapshot, host)
 	}, load: func(ctx context.Context, host netip.Addr) (capture.Capture, bool, error) {
-		c, err := snapshot.ReadDir(ctx, filepath.Join(cfg.Snapshot, host.String()))
+		dir := filepath.Join(cfg.Snapshot, host.String())
+		c, err := snapshot.ReadDir(ctx, dir)
+		if errors.Is(err, os.ErrNotExist) {
+			// A failed-only controller has no directory. A missing file inside an
+			// existing capture remains a read error.
+			if _, dirErr := os.Stat(dir); errors.Is(dirErr, os.ErrNotExist) {
+				return capture.Capture{}, false, nil
+			}
+		}
 		return c, err == nil, err
 	}}, nil
 }
 
+type savedSelection struct {
+	captures []capture.Capture
+	targets  []device.Device
+	status   map[netip.Addr]cache.Status
+}
+
 // savedCaptures resolves each complete selector against one device's recorded identity,
 // local inventory attributes and the sysname from its capture.
-func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]capture.Capture, []device.Device, error) {
+func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) (savedSelection, error) {
 	var selection device.Selector
 	if cfg.Environment != nil {
 		selection = a.selector // The environment inventory defines membership before any saved file is opened.
 	}
 	configured, err := cfg.LocalTargets(ctx, selection)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-		return nil, nil, err
+		return savedSelection{}, err
 	}
 	src, err := savedSource(cfg, configured)
 	if err != nil {
-		return nil, nil, err
+		return savedSelection{}, err
 	}
 	known := make(map[netip.Addr]device.Device, len(configured))
 	for _, d := range configured {
 		known[d.Mgmt] = d
 	}
-	var caps []capture.Capture
-	var targets []device.Device
+	saved := savedSelection{status: make(map[netip.Addr]cache.Status)}
 	for _, host := range src.hosts {
 		d, member := known[host]
 		if cfg.Environment != nil && !member {
@@ -156,9 +161,9 @@ func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]captu
 		if !a.selector.MayMatchAddress(host) {
 			continue
 		}
-		st, _, err := src.status(ctx, host)
+		st, hasStatus, err := src.status(ctx, host)
 		if err != nil {
-			return nil, nil, err
+			return savedSelection{}, err
 		}
 		var archived device.Device
 		if st.Receipt != nil && st.Receipt.Device.Mgmt == host {
@@ -170,24 +175,27 @@ func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]captu
 		}
 		c, ok, err := src.load(ctx, host)
 		if err != nil {
-			return nil, nil, err
+			return savedSelection{}, err
 		}
 		observedName := sysnameOf(c.Prompt)
 		if !a.selector.MatchNames(d, archived.Name, observedName) {
 			continue
 		}
 		d.Name = firstNonEmpty(d.Name, observedName)
-		targets = append(targets, d)
+		saved.targets = append(saved.targets, d)
+		if hasStatus {
+			saved.status[host] = st
+		}
 		if ok {
-			caps = append(caps, c)
+			saved.captures = append(saved.captures, c)
 		}
 	}
 	for _, d := range configured {
 		if _, remaining := known[d.Mgmt]; remaining && a.selector.Match(d) {
-			targets = append(targets, d)
+			saved.targets = append(saved.targets, d)
 		}
 	}
-	return caps, targets, nil
+	return saved, nil
 }
 
 func controllerIdentity(host netip.Addr, local, archived device.Device) device.Device {

@@ -40,6 +40,7 @@ YAML 中的相对路径以配置文件所在目录为基准。进程环境变量
 ```sh
 wireless collect                         # 采集清单中的全部控制器
 wireless collection status               # 查看采集时间、覆盖范围和上次失败原因
+wireless collection status --snapshot DIR # 重放历史回执，含没有成功回显的控制器
 wireless summary --snapshot ./archive    # 只读分析指定快照
 wireless snapshot import ./archive       # 将已保存的观测合并至本工具采集目录
 wireless 192.0.2.10                      # 唯一命中时显示终端全景

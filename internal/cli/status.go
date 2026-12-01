@@ -17,7 +17,6 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/netops/term"
 
@@ -50,14 +49,7 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	var st ops.Snapshots
-	if cfg.Snapshot == "" {
-		st, err = cfg.RuntimeStore()
-		if err != nil {
-			return err
-		}
-	}
-	captures, targets, err := a.savedCaptures(ctx, cfg)
+	saved, err := a.savedCaptures(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -65,18 +57,30 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Snapshot == "" {
-		captures = includeUnobserved(captures, targets)
-	}
+	captures := includeUnobserved(saved.captures, saved.targets)
 	recent, err := cfg.RecentRuns(ctx, jobClients, jobSweep)
 	if err != nil {
 		return err
 	}
 	if a.json {
-		return a.statusJSON(ctx, cfg, st, captures, days, len(targets), recent)
+		err = a.statusJSON(cfg, saved.status, captures, days, len(saved.targets), recent)
+	} else {
+		err = a.statusText(cfg, saved, captures, days, recent)
 	}
+	if err != nil {
+		return err
+	}
+	for _, st := range saved.status {
+		if st.Failed() {
+			return errIncomplete
+		}
+	}
+	return nil
+}
+
+func (a *app) statusText(cfg *bootstrap.Config, saved savedSelection, captures []capture.Capture, days []string, recent []job.Run) error {
 	a.printf(statusConfigLine, firstNonEmpty(cfg.Path, statusNoConfig))
-	a.printf(statusLoginLine, len(targets))
+	a.printf(statusLoginLine, len(saved.targets))
 	a.printf(statusCacheLine, cfg.CollectionDir(), shortDuration(cfg.Cache.Timeout))
 	if cfg.Snapshot != "" {
 		a.printf(statusSourceLine, cfg.Snapshot)
@@ -87,10 +91,10 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 		a.printf(statusNoJournal)
 	}
 	a.writeWatchStatus(recent)
-	return a.writeStatusRows(ctx, cfg, st, captures)
+	return a.writeStatusRows(cfg, saved.status, captures)
 }
 
-func (a *app) writeStatusRows(ctx context.Context, cfg *bootstrap.Config, st ops.Snapshots, captures []capture.Capture) error {
+func (a *app) writeStatusRows(cfg *bootstrap.Config, statuses map[netip.Addr]cache.Status, captures []capture.Capture) error {
 	header := []string{statusController}
 	for _, g := range statusGroups {
 		header = append(header, g.label)
@@ -104,11 +108,7 @@ func (a *app) writeStatusRows(ctx context.Context, cfg *bootstrap.Config, st ops
 			row = append(row, a.groupAge(vendor, c, g.dims, cfg.Cache))
 		}
 		refresh := "-"
-		rs, ok, err := collectionStatus(ctx, st, c.Host)
-		if err != nil {
-			return err
-		}
-		if ok {
+		if rs, ok := statuses[c.Host]; ok {
 			refresh = a.age(rs.LastAttempt)
 			if rs.Failed() {
 				refresh += "（" + term.Chinese().Text(string(rs.Failure)) + "）"
@@ -119,7 +119,7 @@ func (a *app) writeStatusRows(ctx context.Context, cfg *bootstrap.Config, st ops
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st ops.Snapshots, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {
+func (a *app) statusJSON(cfg *bootstrap.Config, statuses map[netip.Addr]cache.Status, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {
 	type controller struct {
 		Host     string                           `json:"host"`
 		Name     string                           `json:"name,omitempty"`
@@ -138,11 +138,7 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st ops.Snap
 				}
 			}
 		}
-		rs, ok, err := collectionStatus(ctx, st, c.Host)
-		if err != nil {
-			return err
-		}
-		if ok {
+		if rs, ok := statuses[c.Host]; ok {
 			row.Refresh = &rs
 		}
 		controllers = append(controllers, row)
@@ -308,13 +304,6 @@ func shortDuration(d time.Duration) string {
 		s = strings.TrimSuffix(s, "0m")
 	}
 	return s
-}
-
-func collectionStatus(ctx context.Context, st ops.Snapshots, host netip.Addr) (cache.Status, bool, error) {
-	if st == nil {
-		return cache.Status{}, false, nil
-	}
-	return st.Status(ctx, host)
 }
 
 // includeUnobserved includes configured controllers with no saved outputs so a

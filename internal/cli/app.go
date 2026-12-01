@@ -88,6 +88,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
+	stdout := ncli.CheckedWriter(env.Stdout)
+	env.Stdout = stdout
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	a.invocation = ncli.Configure(root)
@@ -99,6 +101,9 @@ func Run(ctx context.Context, args []string, env Env) int {
 	switch {
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return ExitInterrupted
+	case stdout.Err() != nil:
+		fmt.Fprintln(env.Stderr, "写入标准输出失败：", stdout.Err())
+		return ExitIncomplete
 	case err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound):
 		return ncli.Outcome(a.incomplete, errors.Is(err, errFindings))
 	case errors.Is(err, bootstrap.ErrNoTargets):

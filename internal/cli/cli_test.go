@@ -14,8 +14,10 @@ import (
 	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
@@ -494,5 +496,35 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 				t.Fatalf("unexpected coverage %v", doc.Freshness)
 			}
 		}
+	}
+}
+
+func TestHistoricalCollectionStatusIncludesFailedTargets(t *testing.T) {
+	dir := snapshotRoot(t)
+	st, err := snapshot.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, code := range []failure.Code{failure.CodeUnset, failure.CodeIncomplete} {
+		host := netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)})
+		if err := st.SetStatus(t.Context(), host, cache.Status{LastAttempt: time.Now(), Failure: code}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, diag := run(t, "collection", "status", "--snapshot", dir, "--format", "json")
+	var doc struct {
+		Result struct {
+			Controllers []struct {
+				Host       string
+				Collection *cache.Status
+			}
+		}
+	}
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Controllers) != 2 || doc.Result.Controllers[0].Collection == nil || doc.Result.Controllers[1].Collection == nil || doc.Result.Controllers[1].Collection.Failure != failure.CodeIncomplete {
+		t.Fatalf("historical receipts: %d %s %s", code, out, diag)
+	}
+	code, out, diag = run(t, "collection", "status", "--snapshot", dir)
+	if code != cli.ExitIncomplete || !strings.Contains(out, "198.51.100.2") {
+		t.Fatalf("historical receipt table: %d %s %s", code, out, diag)
 	}
 }
