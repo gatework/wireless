@@ -31,3 +31,4 @@
 - 单元测试只用 `testdata/` 中的合成样例（RFC 5737/3849 地址、本地管理 MAC），真实回显不进仓库（TST-3）。
 - 私有语料：`make corpus WIRELESS_CORPUS=<快照根目录>`，逐台断言所有维度完整且无未识别行，只输出聚合计数。
 - 模糊测试：`make fuzz`。
+- `make scripted` 使用脚本化 H3C 控制器验证显式采集、保存数据查询、处置回读和 watch 轨迹。该测试已纳入 `make check`。

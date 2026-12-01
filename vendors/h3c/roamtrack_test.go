@@ -43,4 +43,9 @@ func TestVendor_RoamTrack(t *testing.T) {
 	if _, err := v.RoamTrack(t.Context(), capture.Output{Raw: "% Unrecognized command found at '^' position.\n"}); err == nil {
 		t.Error("rejection accepted")
 	}
+	for _, raw := range []string{"", "Total entries: unknown\n", "Total entries: 3\n" + legacy} {
+		if _, err := v.RoamTrack(t.Context(), capture.Output{Raw: raw}); err == nil {
+			t.Errorf("incomplete roam track accepted: %q", raw)
+		}
+	}
 }

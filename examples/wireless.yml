@@ -3,18 +3,14 @@
 # credentials.env.example) or the process environment.
 
 # Optional offline snapshot directory (one directory per controller IP).
-# It is only read: every run imports it into the local cache, newer data
-# wins, so after the first import no flag is needed.
-snapshot: ~/Documents/Snapshots/wireless
+# Queries read this directory directly. To import, use wireless snapshot import.
+# snapshot: ~/Documents/Snapshots/wireless
 
-# Local cache every query reads. Stale dimensions refresh automatically
-# when controllers and credentials are configured; a failed refresh falls
-# back to the cache and the banner says how old the data is.
+# Saved observations used by queries. Collection is always explicit.
 cache:
-  # dir: ~/custom-wireless-cache
-  refresh: auto                  # auto | live | offline
-  timeout: 45s                   # refresh budget of one query
-  retry_after: 2m                # leave a failing controller alone this long
+  # dir: ~/.local/share/gatework/wireless/latest
+  timeout: 45s                   # per-controller collection timeout
+  # Per-dimension ages shown in collection status.
   ttl:
     clients: 5m
     dot1x_sessions: 5m

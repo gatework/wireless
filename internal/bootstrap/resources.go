@@ -5,16 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 	"time"
 
-	ncbootstrap "github.com/gatework/net-connector/bootstrap"
+	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/vendors"
 
 	"github.com/gatework/netops/assess"
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/credential"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/inventory"
@@ -26,7 +26,6 @@ import (
 	"github.com/gatework/wireless/adapter/sightings"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/health"
-	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -44,6 +43,9 @@ func (c *Config) Vendor() *h3c.Vendor { return h3c.New(h3c.Options{Location: c.L
 
 // Store opens the local capture cache.
 func (c *Config) Store() (*snapshot.Store, error) {
+	if c.CacheDir == "" {
+		return nil, fmt.Errorf("%w: 请指定采集目录 --collection-dir 或设置 GATEWORK_COLLECTIONS_DIR", ErrConfig)
+	}
 	s, err := snapshot.Open(c.CacheDir)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
@@ -51,18 +53,38 @@ func (c *Config) Store() (*snapshot.Store, error) {
 	return s, nil
 }
 
-// RuntimeStore opens the capture cache used by a selected set of controllers.
-func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
-	if c.Environment == nil {
-		return c.Store()
+// Fleet addresses controller evidence by its inventory identity in the environment.
+func (c *Config) Fleet(sel device.Selector) *snapshot.Fleet {
+	members := c.members
+	if !sel.Empty() {
+		members, _ = device.New(members.Select(sel))
 	}
-	inv, _ := device.New(targets)
-	return snapshot.NewFleet(c.Environment.CacheDir, inv), nil
+	return snapshot.NewFleet(c.Environment.CacheDir, members)
 }
 
-// Sightings returns the station sighting journal kept beside the cache for
-// the configured history.
+// CollectionDir is the root that contains this collection's captures and receipts.
+func (c *Config) CollectionDir() string {
+	if c.Environment != nil {
+		return c.Environment.CacheDir
+	}
+	return c.CacheDir
+}
+
+// RuntimeStore opens the writable store for a collection.
+func (c *Config) RuntimeStore() (ops.Snapshots, error) {
+	if c.Environment != nil {
+		return c.Fleet(device.Selector{}), nil
+	}
+	return c.Store()
+}
+
+// Sightings returns the station journal of the writable collection.
 func (c *Config) Sightings() *sightings.Journal { return sightings.Open(c.CacheDir, c.History, nil) }
+
+// SavedSightings reads sightings belonging to the selected snapshot or working collection.
+func (c *Config) SavedSightings() *sightings.Journal {
+	return sightings.Open(firstNonEmpty(c.Snapshot, c.CacheDir), c.History, nil)
+}
 
 // Diagnoser returns the station diagnoser.
 func (c *Config) Diagnoser() (*diagnose.Diagnoser, error) {
@@ -95,8 +117,7 @@ func (c *Config) Inspector(ctx context.Context) (*health.Inspector, error) {
 // credentials maps the environment to device credentials.
 func (c *Config) credentials() credential.Provider { return credential.Env{Environ: c.env} }
 
-// HasCredentials reports whether device credentials are configured, so
-// that queries can refresh the cache.
+// HasCredentials reports whether device credentials are configured.
 func (c *Config) HasCredentials(ctx context.Context) bool {
 	_, err := c.credentials().Lookup(ctx, device.Device{Platform: h3c.Platform})
 	return err == nil
@@ -112,18 +133,27 @@ func (c *Config) Redactor(ctx context.Context) secret.Redactor {
 // credentials and SSH settings. Host keys are checked strictly unless
 // configured otherwise.
 func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
-	if c.Cache.Mode == workflow.ModeOffline {
+	if c.Cache.Mode == cache.ModeOffline {
 		return nil, ErrOffline
 	}
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
-	d, err := ncbootstrap.SSH(ssh.Options{Legacy: c.Environment != nil && c.Environment.SSH.Legacy, KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second)}, c.SSH.ConnectRetries, connector.Options{
-		Port:    c.SSH.Port,
-		Timeout: durationOr(c.SSH.CommandTimeout, 5*time.Minute),
+	opts := connector.Options{Transport: c.transport, Recorder: c.recorder, Logger: c.logger,
+		Registry: vendors.Builtin(), Port: c.SSH.Port, Timeout: durationOr(c.SSH.CommandTimeout, 5*time.Minute),
 		// Large controllers print tens of megabytes of client detail.
 		MaxOutput: 64 << 20,
-	}, c.env)
+	}
+	var d *connector.Dialer
+	var err error
+	if c.transport == nil {
+		d, err = ncboot.SSH(ssh.Options{
+			KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost,
+			Legacy: c.Environment != nil && c.Environment.SSH.Legacy, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second),
+		}, c.SSH.ConnectRetries, opts, c.env)
+	} else {
+		d, err = connector.NewDialerFromEnv(opts, c.env)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
 	}
@@ -139,26 +169,23 @@ func (c *Config) Journal() (*journal.Journal, error) {
 	return j, nil
 }
 
-// Targets returns the controllers to visit: the configured list plus the
-// Netdisco inventory when configured, filtered by selectors (an address, a
-// prefix, a name fragment or any device selector term; several selectors
-// add up).
-func (c *Config) Targets(ctx context.Context, selectors []string) ([]device.Device, error) {
-	sel, err := device.ParseSelector(selectors...)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-	return c.SelectTargets(ctx, sel)
+// Targets returns selected controllers from settings and the configured inventory.
+func (c *Config) Targets(ctx context.Context, sel device.Selector) ([]device.Device, error) {
+	return c.targets(ctx, sel, true)
 }
 
-// SelectTargets resolves controllers using a parsed inventory selector.
-func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]device.Device, error) {
-	if c.Environment != nil {
-		controllers := slices.DeleteFunc(c.members.Select(sel), func(d device.Device) bool { return d.Platform != h3c.Platform })
-		if len(controllers) == 0 {
+// LocalTargets reads only the controllers declared in settings.
+func (c *Config) LocalTargets(ctx context.Context, sel device.Selector) ([]device.Device, error) {
+	return c.targets(ctx, sel, false)
+}
+
+func (c *Config) targets(ctx context.Context, sel device.Selector, discover bool) ([]device.Device, error) {
+	if c.members != nil {
+		out := c.members.Select(sel)
+		if len(out) == 0 {
 			return nil, ErrNoTargets
 		}
-		return controllers, nil
+		return out, nil
 	}
 	static := make([]device.Device, 0, len(c.Controllers))
 	for _, e := range c.Controllers {
@@ -166,10 +193,10 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 		if err != nil {
 			return nil, fmt.Errorf("%w: controller %q", ErrConfig, e.Host)
 		}
-		static = append(static, device.Device{Name: e.Name, Mgmt: addr, Platform: h3c.Platform})
+		static = append(static, device.Device{ID: e.ID, Name: e.Name, Mgmt: addr, Platform: h3c.Platform, Vendor: "H3C", Site: e.Site, Role: e.Role, Model: e.Model, Labels: e.Labels})
 	}
 	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: static}}
-	if c.netdisco != nil && c.Cache.Mode != workflow.ModeOffline {
+	if c.netdisco != nil && discover {
 		nd := *c.netdisco
 		nd.URL = firstNonEmpty(nd.URL, c.env["ND_URL"])
 		if len(nd.Platforms) == 0 {

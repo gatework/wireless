@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,9 +12,11 @@ import (
 
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
+	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/netops/term"
 
@@ -34,41 +38,45 @@ var statusGroups = []struct {
 	{statusConfig, []evidence.Dimension{wireless.DimensionConfiguration}},
 }
 
-func (a *app) statusCommand() *cobra.Command {
-	return &cobra.Command{
-		Use: "status", Short: shortStatus, Args: cobra.NoArgs, GroupID: groupCache,
-		RunE: a.runStatus,
-	}
+func (a *app) collectionCommand() *cobra.Command {
+	cmd := &cobra.Command{Use: "collection", Short: "查看采集记录", GroupID: groupCache}
+	cmd.AddCommand(&cobra.Command{Use: "status", Short: shortStatus, Args: cobra.NoArgs, RunE: a.runStatus})
+	return cmd
 }
-
 func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return err
 	}
-	targets, err := a.targets(ctx, cfg)
-	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-		return err
+	var st ops.Snapshots
+	if cfg.Snapshot == "" {
+		st, err = cfg.RuntimeStore()
+		if err != nil {
+			return err
+		}
 	}
-	st, err := cfg.RuntimeStore(targets)
+	captures, targets, err := a.savedCaptures(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	captures, err := st.LoadAll(ctx)
+	days, err := cfg.SavedSightings().Days()
 	if err != nil {
 		return err
 	}
-	days, err := cfg.Sightings().Days()
+	if cfg.Snapshot == "" {
+		captures = includeUnobserved(captures, targets)
+	}
+	recent, err := cfg.RecentRuns(ctx, jobClients, jobSweep)
 	if err != nil {
 		return err
 	}
 	if a.json {
-		return a.statusJSON(ctx, cfg, st, captures, days, len(targets))
+		return a.statusJSON(ctx, cfg, st, captures, days, len(targets), recent)
 	}
 	a.printf(statusConfigLine, firstNonEmpty(cfg.Path, statusNoConfig))
-	a.printf(statusLoginLine, yesNoWord(cfg.HasCredentials(ctx)), len(targets))
-	a.printf(statusCacheLine, cfg.CacheDir, cfg.Cache.Mode, shortDuration(cfg.Cache.Timeout), shortDuration(cfg.Cache.RetryAfter))
+	a.printf(statusLoginLine, len(targets))
+	a.printf(statusCacheLine, cfg.CollectionDir(), shortDuration(cfg.Cache.Timeout))
 	if cfg.Snapshot != "" {
 		a.printf(statusSourceLine, cfg.Snapshot)
 	}
@@ -77,7 +85,11 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	} else {
 		a.printf(statusNoJournal)
 	}
-	a.watchStatus(ctx, cfg)
+	a.writeWatchStatus(recent)
+	return a.writeStatusRows(ctx, cfg, st, captures)
+}
+
+func (a *app) writeStatusRows(ctx context.Context, cfg *bootstrap.Config, st ops.Snapshots, captures []capture.Capture) error {
 	header := []string{statusController}
 	for _, g := range statusGroups {
 		header = append(header, g.label)
@@ -86,15 +98,12 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	vendor := cfg.Vendor()
 	for _, c := range captures {
 		host := c.Host.String()
-		if !a.selects(host, sysnameOf(c.Prompt)) {
-			continue
-		}
 		row := []string{firstNonEmpty(sysnameOf(c.Prompt), host) + "(" + host + ")"}
 		for _, g := range statusGroups {
 			row = append(row, a.groupAge(vendor, c, g.dims, cfg.Cache))
 		}
 		refresh := "-"
-		rs, ok, err := st.Status(ctx, c.Host)
+		rs, ok, err := collectionStatus(ctx, st, c.Host)
 		if err != nil {
 			return err
 		}
@@ -109,20 +118,17 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow.Store, captures []capture.Capture, days []string, targetCount int) error {
+func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st ops.Snapshots, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {
 	type controller struct {
 		Host     string                           `json:"host"`
 		Name     string                           `json:"name,omitempty"`
 		Recorded map[evidence.Dimension]time.Time `json:"recorded_at"`
-		Refresh  *cache.Status                    `json:"refresh,omitempty"`
+		Refresh  *cache.Status                    `json:"collection,omitempty"`
 	}
 	controllers := make([]controller, 0, len(captures))
 	vendor := cfg.Vendor()
 	for _, c := range captures {
 		name := sysnameOf(c.Prompt)
-		if !a.selects(c.Host.String(), name) {
-			continue
-		}
 		row := controller{Host: c.Host.String(), Name: name, Recorded: make(map[evidence.Dimension]time.Time)}
 		for _, g := range statusGroups {
 			for _, dim := range g.dims {
@@ -131,7 +137,7 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow
 				}
 			}
 		}
-		rs, ok, err := st.Status(ctx, c.Host)
+		rs, ok, err := collectionStatus(ctx, st, c.Host)
 		if err != nil {
 			return err
 		}
@@ -140,29 +146,15 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow
 		}
 		controllers = append(controllers, row)
 	}
-	runs, err := cfg.Runs()
-	if err != nil {
-		return err
-	}
-	latest := make([]job.Run, 0, 2)
-	for _, name := range []string{jobClients, jobSweep} {
-		r, err := runs.Last(ctx, name, 1)
-		if err != nil {
-			return err
-		}
-		latest = append(latest, r...)
-	}
 	return a.emitJSON(map[string]any{
 		"settings":               cfg.Path,
-		"credentials_configured": cfg.HasCredentials(ctx),
+		"credentials_configured": nil,
 		"targets":                targetCount,
-		"cache_dir":              cfg.CacheDir,
-		"mode":                   cfg.Cache.Mode,
+		"collection_dir":         cfg.CollectionDir(),
 		"timeout":                cfg.Cache.Timeout.String(),
-		"retry_after":            cfg.Cache.RetryAfter.String(),
 		"snapshot":               cfg.Snapshot,
 		"journal_days":           days,
-		"last_runs":              latest,
+		"last_runs":              recent,
 		"controllers":            controllers,
 	})
 }
@@ -192,35 +184,44 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 	return s
 }
 
-func (a *app) cacheCommand() *cobra.Command {
-	cache := &cobra.Command{Use: "cache", Short: shortCache, GroupID: groupCache}
-	var all bool
-	refresh := &cobra.Command{
-		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+func (a *app) snapshotCommand() *cobra.Command {
+	cmd := &cobra.Command{Use: "snapshot", Aliases: []string{"cache"}, Short: shortCache, GroupID: groupCache}
+	var dryRun bool
+	imp := &cobra.Command{
+		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := a.config(cmd.Context())
 			if err != nil {
 				return err
 			}
-			if all {
-				if cfg.Cache.Mode == workflow.ModeOffline {
-					return bootstrap.ErrOffline
+			var r snapshot.ImportResult
+			switch {
+			case cfg.Environment != nil:
+				r, err = cfg.Fleet(a.selector).Import(cmd.Context(), args[0], dryRun)
+			case !a.selector.Empty():
+				return fmt.Errorf("%w：按设备导入需要指定清单环境", ncli.ErrUsage)
+			case dryRun:
+				r, err = snapshot.PreviewImport(cmd.Context(), cfg.CacheDir, args[0])
+			default:
+				var st *snapshot.Store
+				st, err = cfg.Store()
+				if err == nil {
+					r, err = st.Import(cmd.Context(), args[0])
 				}
-				cfg.Cache.Mode = workflow.ModeLive
 			}
-			captures, err := a.selectedCaptures(cmd.Context(), cfg, nil)
 			if err != nil {
 				return err
 			}
 			if a.json {
-				return a.emitJSON(struct {
-					Devices int `json:"devices"`
-				}{len(captures)})
+				return a.emitJSON(r)
 			}
-			return nil
+			if dryRun {
+				return term.Printf(a.env.Stdout, "读取 %d 台控制器，预计更新 %d 台，缓存目录 %s\n", r.Devices, r.Updated, cfg.CollectionDir())
+			}
+			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, cfg.CollectionDir())
 		},
 	}
-	refresh.Flags().BoolVar(&all, "all", false, flagRefreshAll)
+	imp.Flags().BoolVar(&dryRun, "dry-run", false, "预览将更新的设备数量，仅读取文件")
 	prune := &cobra.Command{
 		Use: "prune", Short: shortCachePrune, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -228,23 +229,19 @@ func (a *app) cacheCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var st interface {
-				Prune(now time.Time) (int, error)
-			}
+			var n int
 			if cfg.Environment != nil {
-				ds, err := a.targets(cmd.Context(), cfg)
-				if err != nil {
-					return err
-				}
-				inv, _ := device.New(ds)
-				st = snapshot.NewFleet(cfg.Environment.CacheDir, inv)
+				n, err = cfg.Fleet(a.selector).Prune(a.env.Now())
 			} else {
-				st, err = cfg.Store()
-				if err != nil {
-					return err
+				if !a.selector.Empty() {
+					return fmt.Errorf("%w：按设备清理需要指定清单环境", ncli.ErrUsage)
 				}
+				st, openErr := cfg.Store()
+				if openErr != nil {
+					return openErr
+				}
+				n, err = st.Prune(a.env.Now())
 			}
-			n, err := st.Prune(a.env.Now())
 			if err != nil {
 				return err
 			}
@@ -256,15 +253,8 @@ func (a *app) cacheCommand() *cobra.Command {
 			return term.Printf(a.env.Stdout, msgPruned, n)
 		},
 	}
-	cache.AddCommand(refresh, a.cacheImportCommand(), prune)
-	return cache
-}
-
-func yesNoWord(b bool) string {
-	if b {
-		return wordConfigured
-	}
-	return wordMissing
+	cmd.AddCommand(imp, prune, ncli.RetiredCommand("refresh", "wireless collect"))
+	return cmd
 }
 
 // shortDuration prints "2m" rather than "2m0s".
@@ -279,50 +269,25 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
-func (a *app) cacheImportCommand() *cobra.Command {
-	var dryRun bool
-	imp := &cobra.Command{
-		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := a.config(cmd.Context())
-			if err != nil {
-				return err
-			}
-			var r snapshot.ImportResult
-			dest := cfg.CacheDir
-			if cfg.Environment != nil {
-				ds, err := a.targets(cmd.Context(), cfg)
-				if err != nil {
-					return err
-				}
-				inv, _ := device.New(ds)
-				dest = cfg.Environment.CacheDir
-				result, importErr := snapshot.NewFleet(dest, inv).Import(cmd.Context(), args[0], dryRun)
-				if importErr != nil {
-					return importErr
-				}
-				r = result
-			} else if dryRun {
-				r, err = snapshot.PreviewImport(cmd.Context(), cfg.CacheDir, args[0])
-			} else {
-				var st *snapshot.Store
-				st, err = cfg.Store()
-				if err == nil {
-					r, err = st.Import(cmd.Context(), args[0])
-				}
-			}
-			if err != nil {
-				return err
-			}
-			if a.json {
-				return a.emitJSON(r)
-			}
-			if dryRun {
-				return term.Printf(a.env.Stdout, "读取 %d 台控制器，预计更新 %d 台，缓存目录 %s\n", r.Devices, r.Updated, dest)
-			}
-			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, dest)
-		},
+func collectionStatus(ctx context.Context, st ops.Snapshots, host netip.Addr) (cache.Status, bool, error) {
+	if st == nil {
+		return cache.Status{}, false, nil
 	}
-	imp.Flags().BoolVar(&dryRun, "dry-run", false, "预览将更新的设备数量，仅读取文件")
-	return imp
+	return st.Status(ctx, host)
+}
+
+// includeUnobserved includes configured controllers with no saved outputs so a
+// failed first collection remains visible to the operator.
+func includeUnobserved(caps []capture.Capture, targets []device.Device) []capture.Capture {
+	seen := make(map[netip.Addr]bool, len(caps))
+	for _, c := range caps {
+		seen[c.Host] = true
+	}
+	for _, target := range targets {
+		if !seen[target.Mgmt] {
+			caps = append(caps, capture.Capture{Host: target.Mgmt, Prompt: target.Name})
+		}
+	}
+	slices.SortFunc(caps, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
+	return caps
 }

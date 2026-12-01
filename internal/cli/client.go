@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/action"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/quality"
 )
@@ -18,7 +19,7 @@ import (
 // clientDimensions are what a station panel needs.
 var clientDimensions = []evidence.Dimension{
 	wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC,
-	wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked,
+	wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked, wireless.DimensionConfiguration, wireless.DimensionBSS,
 }
 
 // clientReport is the JSON form of one station panel.
@@ -31,9 +32,12 @@ type clientReport struct {
 func (a *app) clientCommand() *cobra.Command {
 	var since time.Duration
 	cmd := &cobra.Command{
-		Use: "client <MAC|IP|账号>", Short: shortClient, Args: cobra.ExactArgs(1),
-		Example: "  wireless client aa32-ed65-d5c7\n  wireless client 10.158.8.247 --live",
+		Use: "client <MAC|IP|账号>", Short: shortClient, Args: cobra.MaximumNArgs(1),
+		Example: "  wireless client aa32-ed65-d5c7\n  wireless client 10.158.8.247 --collect",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return cmd.Help()
+			}
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
 				return err
@@ -50,6 +54,7 @@ func (a *app) clientCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().DurationVar(&since, "since", defaultSince, flagSince)
+	cmd.AddCommand(a.actionCommand("disconnect", shortKick, action.KindKick))
 	return cmd
 }
 

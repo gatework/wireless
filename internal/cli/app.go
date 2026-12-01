@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +15,7 @@ import (
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -23,7 +25,6 @@ import (
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
-	"github.com/gatework/wireless/vendors/h3c"
 )
 
 // Exit codes.
@@ -35,9 +36,9 @@ const (
 	ExitInterrupted = term.ExitInterrupted
 )
 
-// errNotFound marks a query that matched nothing; it exits 1.
 var errFindings = errors.New("cli: findings above threshold")
 
+// errNotFound marks an otherwise successful query with an empty result.
 var errNotFound = errors.New("cli: not found")
 
 // Env is the process context the command runs in.
@@ -49,31 +50,37 @@ type Env struct {
 	// Interactive reports whether stdin is a terminal.
 	Interactive bool
 	Now         func() time.Time
+	// Configure can inject the controller transport, recorder and logger.
+	Configure func(*bootstrap.Options)
 }
 
 // app holds global flags and lazily built resources for one invocation.
 type app struct {
-	invocation  *ncli.Invocation
-	env         Env
-	noSettings  bool
-	configPath  string
-	envPath     string
-	environment string
-	snapshot    string
-	json        bool
-	live        bool
-	offline     bool
-	cacheDir    string
-	limit       int
-	verbose     bool
-	controllers []string
-	selector    device.Selector
-	matched     map[netip.Addr]bool
-	cfg         *bootstrap.Config
+	invocation        *ncli.Invocation
+	env               Env
+	noSettings        bool
+	environment       string
+	offline           bool
+	deviceAccess      bool
+	requireLiveSource bool
+	configPath        string
+	envPath           string
+	snapshot          string
+	json              bool
+	collectFirst      bool
+	maxAge            time.Duration
+	selector          device.Selector
+	incomplete        bool
+	quiet             bool
+	cacheDir          string
+	limit             int
+	parallel          int
+	verbose           bool
+
+	cfg *bootstrap.Config
 	// fresh is the freshness of the last loaded index, reported with
 	// every JSON result.
-	partialRead error
-	fresh       *workflow.Freshness
+	fresh *workflow.Freshness
 }
 
 // Run executes the command line and returns the exit code.
@@ -89,21 +96,22 @@ func Run(ctx context.Context, args []string, env Env) int {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	err := root.ExecuteContext(ctx)
-	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
-		fmt.Fprintln(env.Stderr, errText(a.partialRead))
-		err = errIncomplete
-	}
 	switch {
-	case err == nil:
-		return ExitOK
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return ExitInterrupted
-	case errors.Is(err, errFindings):
-		return ExitFindings
-	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, errAborted):
+	case err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound):
+		return ncli.Outcome(a.incomplete, errors.Is(err, errFindings))
+	case errors.Is(err, bootstrap.ErrNoTargets):
+		fmt.Fprintln(env.Stderr, "当前选区没有控制器，请检查设备选择条件和设置中的控制器清单。")
+		return ExitIncomplete
+	case errors.Is(err, errIncomplete), errors.Is(err, errAborted):
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
+		var pathErr *fs.PathError
+		if !errors.Is(err, bootstrap.ErrConfig) && (errors.As(err, &pathErr) || errors.Is(err, snapshot.ErrCorrupt)) {
+			return ExitIncomplete
+		}
 		if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, syscall.EPIPE) {
 			return ExitIncomplete
 		}
@@ -114,11 +122,12 @@ func Run(ctx context.Context, args []string, env Env) int {
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use: "wireless [IP|MAC|账号|AP名]", Short: shortRoot, Long: longRoot,
+		Example:      "  wireless collect\n  wireless health\n  wireless health --collect --select AC-*",
 		SilenceUsage: true, SilenceErrors: true,
 		// Anything that is not a subcommand is a lookup: the most common
 		// question needs no command to remember.
 		Args:              cobra.ArbitraryArgs,
-		PersistentPreRunE: validateCounts,
+		PersistentPreRunE: a.validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
@@ -126,7 +135,7 @@ func (a *app) root() *cobra.Command {
 			err := a.lookup(cmd.Context(), strings.Join(args, " "))
 			if errors.Is(err, errNotFound) && len(args) > 1 {
 				if s := suggestion(cmd, args[0]); s != "" {
-					fmt.Fprintf(a.env.Stderr, msgDidYouMean, args[0], s, strings.Join(args[1:], " "))
+					return fmt.Errorf("%w：请检查子命令 %q，可用 wireless %s %s", ncli.ErrUsage, args[0], s, strings.Join(args[1:], " "))
 				}
 			}
 			return err
@@ -137,10 +146,12 @@ func (a *app) root() *cobra.Command {
 		switch name {
 		case "controller":
 			return "select"
+		case "cache-dir":
+			return "collection-dir"
+		case "live":
+			return "collect"
 		case "config":
 			return "settings"
-		case "cache":
-			return "cache-dir"
 		default:
 			return pflag.NormalizedName(name)
 		}
@@ -148,43 +159,68 @@ func (a *app) root() *cobra.Command {
 	f := root.PersistentFlags()
 	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
+	f.BoolVar(&a.offline, "offline", false, "只读取已保存的观测")
 	f.StringVar(&a.configPath, "settings", "", flagConfig)
 	f.StringVar(&a.envPath, "env-file", "", flagEnvFile)
 	f.StringVar(&a.snapshot, "snapshot", "", flagSnapshot)
+	f.BoolVar(&a.quiet, "quiet", false, "隐藏采集进度")
 	f.BoolVar(&a.json, "json", false, flagJSON)
-	f.BoolVar(&a.live, "live", false, flagLive)
-	f.BoolVar(&a.offline, "offline", false, flagOffline)
-	root.MarkFlagsMutuallyExclusive("offline", "live")
-	f.StringVar(&a.cacheDir, "cache-dir", "", flagCache)
+	ncli.CollectionFlags(root.Flags(), &a.collectFirst, &a.maxAge)
+	f.StringVar(&a.cacheDir, "collection-dir", "", flagCache)
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
+	f.IntVar(&a.parallel, "parallel", 0, flagParallel)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
-	f.StringArrayVarP(&a.controllers, "select", "c", nil, flagController)
+	f.StringArrayP("select", "c", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, bootstrap.ValidateSettings))
-	root.AddCommand(
-		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
-		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.kickCommand(), a.blockCommand(),
-		a.rfCommand(), a.roamCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(),
-	)
+	for _, query := range []*cobra.Command{a.locateCommand(), a.clientCommand(), a.apCommand(), a.authCommand(), a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.rfCommand(), a.roamCommand()} {
+		ncli.CollectionFlags(query.Flags(), &a.collectFirst, &a.maxAge)
+		root.AddCommand(query)
+	}
+	collect := a.collectCommand()
+	ncli.CollectionFlags(collect.Flags(), nil, &a.maxAge)
+	root.AddCommand(collect, a.blockCommand(), a.watchCommand(), a.collectionCommand(), a.snapshotCommand())
 	groups := map[string]string{
-		"find": groupFind, "client": groupFind, "ap": groupFind, "auth": groupFind, "conflicts": groupFind,
+		"locate": groupFind, "client": groupFind, "ap": groupFind, "auth": groupFind, "conflicts": groupFind,
 		"summary": groupAnalyze, "health": groupAnalyze, "rf": groupAnalyze, "roam": groupAnalyze,
 		"collect": groupCache, "watch": groupCache,
-		"kick": groupAction, "block": groupAction,
+		"block": groupAction,
 	}
 	for _, c := range root.Commands() {
 		if g, ok := groups[c.Name()]; ok {
 			c.GroupID = g
 		}
 	}
+	for name, replacement := range map[string]string{
+		"find": "wireless locate", "status": "wireless collection status", "kick": "wireless client disconnect plan / apply",
+	} {
+		root.AddCommand(ncli.RetiredCommand(name, replacement))
+	}
 	localize(root)
 	return root
 }
 
-// validateCounts runs before any command reads the cache or opens a controller.
-func validateCounts(cmd *cobra.Command, _ []string) error {
+// validate rejects incompatible inputs before opening any evidence source.
+func (a *app) validate(cmd *cobra.Command, _ []string) error {
+	collecting := a.collectFirst || cmd.Name() == "collect"
+	a.requireLiveSource = collecting || cmd.Name() == "watch"
+	a.deviceAccess = a.requireLiveSource || cmd.Name() == "apply"
+	if a.offline && a.deviceAccess {
+		return fmt.Errorf("%w：--offline 不能与采集或执行变更同时使用", ncli.ErrUsage)
+	}
+	if err := ncli.ValidateCollection(collecting, a.maxAge); err != nil {
+		return err
+	}
+	if a.snapshot != "" && (collecting || cmd.Name() == "watch") {
+		return fmt.Errorf("%w：--snapshot 指定已保存的快照，采集请使用目标清单", ncli.ErrUsage)
+	}
+	sel, err := ncli.DeviceSelector(cmd)
+	if err != nil {
+		return fmt.Errorf("%w：%w", ncli.ErrUsage, err)
+	}
+	a.selector = sel
 	flags := cmd.Flags()
-	for _, name := range []string{"limit", "parallel", "rounds", "days", "top"} {
+	for _, name := range []string{"limit", "rounds", "days", "top"} {
 		if flags.Changed(name) {
 			value, err := flags.GetInt(name)
 			if err != nil {
@@ -224,52 +260,32 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
-	sel, err := device.ParseSelector(a.controllers...)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", bootstrap.ErrConfig, err)
+	opts := bootstrap.Options{
+		Environment: a.environment, Offline: !a.deviceAccess, Live: a.requireLiveSource, Snapshot: a.snapshot,
+		NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
 	}
-	a.selector = sel
-	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
-		Environment: a.environment, Offline: a.offline, Live: a.live, Snapshot: a.snapshot, NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
-	})
+	if a.env.Configure != nil {
+		a.env.Configure(&opts)
+	}
+	cfg, err := bootstrap.Load(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	if a.cacheDir != "" {
 		cfg.CacheDir = a.cacheDir
+		if cfg.Environment != nil {
+			cfg.Environment.CacheDir = a.cacheDir
+			cfg.CacheDir = filepath.Join(a.cacheDir, "wireless")
+		}
 	}
-	switch {
-	case a.offline:
-		cfg.Cache.Mode = workflow.ModeOffline
-	case a.live:
-		cfg.Cache.Mode = workflow.ModeLive
+	if a.parallel > 0 {
+		cfg.Parallel = a.parallel
 	}
 	a.cfg = cfg
 	return cfg, nil
 }
 
-// targets keeps the addresses selected by inventory metadata for matching
-// cached captures, which carry only the device address and prompt.
-func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Device, error) {
-	ds, err := cfg.SelectTargets(ctx, a.selector)
-	a.matched = make(map[netip.Addr]bool, len(ds))
-	for _, d := range ds {
-		a.matched[d.Mgmt] = true
-	}
-	return ds, err
-}
-
-func (a *app) selects(host, name string) bool {
-	addr, _ := netip.ParseAddr(host)
-	if a.cfg != nil && a.cfg.Environment != nil {
-		return a.matched[addr]
-	}
-	if a.matched[addr] {
-		return true
-	}
-	return a.selector.Match(device.Device{Mgmt: addr, Name: name, Platform: h3c.Platform}.Normalize())
-}
-
+// selects applies the same selector grammar to a saved controller as to inventory.
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present
 // whenever the result was computed from the cache.
 func (a *app) emitJSON(v any) error {
@@ -293,8 +309,6 @@ func errText(err error) string {
 		return errEmptyQuery
 	case errors.Is(err, wireless.ErrInvalidMAC):
 		return errInvalidMAC
-	case errors.Is(err, bootstrap.ErrOffline):
-		return "离线模式下无法连接控制器，请使用在线模式执行此操作"
 	case errors.Is(err, bootstrap.ErrCredentials):
 		return errNoLogin
 	case errors.Is(err, bootstrap.ErrConfig):

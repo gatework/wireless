@@ -3,46 +3,25 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
-	"time"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
 )
 
-// Store is the capture cache.
-type Store interface {
-	ops.Snapshots
-	LoadAll(ctx context.Context) ([]capture.Capture, error)
-}
-
 // Sightings records station sightings for roaming analysis.
 type Sightings interface {
 	Append(ctx context.Context, obs []roam.Observation) error
-}
-
-// CollectRequest collects dimensions from controllers.
-type CollectRequest struct {
-	Targets    []device.Device
-	Dimensions []evidence.Dimension
-	Vendor     Vendor
-	Dialer     ops.Dialer
-	Store      Store
-	// Sightings is optional; when set, every fresh client listing is
-	// recorded.
-	Sightings Sightings
-	Workers   int
-	Timeout   time.Duration
-	Events    batch.Events[capture.Capture]
-	// Notify publishes collect.failed for controllers that failed.
-	Notify ops.Notify
-	Now    func() time.Time
 }
 
 // DimensionSummary is how one dimension of one controller decoded.
@@ -54,46 +33,82 @@ type DimensionSummary struct {
 
 // Collected is the outcome of a collection.
 type Collected struct {
-	Summary batch.Summary `json:"summary"`
+	Summary  batch.Summary   `json:"summary"`
+	Receipts []cache.Receipt `json:"receipts"`
 	// Dimensions are keyed by device ID, for the devices that returned a
 	// capture.
 	Dimensions map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`
 }
 
-// Collect collects the dimensions into the store and summarizes how each
-// requested dimension decoded.
-func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
-	dims := dimensions(r.Dimensions)
-	rep, err := ops.Collect(ctx, ops.CollectRequest{
-		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store,
-		Workers: r.Workers, Timeout: r.Timeout, Events: r.Events, Now: r.Now, Notify: r.Notify,
-		OnCapture: sightings(r.Vendor, r.Sightings),
-	})
-	out := Collected{Summary: rep.Summary(), Dimensions: map[string]map[evidence.Dimension]DimensionSummary{}}
-	for _, res := range rep.Results {
-		if res.State == batch.StateSkipped || res.Value.Empty() {
+// SummarizeCollection combines transport receipts with domain parser coverage.
+// A successful command with an incomplete wireless table is a partial result.
+func SummarizeCollection(v Vendor, dims []evidence.Dimension, caps []capture.Capture, f Freshness) Collected {
+	dims = dimensions(dims)
+	out := Collected{
+		Summary:    batch.Summary{Schema: batch.SchemaVersion, Requested: len(f.Controllers), Counts: map[batch.State]int{}},
+		Dimensions: make(map[string]map[evidence.Dimension]DimensionSummary, len(caps)),
+	}
+	captured := make(map[netip.Addr]capture.Capture, len(caps))
+	for _, c := range caps {
+		captured[c.Host] = c
+	}
+	devices := map[netip.Addr]batch.DeviceSummary{}
+	for _, round := range f.Rounds {
+		out.Summary.Interrupted = out.Summary.Interrupted || round.Interrupted
+		for _, row := range round.Devices {
+			devices[row.Device.Mgmt] = row
+		}
+	}
+	for _, c := range f.Controllers {
+		r := c.Receipt
+		if r == nil {
 			continue
 		}
-		out.Dimensions[res.Device.ID] = summarize(r.Vendor.Decode(res.Value), dims)
+		row, ran := devices[r.Device.Mgmt]
+		if !ran {
+			row = batch.DeviceSummary{Device: r.Device, State: batch.StateSucceeded}
+		}
+		row.Persisted = r.Stored
+		if r.Failure != "" && !slices.Contains(row.Codes, r.Failure) {
+			row.Codes = append(row.Codes, r.Failure)
+		}
+		var snap *wireless.Snapshot
+		if raw, ok := captured[r.Device.Mgmt]; ok {
+			snap = v.Decode(raw)
+			out.Dimensions[r.Device.ID] = summarize(snap, dims)
+		}
+		if !c.Observe(snap, dims) && len(row.Codes) == 0 {
+			row.Codes = append(row.Codes, failure.CodeIncomplete)
+		}
+		if len(row.Codes) > 0 && row.State != batch.StateSkipped {
+			row.State = batch.StateFailed
+		}
+		out.Summary.Counts[row.State]++
+		out.Summary.Devices = append(out.Summary.Devices, row)
+		out.Receipts = append(out.Receipts, *r)
 	}
-	if err != nil {
-		return out, fmt.Errorf("workflow: collect: %w", err)
-	}
-	return out, nil
+	return out
 }
 
-// sightings returns the hook that records a fresh client listing.
-func sightings(v Vendor, s Sightings) func(context.Context, device.Device, capture.Capture) error {
-	if s == nil {
-		return nil
-	}
-	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snap := v.Decode(fresh)
-		if !snap.Clients.Status.Usable() {
-			return nil
+// observeCapture records station sightings and rejects successful command
+// transport when the wireless parser could not verify the returned table.
+func observeCapture(v Vendor, s Sightings, dims []evidence.Dimension) func(context.Context, device.Device, capture.Capture) error {
+	return func(ctx context.Context, d device.Device, c capture.Capture) error {
+		snap := v.Decode(c)
+		if s != nil && snap.Clients.Status.Usable() {
+			if err := s.Append(ctx, roam.Observe(snap)); err != nil {
+				return fmt.Errorf("workflow: sightings %s: %w", d.ID, err)
+			}
 		}
-		if err := s.Append(ctx, roam.Observe(snap)); err != nil {
-			return fmt.Errorf("workflow: sightings %s: %w", d.ID, err)
+		for _, dim := range dims {
+			commands := ops.Commands(v, d, []evidence.Dimension{dim})
+			if !slices.ContainsFunc(commands, func(cmd string) bool { _, ok := c.Answer(cmd); return ok }) {
+				continue
+			}
+			status, _, _ := snap.Observed(dim)
+			if !status.Complete() {
+				return failure.New(failure.CodeIncomplete, string(dim))
+			}
 		}
 		return nil
 	}

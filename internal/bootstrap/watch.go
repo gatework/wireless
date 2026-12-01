@@ -1,7 +1,10 @@
 package bootstrap
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -95,4 +98,29 @@ func (c *Config) Runs() (*runs.History, error) {
 		return nil, fmt.Errorf("bootstrap: runs: %w", err)
 	}
 	return h, nil
+}
+
+// RecentRuns reads existing job histories associated with the working collection.
+func (c *Config) RecentRuns(ctx context.Context, names ...string) ([]job.Run, error) {
+	if c.Snapshot != "" {
+		return nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(c.DataDir, "runs")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	h, err := c.Runs()
+	if err != nil {
+		return nil, err
+	}
+	var out []job.Run
+	for _, name := range names {
+		last, err := h.Last(ctx, name, 1)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, last...)
+	}
+	return out, nil
 }

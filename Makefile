@@ -1,11 +1,22 @@
 # Shared gates come from the published go-standards; see standard.mk.
 include standard.mk
 
-CHECK_EXTRA := modverify
+# Use the sibling netops checkout when a local Go workspace is present.
+ifneq ($(wildcard go.work),)
+export GOWORK := $(CURDIR)/go.work
+endif
 
-.PHONY: modverify build corpus fuzz
+# archcheck resolves its rules against a single module.
+arch: export GOWORK := off
+
+CHECK_EXTRA := modverify scripted
+
+.PHONY: modverify scripted build corpus fuzz
 modverify:
 	$(GO) mod verify
+
+scripted:
+	$(GO) test -race -count=1 -tags scripted -run '^TestLive_' ./internal/cli
 
 build:
 	$(GO) build -o bin/wireless ./cmd/wireless

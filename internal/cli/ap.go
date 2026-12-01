@@ -41,6 +41,9 @@ func (a *app) apCommand() *cobra.Command {
 			}
 			views := ix.Find(q).APs
 			if len(views) == 0 {
+				if a.json {
+					return a.emitJSON([]apDetail{})
+				}
 				a.printf(msgNotFound, q.String())
 				return errNotFound
 			}

@@ -15,16 +15,16 @@ import (
 	"github.com/gatework/wireless/conflict"
 )
 
-func (a *app) findCommand() *cobra.Command {
+func (a *app) locateCommand() *cobra.Command {
 	return &cobra.Command{
-		Use: "find <IP|网段|MAC|MAC片段|账号|AP名>", Short: shortFind, Args: cobra.ExactArgs(1),
-		Example: "  wireless find 10.158.152.184\n  wireless find d5c7\n  wireless find 10.158.8.0/24\n  wireless find 18620346\n  wireless find 6FAP06",
+		Use: "locate <IP|网段|MAC|MAC片段|账号|AP名>", Short: shortFind, Args: cobra.ExactArgs(1),
+		Example: "  wireless locate 10.158.152.184\n  wireless locate d5c7\n  wireless locate 10.158.8.0/24\n  wireless locate 18620346\n  wireless locate 6FAP06",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context(), wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
+			ix, err := a.index(cmd.Context(), wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked)
 			if err != nil {
 				return err
 			}
