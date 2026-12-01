@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -19,6 +21,9 @@ import (
 // Store is the capture cache.
 type Store interface {
 	ops.Snapshots
+	LoadCommands(ctx context.Context, host netip.Addr, commands []string) (capture.Capture, bool, error)
+	MergeCommands(ctx context.Context, fresh capture.Capture) error
+	LockRefresh(ctx context.Context, host netip.Addr) (io.Closer, error)
 	LoadAll(ctx context.Context) ([]capture.Capture, error)
 }
 
@@ -33,7 +38,7 @@ type CollectRequest struct {
 	Dimensions []evidence.Dimension
 	Vendor     Vendor
 	Dialer     ops.Dialer
-	Store      Store
+	Store      ops.Snapshots
 	// Sightings is optional; when set, every fresh client listing is
 	// recorded.
 	Sightings Sightings

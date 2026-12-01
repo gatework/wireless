@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,13 +19,12 @@ import (
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/vendors/h3c"
 )
 
-// index loads the local cache, importing the configured offline snapshot
-// and refreshing what the policy considers stale for dims, then keeps the
-// controllers selected by --controller.
+// index decodes the selected controllers from the fixed snapshot or cache.
 func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.Index, error) {
-	cfg, err := a.config(ctx)
+	cfg, err := a.loadConfig(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -31,24 +32,21 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 	if err != nil {
 		return nil, err
 	}
-	return workflow.Decode(ctx, cfg.Vendor(), captures, cfg.Parallel)
+	return workflow.Decode(ctx, a.readVendor(cfg), captures, cfg.Parallel)
 }
 
 func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
 	captures, fresh, err := a.refresh(ctx, cfg, dims)
 	if err != nil {
-		if cfg.Cache.Mode != workflow.ModeLive || ctx.Err() != nil {
+		if cfg.Cache.Mode != workflow.ModeLive || ctx.Err() != nil || len(fresh.Controllers) == 0 {
 			return nil, err
 		}
 		a.partialRead = err
-		if len(captures) == 0 {
-			return nil, errIncomplete
-		}
 	}
 	all := captures
 	// Refresh already selects live targets. Only cached controllers outside
 	// the selection need removing. A failed target may have no capture.
-	if cfg.Environment != nil || len(a.controllers) > 0 {
+	if cfg.Environment != nil || !a.selector.Empty() {
 		excluded := make(map[string]bool)
 		captures = slices.DeleteFunc(slices.Clone(all), func(c capture.Capture) bool {
 			host := c.Host.String()
@@ -59,23 +57,29 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 			return excluded[c.Host]
 		})
 	}
+	a.fresh = &fresh
 	switch {
 	case len(all) == 0:
 		fmt.Fprintf(a.env.Stderr, msgNoCache, cfg.CacheDir)
+		if a.json && len(fresh.Controllers) > 0 {
+			// Let the command render its usual empty result with the receipts.
+			if a.partialRead == nil {
+				a.partialRead = errIncomplete
+			}
+			return captures, nil
+		}
 		return nil, errNotFound
 	case len(captures) == 0:
 		fmt.Fprintf(a.env.Stderr, msgNoMatch, strings.Join(a.controllers, " "), controllerNames(all))
 		return nil, errNotFound
 	}
-	a.fresh = &fresh
 	if !a.json {
 		a.banner(ctx, fresh, captures)
 	}
 	return captures, nil
 }
 
-// refresh imports the offline snapshot, then brings the cache up to the
-// policy. Without credentials or targets it reads the cache as it is.
+// refresh reads a fixed snapshot or applies the cache policy to the selected targets.
 func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
 	if cfg.Snapshot != "" {
 		if cfg.Cache.Mode == workflow.ModeLive {
@@ -85,11 +89,16 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 			return nil, workflow.Freshness{}, err
 		}
-		captures, err := snapshot.ReadSelected(ctx, cfg.Snapshot, a.snapshotHosts(cfg))
+		captures, err := a.fixedCaptures(ctx, cfg)
 		if err != nil {
 			return nil, workflow.Freshness{}, err
 		}
-		return captures, workflow.SnapshotFreshness(cfg.Vendor(), cfg.Cache, targets, captures, dims, a.env.Now()), nil
+		if a.station != nil {
+			for _, c := range captures {
+				a.station.inspect(ctx, c)
+			}
+		}
+		return captures, workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, targets, captures, dims, a.env.Now()), nil
 	}
 	targets, err := a.targets(ctx, cfg)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
@@ -100,37 +109,123 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		return nil, workflow.Freshness{}, err
 	}
 	req := workflow.RefreshRequest{
-		SelectedOnly: cfg.Environment != nil, Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st,
+		Targets: targets, Dimensions: dims, Vendor: a.readVendor(cfg), Cache: st,
 		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
 	}
-	if cfg.Cache.Mode != workflow.ModeOffline && cfg.HasCredentials(ctx) {
-		if dialer, err := cfg.Dialer(ctx); err == nil {
+	req.CachedOnly, err = a.cacheOnly(cfg, st)
+	if err != nil {
+		return nil, workflow.Freshness{}, err
+	}
+	if a.station != nil {
+		req.Cache = stationStore{Store: st, read: a.station}
+	}
+	if cfg.Cache.Mode != workflow.ModeOffline {
+		dialer, err := cfg.Dialer(ctx)
+		switch {
+		case err == nil:
 			req.Dialer = dialer
+			if a.station != nil {
+				req.Dialer = stationDialer{Dialer: dialer, read: a.station}
+			}
 			if !a.json {
 				req.Events.Started = func(d device.Device) { fmt.Fprintf(a.env.Stderr, msgRefreshing, d.Label()) }
 			}
+		case !errors.Is(err, bootstrap.ErrCredentials):
+			return nil, workflow.Freshness{}, err
 		}
 	}
 	return workflow.Refresh(ctx, req)
 }
 
-// snapshotHosts filters on directory identities before opening any command output.
-func (a *app) snapshotHosts(cfg *bootstrap.Config) func(netip.Addr) bool {
-	if cfg.Environment != nil {
-		return func(h netip.Addr) bool { return a.matched[h] }
-	}
-	if len(a.controllers) == 0 {
-		return nil
-	}
-	hosts := map[netip.Addr]bool{}
-	for _, value := range a.controllers {
-		host, err := netip.ParseAddr(value)
+func (a *app) cacheOnly(cfg *bootstrap.Config, st workflow.Store) ([]device.Device, error) {
+	var extra []device.Device
+	if flat, ok := st.(*snapshot.Store); ok && cfg.Cache.Mode != workflow.ModeLive {
+		hosts, err := flat.Hosts()
 		if err != nil {
-			return nil
-		} // A name or inventory expression may require the recorded prompt.
-		hosts[host.Unmap()] = true
+			return nil, err
+		}
+		for _, host := range hosts {
+			d := device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize()
+			if !a.matched[host] && a.selector.MayMatchKnown(d) {
+				extra = append(extra, d)
+			}
+		}
 	}
-	return func(h netip.Addr) bool { return hosts[h.Unmap()] }
+	return extra, nil
+}
+
+// fixedCaptures resolves inventory and address selectors before opening any
+// payload. Older exports without inventory names carry their names in sidecars.
+func (a *app) fixedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]capture.Capture, error) {
+	if cfg.Environment != nil {
+		return snapshot.ReadSelected(ctx, cfg.Snapshot, func(host netip.Addr) bool { return a.matched[host] })
+	}
+	if a.selector.Empty() {
+		return snapshot.ReadAll(ctx, cfg.Snapshot)
+	}
+	known := make(map[netip.Addr]device.Device, len(cfg.Controllers))
+	for _, entry := range cfg.Controllers {
+		host, err := netip.ParseAddr(entry.Host)
+		if err != nil {
+			return nil, err
+		}
+		d := device.Device{Mgmt: host, Name: entry.Name, Platform: h3c.Platform}.Normalize()
+		known[d.Mgmt] = d
+	}
+	dirs, err := snapshot.List(cfg.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	var selected []capture.Capture
+	for _, dir := range dirs {
+		host := netip.MustParseAddr(filepath.Base(dir))
+		d, ok := known[host]
+		if !ok {
+			d = device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize()
+		}
+		if !a.selector.MayMatchKnown(d) {
+			continue
+		}
+		if !a.selector.Match(d) || a.exclude {
+			name, err := snapshotName(ctx, dir)
+			if err != nil {
+				return nil, err
+			}
+			if !a.selector.MatchNames(d, name) {
+				continue
+			}
+		}
+		c, err := snapshot.ReadDir(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		if a.selector.MatchNames(d, sysnameOf(c.Prompt)) {
+			selected = append(selected, c)
+		}
+	}
+	return selected, nil
+}
+
+// snapshotName reads the last recorded prompt, as snapshot.ReadDir does,
+// without opening any command response to resolve a historical name.
+func snapshotName(ctx context.Context, dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range slices.Backward(entries) {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		meta, err := snapshot.ReadSidecar(ctx, filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		if name := capture.PromptHostname(meta.PromptAfter); name != "" {
+			return name, nil
+		}
+	}
+	return "", nil
 }
 
 // banner prints one line on how current the data is, and one line per
@@ -179,7 +274,9 @@ func (a *app) modeText(ctx context.Context, f workflow.Freshness) string {
 	switch {
 	case f.Mode == workflow.ModeOffline:
 		return bannerOffline
-	case cfg != nil && !cfg.HasCredentials(ctx):
+	case slices.ContainsFunc(f.Controllers, func(c workflow.ControllerFreshness) bool { return c.Skipped == workflow.SkipNoCredentials }):
+		return bannerNoLogin
+	case cfg != nil && cfg.Environment == nil && !cfg.HasCredentials(ctx):
 		return bannerNoLogin
 	case f.Mode == workflow.ModeLive:
 		return bannerLive

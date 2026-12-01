@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -62,7 +64,9 @@ func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
 
 // Sightings returns the station sighting journal kept beside the cache for
 // the configured history.
-func (c *Config) Sightings() *sightings.Journal { return sightings.Open(c.CacheDir, c.History, nil) }
+func (c *Config) Sightings() *sightings.Journal {
+	return sightings.Open(firstNonEmpty(c.Snapshot, c.CacheDir), c.History, nil)
+}
 
 // Diagnoser returns the station diagnoser.
 func (c *Config) Diagnoser() (*diagnose.Diagnoser, error) {
@@ -115,10 +119,19 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if c.Cache.Mode == workflow.ModeOffline {
 		return nil, ErrOffline
 	}
+	if c.queryPort != nil {
+		return c.queryPort, nil
+	}
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
-	d, err := ncbootstrap.SSH(ssh.Options{Legacy: c.Environment != nil && c.Environment.SSH.Legacy, KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second)}, c.SSH.ConnectRetries, connector.Options{
+	if c.Environment != nil {
+		// Explicit operations already resolved the settings and credentials.
+		profile := *c.Environment
+		profile.EnvFile = ""
+		return ncbootstrap.EnvironmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile), nil
+	}
+	d, err := ncbootstrap.SSH(ssh.Options{KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second)}, c.SSH.ConnectRetries, connector.Options{
 		Port:    c.SSH.Port,
 		Timeout: durationOr(c.SSH.CommandTimeout, 5*time.Minute),
 		// Large controllers print tens of megabytes of client detail.
@@ -128,6 +141,25 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
 	}
 	return d.Port(), nil
+}
+
+// queryEnvironmentPort preserves explicit credentials and settings-relative
+// dotenv discovery. The shared environment uses its normal home by default.
+func queryEnvironmentPort(env nbootstrap.Env, profile nbootstrap.Environment, path string, o Options) ops.Dialer {
+	profile.EnvFile = nbootstrap.ResolvePath(o.EnvPath, ".", o.Home)
+	switch {
+	case o.NoSettings:
+		env.Home = "" // no implicit home dotenv
+	case profile.EnvFile == "" && path != "" && filepath.Dir(path) != filepath.Dir(env.ConfigPath()):
+		// With custom settings, discover the optional sibling in place of
+		// the home dotenv. Connector opens it only when a device is needed.
+		env.Home = ""
+		sibling := filepath.Join(filepath.Dir(path), ".env")
+		if _, err := os.Stat(sibling); !errors.Is(err, os.ErrNotExist) {
+			profile.EnvFile = sibling
+		}
+	}
+	return ncbootstrap.EnvironmentPort(env, profile)
 }
 
 // Journal opens the change journal of station actions.

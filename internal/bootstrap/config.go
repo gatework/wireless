@@ -15,6 +15,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -26,6 +27,8 @@ var ErrConfig = nbootstrap.ErrConfig
 
 // Options locates the configuration.
 type Options struct {
+	// Query defers environment credentials until a runtime read needs a device.
+	Query         bool
 	Environment   string
 	Offline, Live bool
 	Snapshot      string
@@ -101,6 +104,7 @@ type sshFile struct {
 type Config struct {
 	Environment *nbootstrap.Environment
 	members     *device.Inventory
+	queryPort   ops.Dialer
 	// Path is the configuration file read, or empty when none was found.
 	Path string
 	// Snapshot is an external snapshot directory imported into the cache
@@ -151,6 +155,8 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	}
 	c.Environment = profile
 	if profile != nil {
+		profile.SSH.LoginTimeout = durationOr(profile.SSH.LoginTimeout, 30*time.Second)
+		profile.SSH.CommandTimeout = durationOr(profile.SSH.CommandTimeout, 5*time.Minute)
 		c.members, err = inventory.ReadFile(ctx, profile.Inventory)
 		if err != nil {
 			return nil, err
@@ -160,9 +166,13 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	c.env = process
 	pinned := o.Snapshot != "" || process["WIRELESS_SNAPSHOT"] != "" || f.Snapshot != ""
 	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline)) {
-		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
-		if err != nil {
-			return nil, err
+		if o.Query && profile != nil {
+			c.queryPort = queryEnvironmentPort(settings, *profile, c.Path, o)
+		} else {
+			c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := c.apply(f, o.Home); err != nil {

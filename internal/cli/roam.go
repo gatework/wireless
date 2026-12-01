@@ -9,6 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/evidence"
+
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
 )
@@ -20,12 +22,21 @@ func (a *app) roamCommand() *cobra.Command {
 		Use: "roam [MAC|IP|账号]", Short: shortRoam, Args: cobra.MaximumNArgs(1),
 		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam aa32-ed65-d5c7 --since 2h\n  wireless roam aa32-ed65-d5c7 --live   # 读取 AC 自身的漫游记录",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ix, err := a.index(cmd.Context(), wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration)
+			dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration}
+			if len(args) == 1 {
+				q, err := wireless.ParseQuery(args[0])
+				if err != nil {
+					return err
+				}
+				ix, err := a.stationIndex(cmd.Context(), q, true, false, dims...)
+				if err != nil {
+					return err
+				}
+				return a.roamStation(cmd, ix, q, since)
+			}
+			ix, err := a.index(cmd.Context(), dims...)
 			if err != nil {
 				return err
-			}
-			if len(args) == 1 {
-				return a.roamStation(cmd, ix, args[0], since)
 			}
 			return a.roamFleet(cmd, ix, since, top)
 		},
@@ -89,14 +100,16 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, text string, since time.Duration) error {
-	q, err := wireless.ParseQuery(text)
-	if err != nil {
-		return err
-	}
+func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Query, since time.Duration) error {
 	targets := wireless.Actionable(ix.Resolve(q))
 	if len(targets) == 0 {
-		a.printf(msgNotFound, text)
+		if a.json {
+			if err := a.emitJSON([]roam.Track{}); err != nil {
+				return err
+			}
+		} else {
+			a.printf(msgNotFound, q.String())
+		}
 		return errNotFound
 	}
 	var tracks []roam.Track
@@ -113,7 +126,7 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, text string, s
 		return a.emitJSON(tracks)
 	}
 	if len(tracks) == 0 {
-		a.printf(msgNoTrack, text)
+		a.printf(msgNoTrack, q.String())
 		return errNotFound
 	}
 	for _, tr := range tracks {

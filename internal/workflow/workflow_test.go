@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/batch"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/device"
@@ -168,6 +170,59 @@ func TestCollectAndRefresh(t *testing.T) {
 	}
 	if len(fresh.Controllers) != 1 || fresh.Controllers[0].Host != "198.51.100.1" || len(fresh.Controllers[0].Stale) != 0 {
 		t.Errorf("freshness %+v", fresh.Controllers)
+	}
+}
+
+// Wireless must render the exact choices of the linked NetOps runtime,
+// including an old answer when selected and the independently failed attempt.
+func TestRefreshForwardsNetOpsEvidence(t *testing.T) {
+	t.Parallel()
+	targets := acs(2)
+	v := h3c.New(h3c.Options{})
+	dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionDot1X}
+	dial := &dialer{acs: map[netip.Addr]*controller{targets[0].Mgmt: newController(t)}}
+	now := func() time.Time { return t0.Add(time.Minute) }
+	store := func(t *testing.T) *snapshot.Store {
+		t.Helper()
+		st, err := snapshot.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range targets {
+			err = st.Save(t.Context(), capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{
+				{Command: h3c.CommandClients, RecordedAt: t0.Add(-time.Hour), Raw: "Total number of clients: 0"},
+				{Command: h3c.CommandDot1X, RecordedAt: t0, Raw: "Total connections: 0"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return st
+	}
+	for _, mode := range []cache.Mode{cache.ModeAuto, cache.ModeLive} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			p := workflow.DefaultPolicy()
+			p.Mode = mode
+			var want ops.Refreshed
+			wantErr := ops.Read(t.Context(), ops.RefreshRequest{
+				Devices: targets, Dimensions: dims, Probes: v, Dialer: dial, Snapshots: store(t), Policy: p.Cache(), Now: now,
+			}, func(group ops.Refreshed) error { want = group; return nil })
+			caps, f, err := workflow.Refresh(t.Context(), workflow.RefreshRequest{
+				Targets: targets, Dimensions: dims, Vendor: v, Dialer: dial, Cache: store(t), Policy: p, Now: now,
+			})
+			if (err == nil) != (wantErr == nil) || !reflect.DeepEqual(caps, want.Captures) || len(f.Controllers) != len(targets) {
+				t.Fatalf("mode %s: captures %d/%d, controllers %d, error %v", mode, len(caps), len(want.Captures), len(f.Controllers), err)
+			}
+			for i, c := range f.Controllers {
+				if c.Host != targets[i].Mgmt.String() || !reflect.DeepEqual(c.Freshness, want.Freshness[i]) {
+					t.Errorf("controller %d lost its NetOps receipt", i)
+				}
+			}
+			if mode == cache.ModeLive && (err == nil || len(caps) != 1 || f.Controllers[1].Failure != failure.CodeUnreachable) {
+				t.Fatal("live query lost its partial result or used historical evidence")
+			}
+		})
 	}
 }
 

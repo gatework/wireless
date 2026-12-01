@@ -29,7 +29,7 @@ func (*Vendor) Render(kind action.Kind, mac wireless.MAC) (action.Script, error)
 	case action.KindKick:
 		return action.Script{
 			Commands: []string{"reset wlan client mac-address " + m},
-			Readback: "display wlan client mac-address " + m + " verbose",
+			Readback: stationCommand(mac),
 		}, nil
 	case action.KindBlock:
 		return action.Script{

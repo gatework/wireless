@@ -4,6 +4,8 @@ import (
 	"iter"
 	"slices"
 	"strings"
+
+	"github.com/gatework/netops/evidence"
 )
 
 // Index joins the snapshots of many controllers so that a station can be
@@ -76,7 +78,7 @@ func (ix *Index) Find(q Query) Result {
 		seen := map[MAC]bool{}
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
-			if q.MatchMAC(c.MAC) || q.MatchAddr(c.IPv4) || q.MatchAddr(c.IPv6) || q.MatchName(c.Username) {
+			if q.MatchClient(*c) {
 				r.Clients = append(r.Clients, ix.clientView(i, c))
 				seen[c.MAC] = true
 			}
@@ -194,7 +196,9 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 		v.AP = ap
 		v.Radio, _ = ap.Radio(c.RadioID)
 	}
-	v.RadioLoad = ix.radios[radioKey{i, c.APName, c.RadioID}]
+	if s.Clients.Status == evidence.StatusComplete {
+		v.RadioLoad = ix.radios[radioKey{i, c.APName, c.RadioID}]
+	}
 	if cfg, ok := s.Config(); ok {
 		v.Config = cfg
 		if t, ok := cfg.TemplateForSSID(c.SSID); ok {

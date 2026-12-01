@@ -3,13 +3,18 @@ package cli
 import (
 	"context"
 	"net/netip"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -44,10 +49,10 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 	if err != nil {
 		return nil
 	}
-	params := cfg.Models.Roaming
-	if a.live {
-		if records, ok := a.roamTrack(ctx, v.Controller.Host, v.Client.MAC); ok && len(records) > 0 {
-			t := params.Analyze(roam.FromRoamTrack(v.Controller.Host, v.Client.MAC, records))
+	if a.station != nil {
+		host, _ := netip.ParseAddr(v.Controller.Host)
+		if records := a.station.device(host).tracks[v.Client.MAC]; len(records) != 0 {
+			t := cfg.Models.Roaming.Analyze(roam.FromRoamTrack(v.Controller.Host, v.Client.MAC, records))
 			return &t
 		}
 	}
@@ -58,36 +63,177 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 	return &tracks[0]
 }
 
-// roamTrack asks the controller for a station's roam history. Failures
-// are not errors: the history is supplementary evidence.
-func (a *app) roamTrack(ctx context.Context, host string, mac wireless.MAC) ([]wireless.RoamRecord, bool) {
-	cfg, err := a.config(ctx)
+// stationRead selects each controller's command scope and remembers the
+// conditional reads made on its session. NetOps owns TTL and source selection.
+type stationRead struct {
+	base, point        *h3c.Vendor
+	query              wireless.Query
+	history, radioLoad bool
+	mu                 sync.RWMutex
+	devices            map[netip.Addr]stationDevice
+}
+
+type stationDevice struct {
+	vendor *h3c.Vendor
+	extra  []string
+	tracks map[wireless.MAC][]wireless.RoamRecord
+}
+
+func (a *app) stationIndex(ctx context.Context, q wireless.Query, history, radioLoad bool, dims ...evidence.Dimension) (*wireless.Index, error) {
+	cfg, err := a.loadConfig(ctx, true)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	dialer, err := cfg.Dialer(ctx)
+	mac, exact := q.MAC()
+	if exact || cfg.Cache.Mode == workflow.ModeLive {
+		base := cfg.Vendor()
+		a.station = &stationRead{base: base, point: base, query: q,
+			history: history && cfg.Cache.Mode == workflow.ModeLive, radioLoad: radioLoad,
+			devices: make(map[netip.Addr]stationDevice)}
+		if exact {
+			a.station.point = base.ForStation(mac)
+		}
+	}
+	return a.index(ctx, dims...)
+}
+
+func (a *app) readVendor(cfg *bootstrap.Config) workflow.Vendor {
+	if a.station != nil {
+		return a.station
+	}
+	return cfg.Vendor()
+}
+
+func (r *stationRead) Decode(c capture.Capture) *wireless.Snapshot {
+	return r.device(c.Host).vendor.Decode(c)
+}
+
+func (r *stationRead) ProbeCommands(dev device.Device, dims []evidence.Dimension) []string {
+	d := r.device(dev.Mgmt)
+	cmds := d.vendor.ProbeCommands(dev, dims)
+	if slices.Contains(dims, wireless.DimensionClients) {
+		cmds = append(cmds, d.extra...)
+	}
+	return cmds
+}
+
+func (r *stationRead) device(host netip.Addr) stationDevice {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if d, ok := r.devices[host]; ok {
+		return d
+	}
+	return stationDevice{vendor: r.point}
+}
+
+func (r *stationRead) remember(host netip.Addr, d stationDevice) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.devices[host] = d
+}
+
+// inspect recognizes historical controller-wide listings and newer point
+// lookups by their original command names. Neither represents the other in storage.
+func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
+	if r.base == r.point {
+		return
+	}
+	d := stationDevice{vendor: r.point.ForCapture(c)}
+	cmd := d.vendor.CollectCommands(wireless.DimensionClients)[0]
+	if point, ok := c.Answer(cmd); r.radioLoad && cmd != h3c.CommandClients && ok {
+		for _, client := range r.point.Clients(ctx, capture.Capture{Outputs: []capture.Output{point}}).Facts {
+			if command := r.point.RadioClientsCommand(client); command != "" {
+				d.extra = []string{command}
+				break
+			}
+		}
+	}
+	r.remember(c.Host, d)
+}
+
+// stationStore establishes the query scope from the capture already loaded
+// by NetOps, including its recheck under the device refresh lock.
+type stationStore struct {
+	workflow.Store
+	read *stationRead
+}
+
+// LoadCommands includes covering listings for the requested dimensions and
+// loads the serving radio only after the station record identifies it.
+func (s stationStore) LoadCommands(ctx context.Context, host netip.Addr, commands []string) (capture.Capture, bool, error) {
+	requested := s.read.point.CoveringCommands(commands)
+	c, found, err := s.Store.LoadCommands(ctx, host, requested)
+	if err != nil || !found {
+		return c, found, err
+	}
+	s.read.inspect(ctx, c)
+	extra := s.read.device(host).extra
+	if len(extra) == 0 || slices.Contains(requested, extra[0]) {
+		return c, found, nil
+	}
+	peers, _, err := s.Store.LoadCommands(ctx, host, extra)
+	c.Outputs = append(c.Outputs, peers.Outputs...)
+	return c, found, err
+}
+
+func (s stationStore) ValidateDevice(d device.Device) error {
+	if st, ok := s.Store.(interface{ ValidateDevice(d device.Device) error }); ok {
+		return st.ValidateDevice(d)
+	}
+	return nil
+}
+
+type stationDialer struct {
+	ops.Dialer
+	read *stationRead
+}
+
+func (d stationDialer) Open(ctx context.Context, dev device.Device, use func(context.Context, ops.Session) error) (error, error) {
+	return d.Dialer.Open(ctx, dev, func(ctx context.Context, sess ops.Session) error {
+		return use(ctx, stationSession{Session: sess, dev: dev, read: d.read})
+	})
+}
+
+type stationSession struct {
+	ops.Session
+	dev  device.Device
+	read *stationRead
+}
+
+func (s stationSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
+	c, err := s.Session.Collect(ctx, commands)
 	if err != nil {
-		return nil, false
+		return c, err
 	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return nil, false
+	d := s.read.device(s.dev.Mgmt)
+	if _, ok := c.Answer(d.vendor.CollectCommands(wireless.DimensionClients)[0]); !ok {
+		return c, nil
 	}
-	command := h3c.RoamTrackCommand(mac)
-	var c capture.Capture
-	opErr, closeErr := dialer.Open(ctx, device.Device{ID: addr.String(), Mgmt: addr, Platform: h3c.Platform},
-		func(ctx context.Context, s ops.Session) error {
-			var err error
-			c, err = s.Collect(ctx, []string{command})
-			return err
-		})
-	if opErr != nil || closeErr != nil {
-		return nil, false
+	d.extra, d.tracks = nil, make(map[wireless.MAC][]wireless.RoamRecord)
+	var stations []wireless.MAC
+	for _, client := range d.vendor.Clients(ctx, c).Facts {
+		if !s.read.query.MatchClient(client) {
+			continue
+		}
+		if cmd := d.vendor.RadioClientsCommand(client); s.read.radioLoad && cmd != "" {
+			d.extra = append(d.extra, cmd)
+		}
+		if s.read.history {
+			d.extra = append(d.extra, h3c.RoamTrackCommand(client.MAC))
+			stations = append(stations, client.MAC)
+		}
 	}
-	o, ok := c.Answer(command)
-	if !ok {
-		return nil, false
+	pending := slices.DeleteFunc(slices.Clone(d.extra), func(cmd string) bool {
+		_, seen := c.Output(cmd)
+		return seen
+	})
+	follow, err := ops.RunProbes(ctx, s.Session, s.dev, []ops.ProbeStage{{Dimension: wireless.DimensionClients, Commands: pending}})
+	c.Outputs = append(c.Outputs, follow.Outputs...)
+	for _, mac := range stations {
+		if o, ok := follow.Answer(h3c.RoamTrackCommand(mac)); ok {
+			d.tracks[mac], _ = d.vendor.RoamTrack(ctx, o)
+		}
 	}
-	records, err := cfg.Vendor().RoamTrack(ctx, o)
-	return records, err == nil
+	s.read.remember(s.dev.Mgmt, d)
+	return c, err
 }

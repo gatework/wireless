@@ -14,6 +14,7 @@ import (
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -67,11 +68,11 @@ type app struct {
 	limit       int
 	verbose     bool
 	controllers []string
+	exclude     bool
 	selector    device.Selector
 	matched     map[netip.Addr]bool
 	cfg         *bootstrap.Config
-	// fresh is the freshness of the last loaded index, reported with
-	// every JSON result.
+	station     *stationRead
 	partialRead error
 	fresh       *workflow.Freshness
 }
@@ -104,7 +105,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
-		if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, syscall.EPIPE) {
+		if errors.Is(err, snapshot.ErrCorrupt) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, syscall.EPIPE) {
 			return ExitIncomplete
 		}
 		return ExitError
@@ -117,8 +118,16 @@ func (a *app) root() *cobra.Command {
 		SilenceUsage: true, SilenceErrors: true,
 		// Anything that is not a subcommand is a lookup: the most common
 		// question needs no command to remember.
-		Args:              cobra.ArbitraryArgs,
-		PersistentPreRunE: validateCounts,
+		Args: cobra.ArbitraryArgs,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			var err error
+			a.selector, err = ncli.DeviceSelector(cmd)
+			a.exclude = cmd.Flags().Changed("exclude")
+			if err != nil {
+				return err
+			}
+			return validateCounts(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
@@ -205,7 +214,7 @@ func (a *app) lookup(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	ix, err := a.index(ctx, clientDimensions...)
+	ix, err := a.stationIndex(ctx, q, !a.json, true, clientDimensions...)
 	if err != nil {
 		return err
 	}
@@ -221,15 +230,15 @@ func (a *app) lookup(ctx context.Context, text string) error {
 }
 
 func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
+	return a.loadConfig(ctx, false)
+}
+
+func (a *app) loadConfig(ctx context.Context, query bool) (*bootstrap.Config, error) {
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
-	sel, err := device.ParseSelector(a.controllers...)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", bootstrap.ErrConfig, err)
-	}
-	a.selector = sel
 	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
+		Query:       query,
 		Environment: a.environment, Offline: a.offline, Live: a.live, Snapshot: a.snapshot, NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
 	})
 	if err != nil {

@@ -1,6 +1,10 @@
 package h3c
 
 import (
+	"context"
+	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +57,8 @@ type Options struct {
 // Vendor decodes H3C Comware V7 wireless controller output.
 type Vendor struct {
 	location *time.Location
+	station  wireless.MAC
+	scoped   map[evidence.Dimension]string
 }
 
 // New returns an H3C vendor.
@@ -67,16 +73,79 @@ func New(o Options) *Vendor {
 // Platform returns [Platform].
 func (*Vendor) Platform() string { return Platform }
 
+// ForStation scopes client and authentication reads to one MAC. The command
+// itself remains the cache key, distinct from the controller-wide listing.
+func (v *Vendor) ForStation(mac wireless.MAC) *Vendor {
+	if mac.IsZero() {
+		return New(Options{Location: v.location})
+	}
+	suffix := " user-mac " + mac.H3C()
+	return &Vendor{location: v.location, station: mac, scoped: map[evidence.Dimension]string{
+		wireless.DimensionClients: stationCommand(mac),
+		wireless.DimensionDot1X:   CommandDot1X + suffix,
+		wireless.DimensionMAC:     CommandMAC + suffix,
+	}}
+}
+
+// ForCapture resolves each station dimension against the listings present in
+// a stored capture. A controller-wide listing can cover the same station.
+func (v *Vendor) ForCapture(c capture.Capture) *Vendor {
+	scope := *v
+	scope.scoped = maps.Clone(v.scoped)
+	for dim, command := range v.scoped {
+		point, hasPoint := c.Output(command)
+		full, hasFull := c.Output(commands[dim])
+		if hasFull && (!hasPoint || full.OK() && (!point.OK() || !full.RecordedAt.Before(point.RecordedAt))) {
+			delete(scope.scoped, dim)
+		}
+	}
+	return &scope
+}
+
+// CoveringCommands includes both stored spellings of requested station
+// dimensions so a point query can use an earlier controller-wide capture.
+func (v *Vendor) CoveringCommands(requested []string) []string {
+	out := slices.Clone(requested)
+	for _, dim := range []evidence.Dimension{wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC} {
+		point, scoped := v.scoped[dim]
+		full := commands[dim]
+		if scoped && (slices.Contains(requested, point) || slices.Contains(requested, full)) {
+			if !slices.Contains(out, point) {
+				out = append(out, point)
+			}
+			if !slices.Contains(out, full) {
+				out = append(out, full)
+			}
+		}
+	}
+	return out
+}
+
+func stationCommand(mac wireless.MAC) string {
+	return "display wlan client mac-address " + mac.H3C() + " verbose"
+}
+
+var apCommandName = regexp.MustCompile(`^[a-zA-Z0-9_./\[\]-]{1,64}$`)
+
+// RadioClientsCommand selects the associated radio's peers for the link load
+// calculation. Only a scoped station read needs this additional observation.
+func (v *Vendor) RadioClientsCommand(c wireless.Client) string {
+	if v.scoped[wireless.DimensionClients] == "" || c.MAC != v.station || c.RadioID < 1 || !apCommandName.MatchString(c.APName) {
+		return ""
+	}
+	return fmt.Sprintf("display wlan client ap %s radio %d verbose", c.APName, c.RadioID)
+}
+
 // CollectCommands returns the collection commands of dims (every
 // dimension when none are given) in collection order.
-func (*Vendor) CollectCommands(dims ...evidence.Dimension) []string {
+func (v *Vendor) CollectCommands(dims ...evidence.Dimension) []string {
 	if len(dims) == 0 {
 		dims = wireless.Dimensions()
 	}
 	var out []string
 	for _, d := range wireless.Dimensions() {
-		if c, ok := commands[d]; ok && slices.Contains(dims, d) {
-			out = append(out, c)
+		if slices.Contains(dims, d) {
+			out = append(out, v.command(d))
 		}
 	}
 	return out
@@ -107,13 +176,11 @@ func (v *Vendor) Decode(c capture.Capture) *wireless.Snapshot {
 			}
 		}
 	}
-	if o, ok := c.Answer(CommandClients); ok {
-		s.Clients = parseClients(o)
-	}
-	if o, ok := c.Answer(CommandDot1X); ok {
+	s.Clients = v.Clients(context.Background(), c)
+	if o, ok := c.Answer(v.command(wireless.DimensionDot1X)); ok {
 		s.Dot1X = parseSessions(wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
 	}
-	if o, ok := c.Answer(CommandMAC); ok {
+	if o, ok := c.Answer(v.command(wireless.DimensionMAC)); ok {
 		s.MAC = parseSessions(wireless.DimensionMAC, wireless.AuthMAC, o, loc)
 	}
 	if o, ok := c.Answer(CommandAccessPoints); ok {
@@ -128,23 +195,30 @@ func (v *Vendor) Decode(c capture.Capture) *wireless.Snapshot {
 	if o, ok := c.Answer(CommandBlocked); ok {
 		s.Blocked = parseBlocked(o)
 	}
-	markFailures(s, c)
+	v.markFailures(s, c)
 	return s
 }
 
+func (v *Vendor) command(dim evidence.Dimension) string {
+	if cmd := v.scoped[dim]; cmd != "" {
+		return cmd
+	}
+	return commands[dim]
+}
+
 // markFailures records dimensions whose command failed.
-func markFailures(s *wireless.Snapshot, c capture.Capture) {
+func (v *Vendor) markFailures(s *wireless.Snapshot, c capture.Capture) {
 	for _, out := range c.Failures() {
 		if _, answered := c.Answer(out.Command); answered {
 			continue
 		}
 		f := struct{ Command, Code string }{out.Command, string(out.Failure)}
 		switch f.Command {
-		case CommandClients:
+		case v.command(wireless.DimensionClients):
 			s.Clients = failed[wireless.Client](wireless.DimensionClients, f.Command, f.Code)
-		case CommandDot1X:
+		case v.command(wireless.DimensionDot1X):
 			s.Dot1X = failed[wireless.AuthSession](wireless.DimensionDot1X, f.Command, f.Code)
-		case CommandMAC:
+		case v.command(wireless.DimensionMAC):
 			s.MAC = failed[wireless.AuthSession](wireless.DimensionMAC, f.Command, f.Code)
 		case CommandAccessPoints:
 			s.AccessPoints = failed[wireless.AccessPoint](wireless.DimensionAccessPoints, f.Command, f.Code)

@@ -38,7 +38,7 @@ func (a *app) clientCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context(), clientDimensions...)
+			ix, err := a.stationIndex(cmd.Context(), q, true, true, clientDimensions...)
 			if err != nil {
 				return err
 			}

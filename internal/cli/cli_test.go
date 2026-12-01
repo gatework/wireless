@@ -130,6 +130,22 @@ func TestLookupMissingJSON(t *testing.T) {
 	}
 }
 
+func TestClientSnapshotWithOnlyAuthentication(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	host := netip.MustParseAddr("192.0.2.1")
+	body := "Total connections: 1\nUser MAC address: 0200-5e10-0001\nUsername: example\n"
+	c := capture.Capture{Host: host, Outputs: []capture.Output{{Command: h3c.CommandDot1X, Raw: body, RecordedAt: time.Now()}}}
+	if err := snapshot.WriteDir(t.Context(), filepath.Join(root, host.String()), c); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diag := run(t, "client", "0200-5e10-0001", "--snapshot", root, "--json")
+	var doc struct{ Result wireless.Result }
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Sessions) != 1 {
+		t.Fatalf("orphan authentication session: exit %d, sessions %d, stderr %s", code, len(doc.Result.Sessions), diag)
+	}
+}
+
 func TestRun_findJSON(t *testing.T) {
 	t.Parallel()
 	code, out, _ := run(t, "find", "alice", "--json", "--snapshot", snapshotRoot(t))
@@ -350,6 +366,53 @@ func TestSnapshotSelectorUsesInventoryIdentity(t *testing.T) {
 	}
 }
 
+// An unrelated broken payload must stay unopened, including for legacy
+// prompt names. A fixed query must also work with an unusable active cache.
+func TestFixedSnapshotReadScope(t *testing.T) {
+	t.Parallel()
+	root := snapshotRoot(t)
+	host := netip.MustParseAddr("198.51.100.2")
+	dir := filepath.Join(root, host.String())
+	if err := snapshot.WriteDir(t.Context(), dir, capture.Capture{Host: host, Prompt: "<other>", Outputs: []capture.Output{
+		{Command: h3c.CommandClients, Raw: "test", RecordedAt: time.Now()},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	payloads, err := filepath.Glob(filepath.Join(dir, "*.output"))
+	if err != nil || len(payloads) != 1 {
+		t.Fatal("missing synthetic payload")
+	}
+	if err := os.WriteFile(payloads[0], []byte("invalid digest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	active := filepath.Join(t.TempDir(), "active")
+	if err := os.WriteFile(active, []byte("active"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"summary", "status"} {
+		for _, selector := range [][]string{
+			{"-c", "198.51.100.1/32"}, {"--select", "ip=198.51.100.1-198.51.100.1"},
+			{"--select", "hostname=AC-1"}, {"--exclude", "198.51.100.2"}, {"--exclude", "hostname=other"},
+		} {
+			args := []string{command, "--snapshot", root, "--cache-dir", active, "--env-file", filepath.Join(active, "absent"), "--json"}
+			code, out, diag := run(t, append(args, selector...)...)
+			var doc struct {
+				Freshness struct {
+					Mode        string
+					Controllers []struct{ Host string }
+				}
+			}
+			if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || doc.Freshness.Mode != "offline" ||
+				len(doc.Freshness.Controllers) != 1 || doc.Freshness.Controllers[0].Host != "198.51.100.1" {
+				t.Fatalf("%s %v: exit %d, coverage %+v, stderr %s", command, selector, code, doc.Freshness, diag)
+			}
+		}
+	}
+	if code, _, diag := run(t, "summary", "--snapshot", root, "--select", host.String()); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
+		t.Fatalf("selected corrupt snapshot: exit %d, stderr %s", code, diag)
+	}
+}
+
 func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".gatework", "environments")
@@ -395,10 +458,16 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 	if c, ok, err := st.Load(t.Context(), d.Mgmt); err != nil || !ok || len(c.Outputs) != len(raw[0].Outputs) {
 		t.Fatalf("shared import outputs %d: %v", len(c.Outputs), err)
 	}
-	var out, diag bytes.Buffer
-	code := cli.Run(t.Context(), []string{"find", "alice", "--environment", "lab", "--offline", "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
-	if code != cli.ExitOK || !strings.Contains(out.String(), "02:00:5e:10:00:01") {
-		t.Fatalf("shared runtime exit %d: %s %s", code, diag.String(), out.String())
+	// The profile names an absent credentials file. Both cache modes must
+	// return the imported data without opening it.
+	for _, mode := range [][]string{nil, {"--offline"}} {
+		var out, diag bytes.Buffer
+		args := append([]string{"find", "alice", "--environment", "lab", "--json"}, mode...)
+		code := cli.Run(t.Context(), args, cli.Env{Home: home, Stdout: &out, Stderr: &diag,
+			Now: func() time.Time { return raw[0].RecordedAt().Add(time.Second) }})
+		if code != cli.ExitOK || !strings.Contains(out.String(), "02:00:5e:10:00:01") {
+			t.Fatalf("shared runtime %v exit %d: %s %s", mode, code, diag.String(), out.String())
+		}
 	}
 
 	for _, tc := range []struct {

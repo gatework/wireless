@@ -1,7 +1,9 @@
 package h3c
 
 import (
+	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,10 +14,52 @@ import (
 	"github.com/gatework/wireless"
 )
 
+// Clients decodes the client listing in this probe's scope. A station
+// panel also needs its serving radio's other clients to measure load.
+func (v *Vendor) Clients(ctx context.Context, c capture.Capture) evidence.Observation[wireless.Client] {
+	o, ok := c.Answer(v.command(wireless.DimensionClients))
+	if !ok {
+		return evidence.NotRequested[wireless.Client](wireless.DimensionClients)
+	}
+	obs := parseClientsContext(ctx, o)
+	if v.scoped[wireless.DimensionClients] == "" {
+		return obs
+	}
+	obs.Facts = slices.DeleteFunc(obs.Facts, func(client wireless.Client) bool { return client.MAC != v.station })
+	if len(obs.Facts) == 0 {
+		return obs
+	}
+	client := obs.Facts[0]
+	peers, ok := c.Output(v.RadioClientsCommand(client))
+	if !ok || !peers.OK() {
+		obs.Status = evidence.StatusPartial
+		return obs
+	}
+	radio := parseClientsContext(ctx, peers)
+	obs.Sources = append(obs.Sources, radio.Sources...)
+	obs.Issues = append(obs.Issues, radio.Issues...)
+	if radio.ObservedAt.Before(obs.ObservedAt) {
+		obs.ObservedAt = radio.ObservedAt
+	}
+	if radio.Status != evidence.StatusComplete {
+		obs.Status = evidence.StatusPartial
+	}
+	for _, peer := range radio.Facts {
+		if peer.MAC != client.MAC && peer.APName == client.APName && peer.RadioID == client.RadioID {
+			obs.Facts = append(obs.Facts, peer)
+		}
+	}
+	return obs
+}
+
 // parseClients decodes "display wlan client verbose".
 func parseClients(o capture.Output) evidence.Observation[wireless.Client] {
+	return parseClientsContext(context.Background(), o)
+}
+
+func parseClientsContext(ctx context.Context, o capture.Output) evidence.Observation[wireless.Client] {
 	var sc parse.Scanner
-	res := parseFlat(body(o), flatSpec{start: "mac", labels: clientLabels}, &sc)
+	res := parseFlat(bodyContext(ctx, o), flatSpec{start: "mac", labels: clientLabels}, &sc)
 	clients := make([]wireless.Client, 0, len(res.records))
 	for _, r := range res.records {
 		c, ok := client(r)

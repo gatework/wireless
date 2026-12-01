@@ -76,6 +76,11 @@ func (q Query) MatchMAC(m MAC) bool {
 	return q.pattern.Match(m)
 }
 
+// MatchClient reports whether the query identifies an associated station.
+func (q Query) MatchClient(c Client) bool {
+	return q.MatchMAC(c.MAC) || q.MatchAddr(c.IPv4) || q.MatchAddr(c.IPv6) || q.MatchName(c.Username)
+}
+
 // MatchAddr reports whether a is the queried address or inside the subnet.
 func (q Query) MatchAddr(a netip.Addr) bool {
 	if !a.IsValid() {

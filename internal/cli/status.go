@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -54,11 +55,7 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return err
 	}
-	st, err := cfg.RuntimeStore(targets)
-	if err != nil {
-		return err
-	}
-	captures, err := st.LoadAll(ctx)
+	captures, status, err := a.statusCaptures(ctx, cfg, targets)
 	if err != nil {
 		return err
 	}
@@ -67,10 +64,10 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if a.json {
-		return a.statusJSON(ctx, cfg, st, captures, days, len(targets))
+		return a.statusJSON(ctx, cfg, status, captures, days, len(targets))
 	}
 	a.printf(statusConfigLine, firstNonEmpty(cfg.Path, statusNoConfig))
-	a.printf(statusLoginLine, yesNoWord(cfg.HasCredentials(ctx)), len(targets))
+	a.printf(statusLoginLine, yesNoWord(cfg.Snapshot == "" && cfg.HasCredentials(ctx)), len(targets))
 	a.printf(statusCacheLine, cfg.CacheDir, cfg.Cache.Mode, shortDuration(cfg.Cache.Timeout), shortDuration(cfg.Cache.RetryAfter))
 	if cfg.Snapshot != "" {
 		a.printf(statusSourceLine, cfg.Snapshot)
@@ -80,7 +77,9 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	} else {
 		a.printf(statusNoJournal)
 	}
-	a.watchStatus(ctx, cfg)
+	if cfg.Snapshot == "" {
+		a.watchStatus(ctx, cfg)
+	}
 	header := []string{statusController}
 	for _, g := range statusGroups {
 		header = append(header, g.label)
@@ -97,7 +96,7 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 			row = append(row, a.groupAge(vendor, c, g.dims, cfg.Cache))
 		}
 		refresh := "-"
-		rs, ok, err := st.Status(ctx, c.Host)
+		rs, ok, err := status(ctx, c.Host)
 		if err != nil {
 			return err
 		}
@@ -112,7 +111,29 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow.Store, captures []capture.Capture, days []string, targetCount int) error {
+type readStatus func(context.Context, netip.Addr) (cache.Status, bool, error)
+
+func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets []device.Device) ([]capture.Capture, readStatus, error) {
+	if cfg.Snapshot != "" {
+		captures, err := a.fixedCaptures(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		f := workflow.SnapshotFreshness(cfg.Vendor(), cfg.Cache, targets, captures, nil, a.env.Now())
+		a.fresh = &f
+		return captures, func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
+			return snapshot.ReadStatus(ctx, cfg.Snapshot, host)
+		}, nil
+	}
+	st, err := cfg.RuntimeStore(targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	captures, err := st.LoadAll(ctx)
+	return captures, st.Status, err
+}
+
+func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture, days []string, targetCount int) error {
 	type controller struct {
 		Host     string                           `json:"host"`
 		Name     string                           `json:"name,omitempty"`
@@ -134,7 +155,7 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow
 				}
 			}
 		}
-		rs, ok, err := st.Status(ctx, c.Host)
+		rs, ok, err := status(ctx, c.Host)
 		if err != nil {
 			return err
 		}
@@ -143,21 +164,23 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow
 		}
 		controllers = append(controllers, row)
 	}
-	runs, err := cfg.Runs()
-	if err != nil {
-		return err
-	}
 	latest := make([]job.Run, 0, 2)
-	for _, name := range []string{jobClients, jobSweep} {
-		r, err := runs.Last(ctx, name, 1)
+	if cfg.Snapshot == "" {
+		runs, err := cfg.Runs()
 		if err != nil {
 			return err
 		}
-		latest = append(latest, r...)
+		for _, name := range []string{jobClients, jobSweep} {
+			r, err := runs.Last(ctx, name, 1)
+			if err != nil {
+				return err
+			}
+			latest = append(latest, r...)
+		}
 	}
 	return a.emitJSON(map[string]any{
 		"settings":               cfg.Path,
-		"credentials_configured": cfg.HasCredentials(ctx),
+		"credentials_configured": cfg.Snapshot == "" && cfg.HasCredentials(ctx),
 		"targets":                targetCount,
 		"cache_dir":              cfg.CacheDir,
 		"mode":                   cfg.Cache.Mode,
