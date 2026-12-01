@@ -82,10 +82,9 @@ func (*Vendor) CollectCommands(dims ...evidence.Dimension) []string {
 	return out
 }
 
-// Command returns the command that collects dim; it implements ops.Probes.
-func (*Vendor) Command(_ device.Device, dim evidence.Dimension) (string, bool) {
-	c, ok := commands[dim]
-	return c, ok
+// ProbeCommands returns the requested probes in controller collection order.
+func (v *Vendor) ProbeCommands(_ device.Device, dims []evidence.Dimension) []string {
+	return v.CollectCommands(dims...)
 }
 
 // Decode turns a capture into a snapshot. A command that is absent from

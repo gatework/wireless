@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -35,12 +36,18 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
 	captures, fresh, err := a.refresh(ctx, cfg, dims)
 	if err != nil {
-		return nil, err
+		if cfg.Cache.Mode != workflow.ModeLive || ctx.Err() != nil {
+			return nil, err
+		}
+		a.partialRead = err
+		if len(captures) == 0 {
+			return nil, errIncomplete
+		}
 	}
 	all := captures
 	// Refresh already selects live targets. Only cached controllers outside
 	// the selection need removing. A failed target may have no capture.
-	if len(a.controllers) > 0 {
+	if cfg.Environment != nil || len(a.controllers) > 0 {
 		excluded := make(map[string]bool)
 		captures = slices.DeleteFunc(slices.Clone(all), func(c capture.Capture) bool {
 			host := c.Host.String()
@@ -69,28 +76,33 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 // refresh imports the offline snapshot, then brings the cache up to the
 // policy. Without credentials or targets it reads the cache as it is.
 func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
-	st, err := cfg.Store()
-	if err != nil {
-		return nil, workflow.Freshness{}, err
-	}
 	if cfg.Snapshot != "" {
-		r, err := st.Import(ctx, cfg.Snapshot)
+		if cfg.Cache.Mode == workflow.ModeLive {
+			return nil, workflow.Freshness{}, fmt.Errorf("%w: live refresh conflicts with a fixed snapshot", bootstrap.ErrConfig)
+		}
+		targets, err := a.targets(ctx, cfg)
+		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+			return nil, workflow.Freshness{}, err
+		}
+		captures, err := snapshot.ReadAll(ctx, cfg.Snapshot)
 		if err != nil {
 			return nil, workflow.Freshness{}, err
 		}
-		if r.Updated > 0 && !a.json {
-			fmt.Fprintf(a.env.Stderr, msgImported, r.Updated, cfg.Snapshot, cfg.CacheDir)
-		}
+		return captures, workflow.SnapshotFreshness(cfg.Vendor(), cfg.Cache, targets, captures, dims, a.env.Now()), nil
 	}
-	targets, err := cfg.Targets(ctx, a.controllers)
+	targets, err := a.targets(ctx, cfg)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-		fmt.Fprintf(a.env.Stderr, msgTargetsFailed, err)
+		return nil, workflow.Freshness{}, err
+	}
+	st, err := cfg.RuntimeStore(targets)
+	if err != nil {
+		return nil, workflow.Freshness{}, err
 	}
 	req := workflow.RefreshRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st,
 		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
 	}
-	if cfg.HasCredentials(ctx) && cfg.Cache.Mode != workflow.ModeOffline {
+	if cfg.Cache.Mode != workflow.ModeOffline && cfg.HasCredentials(ctx) {
 		if dialer, err := cfg.Dialer(ctx); err == nil {
 			req.Dialer = dialer
 			if !a.json {

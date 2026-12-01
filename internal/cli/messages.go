@@ -13,7 +13,7 @@ const (
 AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数据，
 按 IP / 网段 / MAC / MAC 片段 / 账号 / AP 名快速定位，并给出分层诊断。
 
-数据来源：本地缓存（~/.local/share/gatework/wireless/cache）。首次用 --snapshot <离线快照目录>
+数据来源：本地缓存（~/.local/share/gatework/wireless/cache）。首次用 wireless cache import <离线快照目录>
 导入，之后直接查询；配置了控制器与凭据时，过期数据自动刷新，刷新失败回退缓存并在
 横幅中注明数据时间。--live 强制刷新，--offline 只用缓存。运行 wireless status 查看状态。
 
@@ -45,13 +45,13 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 
 	flagConfig     = "配置文件（默认 $WIRELESS_CONFIG、./wireless.yml、~/.gatework/wireless.yml）"
 	flagEnvFile    = "凭据文件（默认配置文件同目录 .env，权限须为 0600）"
-	flagSnapshot   = "离线快照目录：只读导入本地缓存（之后无需再指定）"
+	flagSnapshot   = "直接读取指定的离线快照目录"
 	flagJSON       = "以 JSON 输出"
 	flagLive       = "忽略缓存有效期，实时刷新所需数据"
 	flagVerbose    = "显示全部诊断项（含正常项）"
 	flagOffline    = "只用本地缓存，绝不连接设备"
 	flagCache      = "本地缓存目录（默认 ~/.local/share/gatework/wireless/cache，或 $WIRELESS_CACHE）"
-	flagController = "限定控制器：IP、网段或名称片段，可重复"
+	flagController = "设备选择器，例如名称、网段、site=hq 或 label:rack=r1，可重复"
 	flagDimension  = "只采集指定维度，可重复：clients dot1x_sessions mac_sessions access_points bss ip_conflicts blocked_macs configuration"
 	flagParallel   = "并发控制器数（默认取配置 parallel）"
 	flagMethod     = "认证方式：dot1x 或 mac"
@@ -108,7 +108,7 @@ var (
 // Messages.
 const (
 	msgNotFound         = "未找到匹配 %q 的记录\n"
-	msgNoCache          = "本地缓存 %s 中还没有数据：用 --snapshot <离线快照目录> 导入，或配置控制器与凭据后运行 wireless collect\n"
+	msgNoCache          = "本地缓存 %s 中还没有数据：用 --snapshot <离线快照目录> 查询，或配置控制器与凭据后运行 wireless collect\n"
 	msgNoMatch          = "-c %s 没有匹配的控制器；可选：%s\n"
 	msgImported         = "已从 %[2]s 导入 %[1]d 台控制器的数据到本地缓存 %[3]s\n"
 	msgTargetsFailed    = "读取控制器清单失败，本次只用缓存：%v\n"
@@ -280,7 +280,7 @@ const (
 	statusNoConfig    = "未找到（使用默认值；示例见 examples/wireless.yml）"
 	statusLoginLine   = "设备凭据  %s，可刷新控制器 %d 台\n"
 	statusCacheLine   = "本地缓存  %s（模式 %s，单次刷新预算 %s，失败后 %s 内不重试）\n"
-	statusSourceLine  = "离线来源  %s（每次只读导入，较新者胜）\n"
+	statusSourceLine  = "离线来源  %s（固定历史快照）\n"
 	statusJournalLine = "漫游轨迹  %s 至 %s（%d 天）\n"
 	statusWatchLine   = "watch %-8s 上次运行 %s，%s %s\n"
 	statusNoJournal   = "漫游轨迹  无（运行 wireless watch 积累）\n"

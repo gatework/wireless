@@ -73,7 +73,7 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	if cfg.Cache.Mode == workflow.ModeOffline {
 		return workflow.Collected{}, bootstrap.ErrOffline
 	}
-	targets, err := cfg.Targets(ctx, a.controllers)
+	targets, err := a.targets(ctx, cfg)
 	if err != nil {
 		return workflow.Collected{}, err
 	}
@@ -81,7 +81,7 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	if err != nil {
 		return workflow.Collected{}, err
 	}
-	st, err := cfg.Store()
+	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return workflow.Collected{}, err
 	}

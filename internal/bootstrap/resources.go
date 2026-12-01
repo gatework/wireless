@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
+	ncbootstrap "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
-	"github.com/gatework/net-connector/transport"
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/vendors"
 
@@ -48,6 +49,15 @@ func (c *Config) Store() (*snapshot.Store, error) {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
 	return s, nil
+}
+
+// RuntimeStore opens the capture cache used by a selected set of controllers.
+func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
+	if c.Environment == nil {
+		return c.Store()
+	}
+	inv, _ := device.New(targets)
+	return snapshot.NewFleet(c.Environment.CacheDir, inv), nil
 }
 
 // Sightings returns the station sighting journal kept beside the cache for
@@ -108,19 +118,9 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
-	sshDialer, err := ssh.New(ssh.Options{
-		KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost,
-		Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
-	}
-	d, err := connector.NewDialerFromEnv(connector.Options{
-		Registry: vendors.Builtin(),
-
-		Transport: transport.Retrying{Dialer: sshDialer, Retries: c.SSH.ConnectRetries},
-		Port:      c.SSH.Port,
-		Timeout:   durationOr(c.SSH.CommandTimeout, 5*time.Minute),
+	d, err := ncbootstrap.SSH(ssh.Options{Legacy: c.Environment != nil && c.Environment.SSH.Legacy, KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second)}, c.SSH.ConnectRetries, connector.Options{
+		Port:    c.SSH.Port,
+		Timeout: durationOr(c.SSH.CommandTimeout, 5*time.Minute),
 		// Large controllers print tens of megabytes of client detail.
 		MaxOutput: 64 << 20,
 	}, c.env)
@@ -147,6 +147,18 @@ func (c *Config) Targets(ctx context.Context, selectors []string) ([]device.Devi
 	sel, err := device.ParseSelector(selectors...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	return c.SelectTargets(ctx, sel)
+}
+
+// SelectTargets resolves controllers using a parsed inventory selector.
+func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]device.Device, error) {
+	if c.Environment != nil {
+		controllers := slices.DeleteFunc(c.members.Select(sel), func(d device.Device) bool { return d.Platform != h3c.Platform })
+		if len(controllers) == 0 {
+			return nil, ErrNoTargets
+		}
+		return controllers, nil
 	}
 	static := make([]device.Device, 0, len(c.Controllers))
 	for _, e := range c.Controllers {

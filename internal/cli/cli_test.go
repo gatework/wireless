@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
@@ -151,7 +153,7 @@ func TestRun_findJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Freshness.Mode != "auto" || len(doc.Freshness.Controllers) != 1 {
+	if doc.Freshness.Mode != "offline" || len(doc.Freshness.Controllers) != 1 {
 		t.Errorf("freshness = %+v", doc.Freshness)
 	}
 	r := doc.Result
@@ -246,15 +248,21 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		t.Fatalf("empty cache: %d %s", code, errOut)
 	}
 	code, out, errOut := env("summary", "--snapshot", src)
-	if code != cli.ExitOK || !strings.Contains(errOut, "导入 1 台") || !strings.Contains(errOut, "数据：1 台 AC") {
+	if code != cli.ExitOK || strings.Contains(errOut, "导入 1 台") || !strings.Contains(errOut, "数据：1 台 AC") {
 		t.Fatalf("import: %d\n%s\n%s", code, out, errOut)
+	}
+	if code, _, _ := env("summary", "--offline"); code != cli.ExitIncomplete {
+		t.Fatalf("historical query populated cache: exit %d", code)
+	}
+	if code, _, _ := env("summary", "--snapshot", src, "--live"); code == cli.ExitOK {
+		t.Fatal("live accepted fixed snapshot")
 	}
 	for _, tc := range []struct {
 		args []string
 		key  string
 		want int
 	}{
-		{[]string{"cache", "import", src}, "updated", 0},
+		{[]string{"cache", "import", src}, "updated", 1},
 		{[]string{"cache", "refresh", "--offline"}, "devices", 1},
 		{[]string{"cache", "prune"}, "removed", 0},
 	} {
@@ -300,5 +308,115 @@ func TestRun_cacheLifecycle(t *testing.T) {
 	}
 	if code, out, _ := env("conflicts"); code != cli.ExitOK || !strings.Contains(out, "两 MAC 反复互抢") && !strings.Contains(out, "偶发") {
 		t.Errorf("conflicts: %d\n%s", code, out)
+	}
+}
+
+func TestOfflineImportPreview(t *testing.T) {
+	src := snapshotRoot(t)
+	dst := filepath.Join(t.TempDir(), "cache")
+	args := []string{"cache", "import", src, "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--cache-dir", dst, "--json"}
+	check := func(want int, flags ...string) {
+		t.Helper()
+		code, out, diag := run(t, append(args, flags...)...)
+		var result struct{ Result snapshot.ImportResult }
+		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Result.Devices != 1 || result.Result.Updated != want {
+			t.Fatalf("exit %d, stdout %s, stderr %s", code, out, diag)
+		}
+	}
+	check(1, "--dry-run")
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("preview created destination: %v", err)
+	}
+	check(1)
+	check(0, "--dry-run")
+	check(0)
+}
+
+func TestSnapshotSelectorUsesInventoryIdentity(t *testing.T) {
+	root := snapshotRoot(t)
+	cfg := filepath.Join(t.TempDir(), "wireless.yml")
+	if err := os.WriteFile(cfg, []byte("controllers:\n  - {host: 198.51.100.1, name: inventory-alias}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--select", "--controller", "-c"} {
+		code, _, diag := run(t, "summary", "--snapshot", root, "--settings", cfg, flag, "inventory-*", "--json")
+		if code != cli.ExitOK {
+			t.Fatalf("%s exit %d: %s", flag, code, diag)
+		}
+	}
+	code, _, diag := run(t, "summary", "--snapshot", root, "--select", "unknown=x")
+	if code != cli.ExitError {
+		t.Fatalf("invalid selector exit %d: %s", code, diag)
+	}
+}
+
+func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".gatework", "environments")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"lab.yml":     "inventory: devices.yml\nenv_file: absent.env\n",
+		"devices.yml": "devices:\n  - {id: ac1, platform: h3c_wireless, mgmt: 198.51.100.1, site: hq}\n  - {id: sw1, platform: cisco_nxos, mgmt: 198.51.100.2, site: hq}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := snapshotRoot(t)
+	importSource := func(want int, flags ...string) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		args := []string{"cache", "import", src, "--environment", "lab", "--offline", "--json"}
+		code := cli.Run(t.Context(), append(args, flags...), cli.Env{Home: home, Stdout: &out, Stderr: &diag})
+		var doc struct{ Result snapshot.ImportResult }
+		if code != cli.ExitOK || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Result.Updated != want || doc.Result.Devices != 1 {
+			t.Fatalf("import exit %d: %s %s", code, diag.String(), out.String())
+		}
+	}
+	importSource(1, "--dry-run")
+	env := nboot.Env{Home: home}
+	if _, err := os.Stat(env.SharedDir("cache")); !os.IsNotExist(err) {
+		t.Fatalf("preview wrote cache: %v", err)
+	}
+	importSource(1)
+	importSource(0)
+	// Verify the import through the independent connector-facing device store.
+	raw, err := snapshot.ReadAll(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := device.Device{ID: "ac1", Mgmt: raw[0].Host, Platform: h3c.Platform}
+	st, err := snapshot.OpenDevice(filepath.Join(env.SharedDir("cache"), "lab"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := st.Load(t.Context(), d.Mgmt); err != nil || !ok || len(c.Outputs) != len(raw[0].Outputs) {
+		t.Fatalf("shared import outputs %d: %v", len(c.Outputs), err)
+	}
+	var out, diag bytes.Buffer
+	code := cli.Run(t.Context(), []string{"find", "alice", "--environment", "lab", "--offline", "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
+	if code != cli.ExitOK || !strings.Contains(out.String(), "02:00:5e:10:00:01") {
+		t.Fatalf("shared runtime exit %d: %s %s", code, diag.String(), out.String())
+	}
+
+	for _, tc := range []struct {
+		sel  string
+		code int
+	}{{"site=hq", cli.ExitOK}, {"id=sw1", cli.ExitIncomplete}} {
+		var out, diag bytes.Buffer
+		got := cli.Run(t.Context(), []string{"summary", "--environment", "lab", "--snapshot", src, "--select", tc.sel, "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
+		if got != tc.code {
+			t.Fatalf("%s exit %d: %s", tc.sel, got, diag.String())
+		}
+		if got == cli.ExitOK {
+			var doc struct {
+				Freshness struct{ Controllers []struct{ Host string } }
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Freshness.Controllers) != 1 || doc.Freshness.Controllers[0].Host != "198.51.100.1" {
+				t.Fatalf("unexpected coverage %v", doc.Freshness)
+			}
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
 	"github.com/gatework/netops/store/snapshot"
@@ -46,7 +47,11 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := cfg.Store()
+	targets, err := a.targets(ctx, cfg)
+	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+		return err
+	}
+	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return err
 	}
@@ -56,10 +61,6 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	}
 	days, err := cfg.Sightings().Days()
 	if err != nil {
-		return err
-	}
-	targets, err := cfg.Targets(ctx, a.controllers)
-	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return err
 	}
 	if a.json {
@@ -108,7 +109,7 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st *snapshot.Store, captures []capture.Capture, days []string, targetCount int) error {
+func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, st workflow.Store, captures []capture.Capture, days []string, targetCount int) error {
 	type controller struct {
 		Host     string                           `json:"host"`
 		Name     string                           `json:"name,omitempty"`
@@ -220,27 +221,6 @@ func (a *app) cacheCommand() *cobra.Command {
 		},
 	}
 	refresh.Flags().BoolVar(&all, "all", false, flagRefreshAll)
-	imp := &cobra.Command{
-		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := a.config(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st, err := cfg.Store()
-			if err != nil {
-				return err
-			}
-			r, err := st.Import(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			if a.json {
-				return a.emitJSON(r)
-			}
-			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, cfg.CacheDir)
-		},
-	}
 	prune := &cobra.Command{
 		Use: "prune", Short: shortCachePrune, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -248,9 +228,21 @@ func (a *app) cacheCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := cfg.Store()
-			if err != nil {
-				return err
+			var st interface {
+				Prune(now time.Time) (int, error)
+			}
+			if cfg.Environment != nil {
+				ds, err := a.targets(cmd.Context(), cfg)
+				if err != nil {
+					return err
+				}
+				inv, _ := device.New(ds)
+				st = snapshot.NewFleet(cfg.Environment.CacheDir, inv)
+			} else {
+				st, err = cfg.Store()
+				if err != nil {
+					return err
+				}
 			}
 			n, err := st.Prune(a.env.Now())
 			if err != nil {
@@ -264,7 +256,7 @@ func (a *app) cacheCommand() *cobra.Command {
 			return term.Printf(a.env.Stdout, msgPruned, n)
 		},
 	}
-	cache.AddCommand(refresh, imp, prune)
+	cache.AddCommand(refresh, a.cacheImportCommand(), prune)
 	return cache
 }
 
@@ -285,4 +277,52 @@ func shortDuration(d time.Duration) string {
 		s = strings.TrimSuffix(s, "0m")
 	}
 	return s
+}
+
+func (a *app) cacheImportCommand() *cobra.Command {
+	var dryRun bool
+	imp := &cobra.Command{
+		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := a.config(cmd.Context())
+			if err != nil {
+				return err
+			}
+			var r snapshot.ImportResult
+			dest := cfg.CacheDir
+			if cfg.Environment != nil {
+				ds, err := a.targets(cmd.Context(), cfg)
+				if err != nil {
+					return err
+				}
+				inv, _ := device.New(ds)
+				dest = cfg.Environment.CacheDir
+				result, importErr := snapshot.NewFleet(dest, inv).Import(cmd.Context(), args[0], dryRun)
+				if importErr != nil {
+					return importErr
+				}
+				r = result
+			} else if dryRun {
+				r, err = snapshot.PreviewImport(cmd.Context(), cfg.CacheDir, args[0])
+			} else {
+				var st *snapshot.Store
+				st, err = cfg.Store()
+				if err == nil {
+					r, err = st.Import(cmd.Context(), args[0])
+				}
+			}
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.emitJSON(r)
+			}
+			if dryRun {
+				return term.Printf(a.env.Stdout, "读取 %d 台控制器，预计更新 %d 台，缓存目录 %s\n", r.Devices, r.Updated, dest)
+			}
+			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, dest)
+		},
+	}
+	imp.Flags().BoolVar(&dryRun, "dry-run", false, "预览将更新的设备数量，仅读取文件")
+	return imp
 }

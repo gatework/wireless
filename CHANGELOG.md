@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- --select 支持 NetOps 清单选择器，--controller 与 -c 继续可用。--snapshot 直接读取固定历史数据；要更新环境缓存，请使用 cache import，可加 --dry-run 预演。
+
 ## v0.6.1（2026-12-01）
 
 - 修正帮助和 README 中的发现阈值退出码为 3。

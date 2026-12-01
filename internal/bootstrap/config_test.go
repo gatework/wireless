@@ -46,7 +46,7 @@ history_days: 3
 		cfg.Models.Roaming.StickyRSSI != 22 || cfg.Models.Roaming.Window == 0 || cfg.History != 72*time.Hour {
 		t.Errorf("config = %+v", cfg)
 	}
-	if _, err := cfg.Dialer(t.Context()); err != nil {
+	if _, err := cfg.Dialer(t.Context()); !errors.Is(err, bootstrap.ErrOffline) {
 		t.Errorf("dialer: %v", err)
 	}
 	targets, err := cfg.Targets(t.Context(), []string{"ac-b"})
@@ -119,6 +119,10 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 		t.Fatal("YAML paths did not resolve beside settings")
 	}
 	write(t, filepath.Join(dir, ".env"), "WIRELESS_CACHE=from-dotenv\n", 0600)
+	if got := load(o).CacheDir; got != filepath.Join(dir, "captures") {
+		t.Fatalf("snapshot opened credentials: %s", got)
+	}
+	write(t, cfg, "cache: {dir: captures}\n", 0600)
 	if got := load(o).CacheDir; got != "from-dotenv" {
 		t.Fatal(got)
 	}

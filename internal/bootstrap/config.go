@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
 
@@ -24,7 +26,10 @@ var ErrConfig = nbootstrap.ErrConfig
 
 // Options locates the configuration.
 type Options struct {
-	NoSettings bool
+	Environment   string
+	Offline, Live bool
+	Snapshot      string
+	NoSettings    bool
 	// ConfigPath is an explicit wireless.yml; empty means discovery.
 	ConfigPath string
 	// EnvPath is an explicit credentials file; empty means the .env next
@@ -38,6 +43,7 @@ type Options struct {
 
 // file is the wireless.yml document.
 type file struct {
+	Environment string                    `yaml:"environment"`
 	Snapshot    string                    `yaml:"snapshot"`
 	Cache       cacheFile                 `yaml:"cache"`
 	Parallel    int                       `yaml:"parallel"`
@@ -93,6 +99,8 @@ type sshFile struct {
 
 // Config is the resolved configuration.
 type Config struct {
+	Environment *nbootstrap.Environment
+	members     *device.Inventory
 	// Path is the configuration file read, or empty when none was found.
 	Path string
 	// Snapshot is an external snapshot directory imported into the cache
@@ -137,13 +145,43 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
 	}
-	env, err := settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
+	profile, err := settings.ReadEnvironment(ctx, o.Environment, f.Environment)
 	if err != nil {
 		return nil, err
 	}
-	c.env = env
+	c.Environment = profile
+	if profile != nil {
+		c.members, err = inventory.ReadFile(ctx, profile.Inventory)
+		if err != nil {
+			return nil, err
+		}
+		o.EnvPath = cmp.Or(o.EnvPath, profile.EnvFile)
+	}
+	c.env = process
+	pinned := o.Snapshot != "" || process["WIRELESS_SNAPSHOT"] != "" || f.Snapshot != ""
+	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline)) {
+		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := c.apply(f, o.Home); err != nil {
 		return nil, err
+	}
+	if profile != nil {
+		c.CacheDir = filepath.Join(profile.CacheDir, "wireless")
+		c.JournalDir = filepath.Join(c.DataDir, "environments", profile.Name, "actions")
+		ssh := profile.SSH
+		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
+	}
+	if o.Snapshot != "" {
+		c.Snapshot = o.Snapshot
+	}
+	if c.Snapshot != "" {
+		if o.Live {
+			return nil, fmt.Errorf("%w: --live conflicts with a fixed snapshot", ErrConfig)
+		}
+		c.Cache.Mode = workflow.ModeOffline
 	}
 	return c, nil
 }

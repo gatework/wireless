@@ -129,9 +129,15 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	if err != nil && ctx.Err() != nil {
 		return nil, Freshness{}, err
 	}
-	cached, err := r.Cache.LoadAll(ctx)
-	if err != nil {
-		return nil, Freshness{}, fmt.Errorf("workflow: read cache: %w", err)
+	cached := res.Captures
+	if r.Policy.Mode != ModeLive {
+		if err != nil {
+			return nil, Freshness{}, err
+		}
+		cached, err = r.Cache.LoadAll(ctx)
+		if err != nil {
+			return nil, Freshness{}, fmt.Errorf("workflow: read cache: %w", err)
+		}
 	}
 	f := Freshness{Mode: r.Policy.Mode}
 	targeted := map[netip.Addr]bool{}
@@ -163,7 +169,36 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	slices.SortFunc(f.Controllers, func(a, b ControllerFreshness) int {
 		return netip.MustParseAddr(a.Host).Compare(netip.MustParseAddr(b.Host))
 	})
-	return cached, f, nil
+	return cached, f, err
+}
+
+// SnapshotFreshness describes coverage of an immutable snapshot, including
+// configured controllers for which the snapshot contains no evidence.
+func SnapshotFreshness(v Vendor, policy Policy, targets []device.Device, captures []capture.Capture, dims []evidence.Dimension, now time.Time) Freshness {
+	members := make(map[netip.Addr]device.Device, len(targets))
+	for _, d := range targets {
+		members[d.Mgmt] = d
+	}
+	byHost := make(map[netip.Addr]capture.Capture, len(captures))
+	for _, c := range captures {
+		byHost[c.Host] = c
+		if _, ok := members[c.Host]; !ok {
+			members[c.Host] = device.Device{Mgmt: c.Host}
+		}
+	}
+	dims = dimensions(dims)
+	p := policy.Cache()
+	p.Mode = ModeOffline
+	result := Freshness{Mode: ModeOffline}
+	for host, d := range members {
+		e := cache.Entry{Device: d, Recorded: ops.Recorded(v, d, byHost[host], dims)}
+		f := p.Fresh(now, e, dims, p.Decide(now, e, dims), false)
+		result.Controllers = append(result.Controllers, ControllerFreshness{Host: host.String(), Oldest: f.Oldest, Stale: f.Stale, Skipped: f.Skipped})
+	}
+	slices.SortFunc(result.Controllers, func(a, b ControllerFreshness) int {
+		return netip.MustParseAddr(a.Host).Compare(netip.MustParseAddr(b.Host))
+	})
+	return result
 }
 
 // RecordedAt returns when dimension d of capture c was last answered.

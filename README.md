@@ -36,7 +36,7 @@ YAML 中的相对路径以配置文件所在目录为基准。进程环境变量
 ## 使用
 
 ```sh
-wireless --snapshot ~/Documents/Snapshots/wireless summary   # 首次：导入离线快照到本地缓存
+wireless --snapshot ~/Documents/Snapshots/wireless summary   # 直接查询固定历史快照
 wireless 10.158.8.247                    # 之后：不写子命令，唯一命中直接给终端全景与结论
 wireless status                          # 配置、凭据、缓存各维度数据时间、刷新失败
 wireless collect                         # 并发采集全部控制器，写入本地缓存
@@ -64,7 +64,7 @@ wireless block list                      # 全网黑名单一致性
 通用参数：
 
 - `--settings FILE` 指定运行设置，兼容旧名 `--config`。
-- `--snapshot DIR`：离线快照目录，只读导入本地缓存；
+- `--snapshot DIR`：直接读取固定历史快照。需要更新本地缓存时执行 `wireless cache import DIR`；
 - `--cache-dir DIR`：本地缓存目录（默认数据目录下的 `cache`）；
 - `--offline` / `--live`：只用缓存 / 忽略有效期强制刷新；
 - `--limit N`：列表最多 N 条（默认 50，0 为全部）；

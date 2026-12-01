@@ -104,13 +104,16 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	// Resolve targets on current data: a station may have roamed since the
 	// cache was written. Without credentials the cache is all there is,
 	// and the banner says how old it is.
-	if cfg.Cache.Mode == workflow.ModeAuto {
+	if cfg.Cache.Mode == workflow.ModeAuto && !f.planOnly && cfg.HasCredentials(ctx) {
 		cfg.Cache.Mode = workflow.ModeLive
 		defer func() { cfg.Cache.Mode = workflow.ModeAuto }()
 	}
 	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
 	if err != nil && !errors.Is(err, errNotFound) {
 		return err
+	}
+	if a.partialRead != nil && !f.planOnly {
+		return a.partialRead
 	}
 	targets, err := a.resolveTargets(ix, inputs, f.all)
 	if err != nil {
@@ -274,7 +277,7 @@ func (a *app) fleet(ctx context.Context, ix *wireless.Index) ([]device.Device, e
 	if err != nil {
 		return nil, err
 	}
-	devices, err := cfg.Targets(ctx, a.controllers)
+	devices, err := a.targets(ctx, cfg)
 	if err == nil {
 		return devices, nil
 	}
@@ -430,7 +433,7 @@ func (a *app) listBlacklist(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	targets, err := cfg.Targets(ctx, a.controllers)
+	targets, err := a.targets(ctx, cfg)
 	if err != nil {
 		return err
 	}

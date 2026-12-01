@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +13,7 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
+	"github.com/gatework/netops/device"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -23,6 +23,7 @@ import (
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/vendors/h3c"
 )
 
 // Exit codes.
@@ -57,6 +58,7 @@ type app struct {
 	noSettings  bool
 	configPath  string
 	envPath     string
+	environment string
 	snapshot    string
 	json        bool
 	live        bool
@@ -65,10 +67,13 @@ type app struct {
 	limit       int
 	verbose     bool
 	controllers []string
+	selector    device.Selector
+	matched     map[netip.Addr]bool
 	cfg         *bootstrap.Config
 	// fresh is the freshness of the last loaded index, reported with
 	// every JSON result.
-	fresh *workflow.Freshness
+	partialRead error
+	fresh       *workflow.Freshness
 }
 
 // Run executes the command line and returns the exit code.
@@ -84,6 +89,10 @@ func Run(ctx context.Context, args []string, env Env) int {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	err := root.ExecuteContext(ctx)
+	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
+		fmt.Fprintln(env.Stderr, errText(a.partialRead))
+		err = errIncomplete
+	}
 	switch {
 	case err == nil:
 		return ExitOK
@@ -126,6 +135,8 @@ func (a *app) root() *cobra.Command {
 	root.Version = ncli.Version()
 	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 		switch name {
+		case "controller":
+			return "select"
 		case "config":
 			return "settings"
 		case "cache":
@@ -136,6 +147,7 @@ func (a *app) root() *cobra.Command {
 	})
 	f := root.PersistentFlags()
 	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
+	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
 	f.StringVar(&a.configPath, "settings", "", flagConfig)
 	f.StringVar(&a.envPath, "env-file", "", flagEnvFile)
 	f.StringVar(&a.snapshot, "snapshot", "", flagSnapshot)
@@ -146,7 +158,7 @@ func (a *app) root() *cobra.Command {
 	f.StringVar(&a.cacheDir, "cache-dir", "", flagCache)
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
-	f.StringArrayVarP(&a.controllers, "controller", "c", nil, flagController)
+	f.StringArrayVarP(&a.controllers, "select", "c", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, bootstrap.ValidateSettings))
 	root.AddCommand(
@@ -212,14 +224,16 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
+	sel, err := device.ParseSelector(a.controllers...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", bootstrap.ErrConfig, err)
+	}
+	a.selector = sel
 	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
-		NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
+		Environment: a.environment, Offline: a.offline, Live: a.live, Snapshot: a.snapshot, NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
 	})
 	if err != nil {
 		return nil, err
-	}
-	if a.snapshot != "" {
-		cfg.Snapshot = a.snapshot
 	}
 	if a.cacheDir != "" {
 		cfg.CacheDir = a.cacheDir
@@ -234,21 +248,26 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 	return cfg, nil
 }
 
-// selects applies --controller to a controller.
+// targets keeps the addresses selected by inventory metadata for matching
+// cached captures, which carry only the device address and prompt.
+func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Device, error) {
+	ds, err := cfg.SelectTargets(ctx, a.selector)
+	a.matched = make(map[netip.Addr]bool, len(ds))
+	for _, d := range ds {
+		a.matched[d.Mgmt] = true
+	}
+	return ds, err
+}
+
 func (a *app) selects(host, name string) bool {
-	if len(a.controllers) == 0 {
+	addr, _ := netip.ParseAddr(host)
+	if a.cfg != nil && a.cfg.Environment != nil {
+		return a.matched[addr]
+	}
+	if a.matched[addr] {
 		return true
 	}
-	addr, _ := netip.ParseAddr(host)
-	return slices.ContainsFunc(a.controllers, func(s string) bool {
-		if p, err := netip.ParsePrefix(s); err == nil {
-			return p.Contains(addr)
-		}
-		if b, err := netip.ParseAddr(s); err == nil {
-			return addr == b
-		}
-		return strings.Contains(strings.ToLower(name), strings.ToLower(s))
-	})
+	return a.selector.Match(device.Device{Mgmt: addr, Name: name, Platform: h3c.Platform}.Normalize())
 }
 
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present
