@@ -129,7 +129,11 @@ func savedSource(cfg *bootstrap.Config, configured []device.Device) (savedContro
 // savedCaptures resolves each complete selector against one device's recorded identity,
 // local inventory attributes and the sysname from its capture.
 func (a *app) savedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]capture.Capture, []device.Device, error) {
-	configured, err := cfg.LocalTargets(ctx, device.Selector{})
+	var selection device.Selector
+	if cfg.Environment != nil {
+		selection = a.selector // The environment inventory defines membership before any saved file is opened.
+	}
+	configured, err := cfg.LocalTargets(ctx, selection)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return nil, nil, err
 	}

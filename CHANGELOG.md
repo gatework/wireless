@@ -4,9 +4,14 @@
 
 ## [Unreleased]
 
-- --select 支持 NetOps 清单选择器，--controller 与 -c 继续可用。--snapshot 直接读取固定历史数据；要更新环境缓存，请使用 cache import，可加 --dry-run 预演。
 - 修复处置结果的 MAC、计划编号和状态文案。JSON 执行结果包含目标 MAC。
 - `make scripted` 使用脚本化 H3C 控制器验证采集、查询、处置和轨迹记录。测试可通过 `bootstrap.Options` 注入传输、录像器和日志。
+
+## v0.8.0（2026-12-01）
+
+- 环境缓存支持按设备选择器导入、预演和查看状态。固定快照按所选控制器读取；缓存命中时复用已加载的回显。
+
+- --select 支持 NetOps 清单选择器，--controller 与 -c 继续可用。--snapshot 直接读取固定历史数据；要更新环境缓存，请使用 cache import，可加 --dry-run 预演。
 
 ## v0.6.1（2026-12-01）
 

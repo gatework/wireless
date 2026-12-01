@@ -179,7 +179,7 @@ func (a *app) root() *cobra.Command {
 	}
 	collect := a.collectCommand()
 	ncli.CollectionFlags(collect.Flags(), nil, &a.maxAge)
-	root.AddCommand(collect, a.blockCommand(), a.watchCommand(), a.collectionCommand(), a.snapshotCommand())
+	root.AddCommand(collect, a.blockCommand(), a.watchCommand(), a.collectionCommand(), a.snapshotCommand("snapshot"), a.snapshotCommand("cache"))
 	groups := map[string]string{
 		"locate": groupFind, "client": groupFind, "ap": groupFind, "auth": groupFind, "conflicts": groupFind,
 		"summary": groupAnalyze, "health": groupAnalyze, "rf": groupAnalyze, "roam": groupAnalyze,

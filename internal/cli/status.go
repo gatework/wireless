@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/cli/cachecmd"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
@@ -184,8 +185,41 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 	return s
 }
 
-func (a *app) snapshotCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "snapshot", Aliases: []string{"cache"}, Short: shortCache, GroupID: groupCache}
+func (a *app) snapshotCommand(name string) *cobra.Command {
+	cmd := &cobra.Command{Use: name, Short: shortCache, GroupID: groupCache}
+	if name == "cache" {
+		cmd.AddCommand(&cobra.Command{
+			Use: "status", Short: "显示所选控制器的缓存覆盖与最近采集状态", Args: cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				cfg, err := a.config(cmd.Context())
+				if err != nil {
+					return err
+				}
+				scope, err := a.cacheScope(cmd.Context(), cfg)
+				if err != nil {
+					return err
+				}
+				return scope.Status(cmd)
+			},
+		})
+	}
+	cmd.AddCommand(a.snapshotImport(), a.snapshotPrune(), ncli.RetiredCommand("refresh", "wireless collect"))
+	return cmd
+}
+
+func (a *app) cacheScope(ctx context.Context, cfg *bootstrap.Config) (cachecmd.Scope, error) {
+	if cfg.Environment == nil {
+		return cachecmd.Scope{}, fmt.Errorf("%w：请使用 --environment 指定设备环境", ncli.ErrUsage)
+	}
+	targets, err := cfg.LocalTargets(ctx, a.selector)
+	if err != nil {
+		return cachecmd.Scope{}, err
+	}
+	members, _ := device.New(targets)
+	return cachecmd.Scope{Profile: *cfg.Environment, Members: members}, nil
+}
+
+func (a *app) snapshotImport() *cobra.Command {
 	var dryRun bool
 	imp := &cobra.Command{
 		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
@@ -194,10 +228,15 @@ func (a *app) snapshotCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cfg.Environment != nil {
+				scope, err := a.cacheScope(cmd.Context(), cfg)
+				if err != nil {
+					return err
+				}
+				return scope.Import(cmd, args[0], dryRun)
+			}
 			var r snapshot.ImportResult
 			switch {
-			case cfg.Environment != nil:
-				r, err = cfg.Fleet(a.selector).Import(cmd.Context(), args[0], dryRun)
 			case !a.selector.Empty():
 				return fmt.Errorf("%w：按设备导入需要指定清单环境", ncli.ErrUsage)
 			case dryRun:
@@ -222,7 +261,11 @@ func (a *app) snapshotCommand() *cobra.Command {
 		},
 	}
 	imp.Flags().BoolVar(&dryRun, "dry-run", false, "预览将更新的设备数量，仅读取文件")
-	prune := &cobra.Command{
+	return imp
+}
+
+func (a *app) snapshotPrune() *cobra.Command {
+	return &cobra.Command{
 		Use: "prune", Short: shortCachePrune, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := a.config(cmd.Context())
@@ -253,8 +296,6 @@ func (a *app) snapshotCommand() *cobra.Command {
 			return term.Printf(a.env.Stdout, msgPruned, n)
 		},
 	}
-	cmd.AddCommand(imp, prune, ncli.RetiredCommand("refresh", "wireless collect"))
-	return cmd
 }
 
 // shortDuration prints "2m" rather than "2m0s".

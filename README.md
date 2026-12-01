@@ -65,7 +65,7 @@ wireless block list                      # 全网黑名单一致性
 通用参数
 
 - `--settings FILE`（兼容 `--config`）指定运行设置。`--environment NAME` 读取该环境清单中的无线控制器，按设备身份访问共享缓存。
-- `--snapshot DIR` 只读分析该目录。要导入，请运行 `wireless snapshot import DIR`（兼容 `wireless cache import DIR`）。`--dry-run` 预览更新数量。
+- `--snapshot DIR` 只读分析该目录。要导入，请运行 `wireless snapshot import DIR`（兼容 `wireless cache import DIR`）。`--dry-run` 预览更新数量。在指定环境中，两条命令也支持配置备份目录。`wireless cache status --environment NAME` 显示所选控制器的回显数量、配置观测时间和最近采集状态。
 - `--collection-dir DIR` 指定无线采集目录。设置 `GATEWORK_COLLECTIONS_DIR` 可统一调整各工具的数据根目录，无线结果位于该目录下的 `wireless/latest`。
 - 查询默认使用已保存的数据，`--offline` 显式指定离线读取，两种方式都跳过凭据文件与 SSH。`--collect` 或 `--live` 先采集后查询。`--max-age 10m` 允许在这次采集中复用可核验、完整且足够新的观测。
 - `--select` 和 `--exclude` 按名称、管理 IP、网段、地址范围、厂家、型号、站点、角色或标签筛选。两者均可重复，排除优先。命令 `wireless health --select "site=lab,role=wlc" --exclude "label:maintenance=yes"` 只检查 lab 站点未标记维护的无线控制器。配置的 `controllers` 项可填写 `site`、`role`、`model`、`labels`。`--controller` 和 `-c` 兼容 `--select`。`--parallel N` 指定采集并发。

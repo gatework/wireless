@@ -391,30 +391,39 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"lab.yml":     "inventory: devices.yml\nenv_file: absent.env\n",
-		"devices.yml": "devices:\n  - {id: ac1, platform: h3c_wireless, mgmt: 198.51.100.1, site: hq}\n  - {id: sw1, platform: cisco_nxos, mgmt: 198.51.100.2, site: hq}\n",
+		"devices.yml": "devices:\n  - {id: ac1, name: inventory-ac, platform: h3c_wireless, mgmt: 198.51.100.1, site: hq}\n  - {id: sw1, platform: cisco_nxos, mgmt: 198.51.100.2, site: hq}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	src := snapshotRoot(t)
-	importSource := func(want int, flags ...string) {
+	importSource := func(group string, want int, flags ...string) {
 		t.Helper()
 		var out, diag bytes.Buffer
-		args := []string{"cache", "import", src, "--environment", "lab", "--offline", "--json"}
+		args := []string{group, "import", src, "--environment", "lab", "--offline", "--format", "json"}
 		code := cli.Run(t.Context(), append(args, flags...), cli.Env{Home: home, Stdout: &out, Stderr: &diag})
-		var doc struct{ Result snapshot.ImportResult }
-		if code != cli.ExitOK || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Result.Updated != want || doc.Result.Devices != 1 {
+		var doc struct {
+			Schema string
+			Result struct {
+				snapshot.ImportResult
+				Environment string
+				Kind        string
+				DryRun      bool `json:"dry_run"`
+			}
+		}
+		if code != cli.ExitOK || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Schema != "wireless."+group+".import.v1" ||
+			doc.Result.Kind != "runtime" || doc.Result.Environment != "lab" || doc.Result.DryRun != (len(flags) > 0) || doc.Result.Updated != want || doc.Result.Devices != 1 {
 			t.Fatalf("import exit %d: %s %s", code, diag.String(), out.String())
 		}
 	}
-	importSource(1, "--dry-run")
+	importSource("cache", 1, "--dry-run")
 	env := nboot.Env{Home: home}
 	if _, err := os.Stat(env.SharedDir("cache")); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote cache: %v", err)
 	}
-	importSource(1)
-	importSource(0)
+	importSource("snapshot", 1)
+	importSource("cache", 0)
 	// Verify the import through the independent connector-facing device store.
 	raw, err := snapshot.ReadAll(t.Context(), src)
 	if err != nil {
@@ -434,10 +443,44 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 		t.Fatalf("shared runtime exit %d: %s %s", code, diag.String(), out.String())
 	}
 
+	var status, statusErr bytes.Buffer
+	code = cli.Run(t.Context(), []string{"cache", "status", "--environment", "lab", "--offline", "--select", "site=hq", "--json"}, cli.Env{Home: home, Stdout: &status, Stderr: &statusErr})
+	var coverage struct {
+		Schema string
+		Result struct {
+			Environment string
+			Devices     []struct {
+				Device  string
+				Answers int
+			}
+		}
+	}
+	if code != cli.ExitOK || json.Unmarshal(status.Bytes(), &coverage) != nil || coverage.Schema != "wireless.cache.status.v1" ||
+		coverage.Result.Environment != "lab" || len(coverage.Result.Devices) != 1 || coverage.Result.Devices[0].Device != "ac1" || coverage.Result.Devices[0].Answers == 0 {
+		t.Fatalf("shared cache status exit %d: %s %s", code, &statusErr, &status)
+	}
+	// A name selector on a fixed snapshot uses the environment inventory before
+	// opening an unselected controller that might have a different saved prompt.
+	inventoryFile := filepath.Join(dir, "devices.yml")
+	body, err := os.ReadFile(inventoryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, []byte("  - {id: ac2, name: other-ac, platform: h3c_wireless, mgmt: 198.51.100.3, site: remote}\n")...)
+	if err := os.WriteFile(inventoryFile, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(src, "198.51.100.3")
+	if err := os.Mkdir(bad, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, "broken.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		sel  string
 		code int
-	}{{"site=hq", cli.ExitOK}, {"id=sw1", cli.ExitIncomplete}} {
+	}{{"site=hq", cli.ExitOK}, {"hostname=inventory-ac", cli.ExitOK}, {"id=sw1", cli.ExitIncomplete}} {
 		var out, diag bytes.Buffer
 		got := cli.Run(t.Context(), []string{"summary", "--environment", "lab", "--snapshot", src, "--select", tc.sel, "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
 		if got != tc.code {
