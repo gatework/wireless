@@ -8,6 +8,7 @@ import (
 
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/capture"
@@ -100,11 +101,8 @@ func observeCapture(v Vendor, s Sightings, dims []evidence.Dimension) func(conte
 			}
 		}
 		for _, dim := range dims {
-			cmd, supported := v.Command(d, dim)
-			if !supported {
-				continue
-			}
-			if _, ok := c.Answer(cmd); !ok {
+			commands := ops.Commands(v, d, []evidence.Dimension{dim})
+			if !slices.ContainsFunc(commands, func(cmd string) bool { _, ok := c.Answer(cmd); return ok }) {
 				continue
 			}
 			status, _, _ := snap.Observed(dim)

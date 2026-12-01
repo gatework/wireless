@@ -9,6 +9,7 @@ import (
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
 )
@@ -82,7 +83,12 @@ func (*Vendor) CollectCommands(dims ...evidence.Dimension) []string {
 	return out
 }
 
-// Command returns the command that collects dim; it implements ops.Probes.
+// ProbeCommands returns the commands required for the selected dimensions.
+func (*Vendor) ProbeCommands(d device.Device, dims []evidence.Dimension) []string {
+	return ops.Commands(ops.ProbeTable(commands), d, dims)
+}
+
+// Command returns the command that collects a single dimension.
 func (*Vendor) Command(_ device.Device, dim evidence.Dimension) (string, bool) {
 	c, ok := commands[dim]
 	return c, ok

@@ -84,7 +84,8 @@ type ControllerFreshness struct {
 // Collect returns the evidence authorized for this request. The durable store
 // may also retain older successful commands for subsequent saved-data queries.
 func Collect(ctx context.Context, r CollectRequest) ([]capture.Capture, Freshness, error) {
-	dims := dimensions(r.Dimensions)
+	// Keep explicit collections in the same probe order as cache refresh groups.
+	dims := slices.Sorted(slices.Values(dimensions(r.Dimensions)))
 
 	req := ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Cache,
@@ -110,7 +111,11 @@ func Collect(ctx context.Context, r CollectRequest) ([]capture.Capture, Freshnes
 		return nil, Freshness{}, ctx.Err()
 	}
 	if err != nil {
-		return nil, Freshness{}, err
+		reported := req.Policy.Mode == cache.ModeLive && len(res.Receipts) == len(req.Devices) &&
+			slices.ContainsFunc(res.Receipts, func(r cache.Receipt) bool { return r.Failure != "" })
+		if !reported {
+			return nil, Freshness{}, err
+		}
 	}
 	f := Freshness{CollectionRequested: true, Rounds: res.Rounds}
 	for _, fr := range res.Freshness {
