@@ -9,12 +9,13 @@ import (
 // how stations are admitted: service templates, authentication domains,
 // RADIUS schemes and portal servers. Secrets are never parsed or kept.
 type Configuration struct {
-	Sysname       string                     `json:"sysname,omitempty"`
-	Version       string                     `json:"version,omitempty"`
-	DefaultDomain string                     `json:"default_domain,omitempty"`
-	Templates     map[string]ServiceTemplate `json:"templates"`
-	Domains       map[string]Domain          `json:"domains"`
-	Radius        map[string]RadiusScheme    `json:"radius"`
+	StaticBlacklist []MAC                      `json:"static_blacklist,omitempty"`
+	Sysname         string                     `json:"sysname,omitempty"`
+	Version         string                     `json:"version,omitempty"`
+	DefaultDomain   string                     `json:"default_domain,omitempty"`
+	Templates       map[string]ServiceTemplate `json:"templates"`
+	Domains         map[string]Domain          `json:"domains"`
+	Radius          map[string]RadiusScheme    `json:"radius"`
 	// PortalServers maps a portal web server name to its URL.
 	PortalServers map[string]string `json:"portal_servers,omitempty"`
 	// Groups and APs carry the per-radio roaming and RF policy.

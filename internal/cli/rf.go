@@ -19,7 +19,7 @@ func (a *app) rfCommand() *cobra.Command {
 	var top int
 	cmd := &cobra.Command{
 		Use: "rf", Short: shortRF, Args: cobra.NoArgs,
-		Example: "  wireless rf\n  wireless rf --band 5g -c SZX10 --top 30",
+		Example: "  wireless rf\n  wireless rf --band 5g --select SZX10 --top 30",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			want, err := parseBand(band)
 			if err != nil {

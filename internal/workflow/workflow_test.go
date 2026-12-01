@@ -13,6 +13,7 @@ import (
 
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/batch"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/device"
@@ -141,10 +142,13 @@ func TestCollectAndRefresh(t *testing.T) {
 	}
 	rec := &recorder{}
 	dims := []evidence.Dimension{wireless.DimensionClients}
-	res, err := workflow.Collect(t.Context(), workflow.CollectRequest{
-		Targets: targets, Dimensions: dims, Vendor: h3c.New(h3c.Options{}), Dialer: f, Store: st, Sightings: rec,
-		Now: func() time.Time { return t0 },
+	p := workflow.DefaultPolicy()
+	p.Mode = cache.ModeLive
+	v := h3c.New(h3c.Options{})
+	caps, fresh, err := workflow.Collect(t.Context(), workflow.CollectRequest{
+		Targets: targets, Dimensions: dims, Vendor: v, Dialer: f, Cache: st, Sightings: rec, Policy: p, Now: func() time.Time { return t0 },
 	})
+	res := workflow.SummarizeCollection(v, dims, caps, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +162,8 @@ func TestCollectAndRefresh(t *testing.T) {
 		t.Errorf("sightings %d", len(rec.obs))
 	}
 	opens := f.opens
-	p := workflow.DefaultPolicy()
-	caps, fresh, err := workflow.Refresh(t.Context(), workflow.RefreshRequest{
+	p = workflow.DefaultPolicy()
+	caps, fresh, err = workflow.Collect(t.Context(), workflow.CollectRequest{
 		Targets: targets[:1], Dimensions: dims, Vendor: h3c.New(h3c.Options{}), Dialer: f, Cache: st, Policy: p,
 		Now: func() time.Time { return t0.Add(time.Minute) },
 	})
@@ -214,4 +218,61 @@ func (j *journal) Write(context.Context, apply.Record) error {
 	defer j.mu.Unlock()
 	j.n++
 	return nil
+}
+
+func TestRejectedProbeDoesNotRestoreHistoricalClients(t *testing.T) {
+	t.Parallel()
+	targets := acs(1)
+	v := h3c.New(h3c.Options{})
+	fake := newController(t)
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	historic := capture.Capture{Host: targets[0].Mgmt, Prompt: "<AC-1>", Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: fake.answers[h3c.CommandClients], RecordedAt: t0.Add(-24 * time.Hour)}}}
+	if err := store.Save(t.Context(), historic); err != nil {
+		t.Fatal(err)
+	}
+	delete(fake.answers, h3c.CommandClients)
+	p := workflow.DefaultPolicy()
+	p.Mode = cache.ModeLive
+	dims := []evidence.Dimension{wireless.DimensionClients}
+	caps, f, err := workflow.Collect(t.Context(), workflow.CollectRequest{Targets: targets, Dimensions: dims, Vendor: v, Dialer: &dialer{acs: map[netip.Addr]*controller{targets[0].Mgmt: fake}}, Cache: store, Policy: p, Now: func() time.Time { return t0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := workflow.SummarizeCollection(v, dims, caps, f)
+	if len(res.Receipts) != 1 || res.Receipts[0].Failure != failure.CodeRejected || res.Summary.Counts[batch.StateFailed] != 1 {
+		t.Fatalf("rejected command reported as successful: %+v", res)
+	}
+	if got := res.Dimensions[targets[0].ID][wireless.DimensionClients]; got.Facts != 0 || got.Status.Complete() {
+		t.Fatalf("historical observations leaked into current result: %+v", got)
+	}
+	saved, ok, err := store.Load(t.Context(), targets[0].Mgmt)
+	if err != nil || !ok || len(v.Decode(saved).Clients.Facts) != 2 {
+		t.Fatalf("historical evidence lost: %v", err)
+	}
+}
+
+func TestMaxAgeRequiresCompleteParsedDimension(t *testing.T) {
+	t.Parallel()
+	target := acs(1)
+	v := h3c.New(h3c.Options{})
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := capture.Capture{Host: target[0].Mgmt, Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: "unrecognized output", RecordedAt: t0}}}
+	if err := store.Save(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	fake := &dialer{acs: map[netip.Addr]*controller{target[0].Mgmt: newController(t)}}
+	dims := []evidence.Dimension{wireless.DimensionClients}
+	caps, f, err := workflow.Collect(t.Context(), workflow.CollectRequest{Targets: target, Dimensions: dims, Vendor: v, Dialer: fake, Cache: store, Policy: workflow.DefaultPolicy(), Now: func() time.Time { return t0.Add(time.Second) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.opens != 1 || len(caps) != 1 || len(v.Decode(caps[0]).Clients.Facts) != 2 || len(f.Controllers) != 1 || f.Controllers[0].Receipt.Source != "collected" {
+		t.Fatalf("unknown output qualified for reuse: %d sessions, %+v", fake.opens, f)
+	}
 }

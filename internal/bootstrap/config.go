@@ -11,8 +11,10 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/store"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -77,8 +79,13 @@ type cacheFile struct {
 }
 
 type controllerEntry struct {
-	Host string `yaml:"host"`
-	Name string `yaml:"name"`
+	ID     string            `yaml:"id"`
+	Site   string            `yaml:"site"`
+	Role   string            `yaml:"role"`
+	Model  string            `yaml:"model"`
+	Labels map[string]string `yaml:"labels"`
+	Host   string            `yaml:"host"`
+	Name   string            `yaml:"name"`
 }
 
 type sshFile struct {
@@ -95,10 +102,9 @@ type sshFile struct {
 type Config struct {
 	// Path is the configuration file read, or empty when none was found.
 	Path string
-	// Snapshot is an external snapshot directory imported into the cache
-	// on use; it is only read. Empty when none is configured.
+	// Snapshot selects an external read-only source for saved-data queries.
 	Snapshot string
-	// CacheDir is the local capture cache every query reads.
+	// CacheDir is the working collection shared by collection and saved-data queries.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
 	Cache       workflow.Policy
@@ -142,7 +148,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		return nil, err
 	}
 	c.env = env
-	if err := c.apply(f, o.Home); err != nil {
+	if err := c.apply(f, settings); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -152,27 +158,32 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 // environment over the credentials file.
 func (c *Config) Env(name string) string { return c.env[name] }
 
-// dataDir preserves an existing legacy installation until the shared root exists.
+// dataDir keeps legacy run history and journals when opening latest is
+// the only reason the new tool directory exists.
 func dataDir(home string) string {
 	current := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
-	if current != "" {
-		if _, err := os.Stat(current); os.IsNotExist(err) {
-			legacy := filepath.Join(home, ".local", "share", "wireless")
-			if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-				return legacy
-			}
-		}
+	if current == "" {
+		return ""
+	}
+	legacy := filepath.Join(home, ".local", "share", "wireless")
+	if info, err := os.Stat(legacy); err != nil || !info.IsDir() {
+		return current
+	}
+	entries, err := os.ReadDir(current)
+	if os.IsNotExist(err) || (err == nil && len(entries) == 1 && entries[0].Name() == "latest") {
+		return legacy
 	}
 	return current
 }
 
-func (c *Config) apply(f file, home string) error {
+func (c *Config) apply(f file, settings nbootstrap.Env) error {
+	home := settings.Home
 	data := dataDir(home)
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}
 	c.Snapshot = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_SNAPSHOT"], ".", home), yamlPath(f.Snapshot))
-	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), filepath.Join(data, "cache"))
+	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), store.LatestDir(settings.CollectionDir()))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
 		return err
@@ -232,13 +243,13 @@ func (c *Config) apply(f file, home string) error {
 func cachePolicy(f cacheFile) (workflow.Policy, error) {
 	p := workflow.DefaultPolicy()
 	if f.Refresh != "" {
-		p.Mode = workflow.Mode(f.Refresh)
+		p.Mode = cache.Mode(f.Refresh)
 	}
 	if f.Timeout > 0 {
 		p.Timeout = f.Timeout
 	}
 	if f.RetryAfter > 0 {
-		p.RetryAfter = f.RetryAfter
+		p.Backoff = f.RetryAfter
 	}
 	known := wireless.Dimensions()
 	for name, ttl := range f.TTL {

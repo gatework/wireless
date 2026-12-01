@@ -30,7 +30,7 @@ func (a *app) watchCommand() *cobra.Command {
 	var rounds int
 	cmd := &cobra.Command{
 		Use: "watch", Short: shortWatch, Args: cobra.NoArgs,
-		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch -c SZX10 --interval 1m",
+		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select SZX10 --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval != 0 && interval < bootstrap.MinWatchInterval {
 				return fmt.Errorf("cli: --interval must be at least %s", bootstrap.MinWatchInterval)
@@ -51,9 +51,6 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 	cfg, err := a.config(parent)
 	if err != nil {
 		return err
-	}
-	if cfg.Cache.Mode == workflow.ModeOffline {
-		return bootstrap.ErrOffline
 	}
 	if interval == 0 {
 		interval = cfg.Watch.Interval
@@ -127,7 +124,7 @@ func (a *app) finishWatch(ctx context.Context, rounds, failed int) error {
 // on stderr. It fails only when no controller could be read.
 func (a *app) watchRound(ctx context.Context, n int, dims []evidence.Dimension, notify ops.Notify) (string, error) {
 	started := a.env.Now()
-	res, err := a.collectNotify(ctx, dims, 0, true, notify)
+	res, err := a.collect(ctx, dims, true, notify)
 	ok := res.Summary.Counts[batch.StateSucceeded]
 	summary := fmt.Sprintf("%d/%d controllers complete", ok, len(res.Summary.Devices))
 	switch {
@@ -136,9 +133,9 @@ func (a *app) watchRound(ctx context.Context, n int, dims []evidence.Dimension, 
 	case err != nil && len(res.Summary.Devices) == 0:
 		fmt.Fprintf(a.env.Stderr, msgWatchFailed, n, failureText(err))
 		return "", err
-	case len(res.Summary.Devices) > 0 && ok == 0:
+	case len(res.Summary.Devices) > 0 && ok != len(res.Summary.Devices):
 		fmt.Fprintf(a.env.Stderr, msgWatchRound, n, len(res.Summary.Devices), ok, durationCell(a.env.Now().Sub(started)))
-		return summary, failure.New(firstCode(res, err), "watch: no controller answered")
+		return summary, failure.New(firstCode(res, err), "watch: incomplete collection")
 	}
 	fmt.Fprintf(a.env.Stderr, msgWatchRound, n, len(res.Summary.Devices), ok, durationCell(a.env.Now().Sub(started)))
 	return summary, nil
@@ -158,22 +155,12 @@ func firstCode(res workflow.Collected, err error) failure.Code {
 	return failure.CodeUnreachable
 }
 
-// watchStatus prints the last run of each watch job.
-func (a *app) watchStatus(ctx context.Context, cfg *bootstrap.Config) {
-	h, err := cfg.Runs()
-	if err != nil {
-		return
-	}
-	for _, name := range []string{jobClients, jobSweep} {
-		last, err := h.Last(ctx, name, 1)
-		if err != nil || len(last) == 0 {
-			continue
-		}
-		r := last[0]
+func (a *app) writeWatchStatus(recent []job.Run) {
+	for _, r := range recent {
 		state := statusWords[string(r.Status)]
 		if len(r.Codes) > 0 {
 			state += "（" + failureText(failure.New(r.Codes[0], "")) + "）"
 		}
-		a.printf(statusWatchLine, name, a.age(r.Finished), state, r.Summary)
+		a.printf(statusWatchLine, r.Job, a.age(r.Finished), state, r.Summary)
 	}
 }
