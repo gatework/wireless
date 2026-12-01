@@ -99,7 +99,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		return nil, workflow.Freshness{}, err
 	}
 	req := workflow.RefreshRequest{
-		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st,
+		SelectedOnly: cfg.Environment != nil, Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Cache: st,
 		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
 	}
 	if cfg.Cache.Mode != workflow.ModeOffline && cfg.HasCredentials(ctx) {

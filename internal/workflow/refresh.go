@@ -85,9 +85,11 @@ func (p Policy) Validate() error {
 
 // RefreshRequest brings the cache up to the policy for the targets.
 type RefreshRequest struct {
-	Targets    []device.Device
-	Dimensions []evidence.Dimension
-	Vendor     Vendor
+	// SelectedOnly limits cache reads to the inventory targets in this request.
+	SelectedOnly bool
+	Targets      []device.Device
+	Dimensions   []evidence.Dimension
+	Vendor       Vendor
 	// Dialer is nil without credentials; stale data is then reused.
 	Dialer    ops.Dialer
 	Cache     Store
@@ -129,7 +131,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 		OnCapture: sightings(r.Vendor, r.Sightings),
 	}, func(group ops.Refreshed) error {
 		freshness = append(freshness, group.Freshness...)
-		if r.Policy.Mode == ModeLive {
+		if r.Policy.Mode == ModeLive || r.SelectedOnly {
 			cached = append(cached, group.Captures...)
 		}
 		return nil
@@ -137,10 +139,15 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	if err != nil && ctx.Err() != nil {
 		return nil, Freshness{}, err
 	}
-	if r.Policy.Mode != ModeLive {
-		if err != nil {
-			return nil, Freshness{}, err
-		}
+	if err != nil && r.Policy.Mode != ModeLive {
+		return nil, Freshness{}, err
+	}
+	// Fleet stores are already scoped to the selected controllers. On a
+	// failed automatic refresh they also hold the verified fallback answers.
+	fallback := r.Policy.Mode == ModeAuto && slices.ContainsFunc(freshness, func(f cache.Freshness) bool {
+		return len(f.Stale) > 0 && (f.Failure != "" || f.Skipped != cache.SkipNone)
+	})
+	if r.Policy.Mode != ModeLive && (!r.SelectedOnly || fallback) {
 		cached, err = r.Cache.LoadAll(ctx)
 		if err != nil {
 			return nil, Freshness{}, fmt.Errorf("workflow: read cache: %w", err)
