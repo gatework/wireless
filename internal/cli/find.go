@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/set"
 
 	"github.com/gatework/wireless"
@@ -260,7 +261,7 @@ func (a *app) authCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			vlanSet, err := set.Parse[uint16](vlans)
 			if err != nil {
-				return fmt.Errorf("cli: --vlan: %w", err)
+				return fmt.Errorf("%w: --vlan: %w", ncli.ErrUsage, err)
 			}
 			ix, err := a.index(cmd.Context(), wireless.DimensionDot1X, wireless.DimensionMAC)
 			if err != nil {

@@ -15,9 +15,8 @@ Restart=on-failure
 RestartSec=30s
 NoNewPrivileges=true
 ProtectSystem=strict
-# Create the application data directory before starting the service.
-# For a named environment, also grant its shared cache directory here.
-ReadWritePaths=-/home/netops/.local/share/gatework/wireless
+# Set this to the environment selected in wireless.yml and create its data directory.
+ReadWritePaths=-/home/netops/.local/share/gatework/environments/lab
 
 [Install]
 WantedBy=multi-user.target

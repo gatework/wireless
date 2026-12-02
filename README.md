@@ -31,7 +31,9 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` 可覆盖本地缓存路径，环境变量中的相对路径以工作目录为基准。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 跳过自动发现的设置和凭据文件。
 
-默认数据目录为 `~/.local/share/gatework/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
+旧脚本的 `wireless kick` 通过 `wireless change plan kick MAC_OR_IP` 生成计划。用 `wireless change show PLAN_ID` 审阅目标和回读命令后，使用 `wireless change apply PLAN_ID --confirm PLAN_ID` 执行。
+
+以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
 
 ## 使用
 

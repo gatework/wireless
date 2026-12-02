@@ -181,12 +181,14 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 			}
 		}
 	}
-	if err := c.apply(f, o.Home); err != nil {
+	name := ""
+	if profile != nil {
+		name = profile.Name
+	}
+	if err := c.apply(f, o.Home, settings.ToolDir(name)); err != nil {
 		return nil, err
 	}
 	if profile != nil {
-		c.CacheDir = filepath.Join(profile.CacheDir, "wireless")
-		c.JournalDir = filepath.Join(c.DataDir, "environments", profile.Name, "actions")
 		ssh := profile.SSH
 		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
 	}
@@ -222,8 +224,7 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	return nil
 }
 
-func (c *Config) apply(f file, home string) error {
-	data := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
+func (c *Config) apply(f file, home, data string) error {
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}

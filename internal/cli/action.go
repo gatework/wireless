@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/change"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
@@ -66,7 +67,7 @@ func (a *app) changeCommand() *cobra.Command {
 		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
 			for _, flag := range []string{"select", "exclude", "snapshot", "live"} {
 				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("范围与证据已在 change plan 中确定，不能指定 --%s", flag)
+					return fmt.Errorf("%w: 范围与证据已在 change plan 中确定，不能指定 --%s", ncli.ErrUsage, flag)
 				}
 			}
 			return nil
@@ -117,8 +118,11 @@ func (a *app) applyStationChange(ledger *string) *cobra.Command {
 	var confirm string
 	applyCmd := &cobra.Command{Use: "apply PLAN_ID", Short: "确认计划摘要后执行", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
-		if !evidence.Digest(confirm).Valid() || confirm != args[0] {
-			return fmt.Errorf("需要 --confirm %s，须与完整计划 ID 一致", args[0])
+		if err := ncli.ConfirmDigest(evidence.Digest(args[0]), confirm); err != nil {
+			if errors.Is(err, evidence.ErrInvalid) {
+				return fmt.Errorf("%w: PLAN_ID 和 --confirm 需要完整摘要", ncli.ErrUsage)
+			}
+			return err
 		}
 		cfg, err := a.config(ctx)
 		if err != nil {
@@ -299,10 +303,10 @@ func (a *app) actionInputs(args []string, file string) ([]string, error) {
 		inputs = append(inputs, lines...)
 	}
 	if len(inputs) == 0 {
-		return nil, fmt.Errorf("cli: give a MAC, IP or username, or --file")
+		return nil, fmt.Errorf("%w: give a MAC, IP or username, or --file", ncli.ErrUsage)
 	}
 	if len(inputs) > maxTargets {
-		return nil, fmt.Errorf("cli: %d targets exceed the limit of %d", len(inputs), maxTargets)
+		return nil, fmt.Errorf("%w: %d targets exceed the limit of %d", ncli.ErrUsage, len(inputs), maxTargets)
 	}
 	return inputs, nil
 }

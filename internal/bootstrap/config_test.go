@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/snapshot"
+
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 
@@ -132,7 +133,7 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 		t.Fatal(got)
 	}
 	legacy := filepath.Join(home, ".local", "share", "wireless")
-	current := filepath.Join(home, ".local", "share", "gatework", "wireless")
+	current := (nboot.Env{App: "wireless", Home: home}).ToolDir("default")
 	o = bootstrap.Options{NoSettings: true}
 	if err := os.MkdirAll(legacy, 0700); err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ func TestSnapshotIDPrecedenceAndOfflineDialer(t *testing.T) {
 	if err := snapshot.WriteDir(t.Context(), filepath.Join(src, d.Mgmt.String()), c); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := snapshot.ImportSet(t.Context(), filepath.Join((nboot.Env{Home: home}).SharedDir("cache"), "lab"), "lab", inv, src, false)
+	_, set, err := snapshot.ImportSet(t.Context(), filepath.Join((nboot.Env{Home: home}).EnvironmentDir("lab"), "cache"), "lab", inv, src, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +183,11 @@ func TestSnapshotIDPrecedenceAndOfflineDialer(t *testing.T) {
 		if err != nil || cfg.Snapshot != set.RuntimeDir() {
 			t.Fatalf("resolve fixed snapshot: %v", err)
 		}
+		tool := (nboot.Env{Home: home, App: "wireless"}).ToolDir("lab")
+		if cfg.DataDir != tool || cfg.JournalDir != filepath.Join(tool, "actions") || cfg.Watch.EventFile != filepath.Join(tool, "events.jsonl") {
+			t.Fatalf("environment data: %q journal %q events %q", cfg.DataDir, cfg.JournalDir, cfg.Watch.EventFile)
+		}
+
 		if _, err := cfg.Dialer(t.Context()); !errors.Is(err, bootstrap.ErrOffline) {
 			t.Fatalf("fixed snapshot dialer: %v", err)
 		}

@@ -17,7 +17,8 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
   wireless cache import ./captures --environment lab
   wireless snapshot list --environment lab
   wireless snapshot show ID --environment lab
-  wireless summary --environment lab --snapshot ID`
+  wireless summary --environment lab --snapshot ID
+  wireless change plan kick 192.0.2.10 --environment lab`
 
 	shortCollect      = "采集所选控制器的运行回显并更新缓存"
 	shortFind         = "跨控制器定位终端/AP（IP、网段、MAC、MAC 片段、账号、AP 名）"
@@ -164,8 +165,6 @@ const (
 	msgHealthDetailHint = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
 	msgHealthNone       = "未发现问题（%d 条规则运行，%d 条跳过）\n"
 	msgHealthSkipped    = "\n跳过的规则（证据不完整）：%s\n"
-	msgProgressStart    = "采集 %s …\n"
-	msgProgressDone     = "完成 %s：%s（%s）\n"
 )
 
 // outcomeWords name execution results.

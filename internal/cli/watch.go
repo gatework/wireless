@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/batch"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/job"
@@ -33,7 +34,7 @@ func (a *app) watchCommand() *cobra.Command {
 		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval != 0 && interval < bootstrap.MinWatchInterval {
-				return fmt.Errorf("cli: --interval must be at least %s", bootstrap.MinWatchInterval)
+				return fmt.Errorf("%w: --interval must be at least %s", ncli.ErrUsage, bootstrap.MinWatchInterval)
 			}
 			return a.watch(cmd.Context(), interval, rounds)
 		},

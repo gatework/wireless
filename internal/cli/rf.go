@@ -9,6 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ncli "github.com/gatework/netops/cli"
+
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
 	"github.com/gatework/wireless/roam"
@@ -264,5 +266,5 @@ func parseBand(s string) (wireless.Band, error) {
 	case "6g", "6":
 		return wireless.Band6G, nil
 	}
-	return wireless.BandUnset, fmt.Errorf("cli: unknown band %q", s)
+	return wireless.BandUnset, fmt.Errorf("%w: unknown band %q", ncli.ErrUsage, s)
 }

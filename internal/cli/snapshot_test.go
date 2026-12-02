@@ -9,11 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/store/snapshot"
+
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -185,5 +187,51 @@ func TestHelpUsesEnvironmentSnapshotExamples(t *testing.T) {
 		if code != cli.ExitOK || !strings.Contains(out, "--select site=hq") || !strings.Contains(out, want) || strings.Contains(out, " -c ") {
 			t.Errorf("%s help: exit %d, stdout %s, stderr %s", command, code, out, diag)
 		}
+	}
+}
+
+// A broken AP body is outside auth's read set, but an authentication body
+// still has to pass its sidecar's integrity check.
+func TestAuthSnapshotReadsOnlyAuthenticationEvidence(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
+	env := nboot.Env{Home: home}
+	set, err := snapshot.OpenSet(t.Context(), filepath.Join(env.EnvironmentDir("lab"), "cache"), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"auth", "--snapshot", id, "--json"}
+	code, baseline, diag := labRun(t, home, args...)
+	if code != cli.ExitOK {
+		t.Fatalf("initial auth: %d %s", code, diag)
+	}
+	type document struct {
+		Result    json.RawMessage
+		Freshness json.RawMessage
+	}
+	var want document
+	if err := json.Unmarshal([]byte(baseline), &want); err != nil {
+		t.Fatal(err)
+	}
+	damage := func(pattern string) {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(set.RuntimeDir(), "198.51.100.1", pattern))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("fixture %s: %v %v", pattern, files, err)
+		}
+		if err := os.WriteFile(files[0], []byte("damaged"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage("*display-wlan-ap-all-verbose.output")
+	code, out, diag := labRun(t, home, args...)
+	var got document
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &got) != nil || !bytes.Equal(got.Result, want.Result) || !bytes.Equal(got.Freshness, want.Freshness) {
+		t.Fatalf("unrelated body affected authentication: %d %s", code, diag)
+	}
+	damage("*display-dot1x-connection.output")
+	if code, _, diag = labRun(t, home, args...); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
+		t.Fatalf("requested body: %d %s", code, diag)
 	}
 }

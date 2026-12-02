@@ -425,7 +425,7 @@ func TestRun_cacheLifecycle(t *testing.T) {
 func TestOfflineImportPreview(t *testing.T) {
 	src := snapshotRoot(t)
 	home := labHome(t, ac1)
-	dst := (nboot.Env{Home: home}).SharedDir("cache")
+	dst := (nboot.Env{Home: home}).EnvironmentDir("lab")
 	args := []string{"cache", "import", src, "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--json"}
 	var id string
 	check := func(want int, flags ...string) {
@@ -482,7 +482,7 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 	}
 	home := labHome(t, ac1+ac2)
 	id := importRuntime(t, home, root)
-	set, err := snapshot.OpenSet(t.Context(), filepath.Join((nboot.Env{Home: home}).SharedDir("cache"), "lab"), id)
+	set, err := snapshot.OpenSet(t.Context(), filepath.Join((nboot.Env{Home: home}).EnvironmentDir("lab"), "cache"), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 	}
 	importSource(1, "--dry-run")
 	env := nboot.Env{Home: home}
-	if _, err := os.Stat(env.SharedDir("cache")); !os.IsNotExist(err) {
+	if _, err := os.Stat(env.EnvironmentDir("lab")); !os.IsNotExist(err) {
 		t.Fatalf("preview wrote cache: %v", err)
 	}
 	importSource(1)
@@ -566,7 +566,7 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := device.Device{ID: "ac1", Mgmt: raw[0].Host, Platform: h3c.Platform}
-	st, err := snapshot.OpenDevice(filepath.Join(env.SharedDir("cache"), "lab"), d)
+	st, err := snapshot.OpenDevice(filepath.Join(env.EnvironmentDir("lab"), "cache"), d)
 	if err != nil {
 		t.Fatal(err)
 	}

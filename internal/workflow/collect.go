@@ -2,16 +2,19 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
@@ -69,18 +72,31 @@ type Collected struct {
 // requested dimension decoded.
 func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 	dims := dimensions(r.Dimensions)
+	out := Collected{Dimensions: make(map[string]map[evidence.Dimension]DimensionSummary)}
+	var mu sync.Mutex
+	// NetOps merges the raw receipts into history after this hook. Only the
+	// fresh capture can describe this attempt or contribute sightings.
+	observe := func(ctx context.Context, d device.Device, fresh capture.Capture) error {
+		snap := r.Vendor.Decode(fresh)
+		decoded := summarize(snap, dims)
+		mu.Lock()
+		out.Dimensions[d.ID] = decoded
+		mu.Unlock()
+		var decodeErr error
+		for _, dim := range dims {
+			if !decoded[dim].Status.Complete() {
+				decodeErr = failure.New(failure.CodeIncomplete, string(dim))
+				break
+			}
+		}
+		return errors.Join(decodeErr, recordSightings(ctx, d, snap, r.Sightings))
+	}
 	rep, err := ops.Collect(ctx, ops.CollectRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store,
 		Workers: r.Workers, Timeout: r.Timeout, Events: r.Events, Now: r.Now, Notify: r.Notify,
-		OnCapture: sightings(r.Vendor, r.Sightings),
+		OnCapture: observe,
 	})
-	out := Collected{Summary: rep.Summary(), Dimensions: map[string]map[evidence.Dimension]DimensionSummary{}}
-	for _, res := range rep.Results {
-		if res.State == batch.StateSkipped || res.Value.Empty() {
-			continue
-		}
-		out.Dimensions[res.Device.ID] = summarize(r.Vendor.Decode(res.Value), dims)
-	}
+	out.Summary = rep.Summary()
 	if err != nil {
 		return out, fmt.Errorf("workflow: collect: %w", err)
 	}
@@ -93,15 +109,17 @@ func sightings(v Vendor, s Sightings) func(context.Context, device.Device, captu
 		return nil
 	}
 	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snap := v.Decode(fresh)
-		if !snap.Clients.Status.Usable() {
-			return nil
-		}
+		return recordSightings(ctx, d, v.Decode(fresh), s)
+	}
+}
+
+func recordSightings(ctx context.Context, d device.Device, snap *wireless.Snapshot, s Sightings) error {
+	if s != nil && snap.Clients.Status.Usable() {
 		if err := s.Append(ctx, roam.Observe(snap)); err != nil {
 			return fmt.Errorf("workflow: sightings %s: %w", d.ID, err)
 		}
-		return nil
 	}
+	return nil
 }
 
 func summarize(s *wireless.Snapshot, dims []evidence.Dimension) map[evidence.Dimension]DimensionSummary {

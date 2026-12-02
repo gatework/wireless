@@ -3,13 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-
-	"fmt"
 
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
@@ -118,7 +117,7 @@ type readStatus func(context.Context, netip.Addr) (cache.Status, bool, error)
 
 func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets []device.Device) ([]capture.Capture, readStatus, error) {
 	if cfg.Snapshot != "" {
-		captures, err := a.fixedCaptures(ctx, cfg)
+		captures, err := a.fixedCaptures(ctx, cfg, nil)
 		if err != nil {
 			return nil, nil, err
 		}

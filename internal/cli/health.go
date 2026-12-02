@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
+	ncli "github.com/gatework/netops/cli"
 )
 
 func (a *app) healthCommand() *cobra.Command {
@@ -189,7 +190,7 @@ func parseSeverity(s string) (assess.Severity, error) {
 	}
 	sev, err := assess.ParseSeverity(strings.ToLower(s))
 	if err != nil {
-		return assess.SeverityUnset, fmt.Errorf("cli: --fail-on %q: %w", s, err)
+		return assess.SeverityUnset, fmt.Errorf("%w: --fail-on %q: %w", ncli.ErrUsage, s, err)
 	}
 	return sev, nil
 }

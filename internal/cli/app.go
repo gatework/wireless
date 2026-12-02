@@ -7,17 +7,15 @@ import (
 	"io"
 	"net/netip"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/snapshot"
-
-	"github.com/spf13/cobra"
-
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
@@ -79,6 +77,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
+	out := ncli.CheckedWriter(env.Stdout)
+	env.Stdout = out
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	a.invocation = ncli.Configure(root)
@@ -86,16 +86,20 @@ func Run(ctx context.Context, args []string, env Env) int {
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
-	err := root.ExecuteContext(ctx)
+	_, err := ncli.Execute(ctx, root)
+	if writeErr := out.Err(); writeErr != nil {
+		fmt.Fprintln(env.Stderr, writeErr)
+		return ncli.ExitCode(writeErr)
+	}
 	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
 		fmt.Fprintln(env.Stderr, errText(a.partialRead))
 		err = errIncomplete
 	}
 	switch {
 	case err == nil:
-		return ExitOK
+		return ncli.ExitCode(nil)
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
-		return ExitInterrupted
+		return ncli.ExitCode(context.Canceled)
 	case errors.Is(err, ncli.ErrNoData):
 		fmt.Fprintln(a.env.Stderr, term.SingleLine(err.Error()))
 		return ExitIncomplete
@@ -107,10 +111,13 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
-		if errors.Is(err, snapshot.ErrCorrupt) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, syscall.EPIPE) {
+		if errors.Is(err, snapshot.ErrCorrupt) {
 			return ExitIncomplete
 		}
-		return ExitError
+		if errors.Is(err, wireless.ErrEmptyQuery) || errors.Is(err, bootstrap.ErrOffline) {
+			return ncli.ExitCode(ncli.ErrUsage)
+		}
+		return ncli.ExitCode(err)
 	}
 }
 
@@ -167,7 +174,13 @@ func (a *app) root() *cobra.Command {
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
 		a.rfCommand(), a.roamCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
 	)
-	(ncli.Groups{Inspect: []string{"health", "rf", "roam"}, Data: []string{"status"}}).Apply(root)
+	ncli.ApplySections(root,
+		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts"}},
+		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam"}},
+		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status"}},
+		ncli.Section{ID: "changes", Title: "终端处置与黑名单：", Commands: []string{"change", "block"}},
+		ncli.Section{ID: "settings", Title: "工具设置：", Commands: []string{"settings"}},
+	)
 	return root
 }
 
@@ -181,7 +194,7 @@ func validateCounts(cmd *cobra.Command, _ []string) error {
 				return err
 			}
 			if value < 0 {
-				return fmt.Errorf("--%s 必须大于或等于 0", name)
+				return fmt.Errorf("%w: --%s 必须大于或等于 0", ncli.ErrUsage, name)
 			}
 		}
 	}

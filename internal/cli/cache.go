@@ -89,14 +89,9 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 			return nil, workflow.Freshness{}, err
 		}
-		captures, err := a.fixedCaptures(ctx, cfg)
+		captures, err := a.fixedCaptures(ctx, cfg, dims)
 		if err != nil {
 			return nil, workflow.Freshness{}, err
-		}
-		if a.station != nil {
-			for _, c := range captures {
-				a.station.inspectSnapshot(ctx, c)
-			}
 		}
 		return captures, workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, targets, captures, dims, a.env.Now()), nil
 	}
@@ -156,21 +151,18 @@ func (a *app) cacheOnly(cfg *bootstrap.Config, st workflow.Store) ([]device.Devi
 
 // fixedCaptures resolves inventory and address selectors before opening any
 // payload. Older exports without inventory names carry their names in sidecars.
-func (a *app) fixedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]capture.Capture, error) {
-	if cfg.Environment != nil {
-		return snapshot.ReadSelected(ctx, cfg.Snapshot, func(host netip.Addr) bool { return a.matched[host] })
-	}
-	if a.selector.Empty() {
-		return snapshot.ReadAll(ctx, cfg.Snapshot)
-	}
-	known := make(map[netip.Addr]device.Device, len(cfg.Controllers))
-	for _, entry := range cfg.Controllers {
-		host, err := netip.ParseAddr(entry.Host)
-		if err != nil {
-			return nil, err
+func (a *app) fixedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
+	var known map[netip.Addr]device.Device
+	if cfg.Environment == nil && !a.selector.Empty() {
+		known = make(map[netip.Addr]device.Device, len(cfg.Controllers))
+		for _, entry := range cfg.Controllers {
+			host, err := netip.ParseAddr(entry.Host)
+			if err != nil {
+				return nil, err
+			}
+			d := device.Device{Mgmt: host, Name: entry.Name, Platform: h3c.Platform}.Normalize()
+			known[d.Mgmt] = d
 		}
-		d := device.Device{Mgmt: host, Name: entry.Name, Platform: h3c.Platform}.Normalize()
-		known[d.Mgmt] = d
 	}
 	dirs, err := snapshot.List(cfg.Snapshot)
 	if err != nil {
@@ -179,36 +171,65 @@ func (a *app) fixedCaptures(ctx context.Context, cfg *bootstrap.Config) ([]captu
 	var selected []capture.Capture
 	for _, dir := range dirs {
 		host := netip.MustParseAddr(filepath.Base(dir))
+		if cfg.Environment != nil && !a.matched[host] {
+			continue
+		}
 		d, ok := known[host]
 		if !ok {
 			d = device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize()
 		}
-		if !a.selector.MayMatchKnown(d) {
+		if cfg.Environment == nil && !a.selector.MayMatchKnown(d) {
 			continue
 		}
-		if !a.selector.Match(d) || a.exclude {
-			name, err := snapshotName(ctx, dir)
+		if cfg.Environment == nil && (!a.selector.Match(d) || a.exclude) {
+			prompt, err := snapshotPrompt(ctx, dir)
 			if err != nil {
 				return nil, err
 			}
-			if !a.selector.MatchNames(d, name) {
+			if !a.selector.MatchNames(d, sysnameOf(prompt)) {
 				continue
 			}
 		}
-		c, err := snapshot.ReadDir(ctx, dir)
+		c, err := a.fixedCapture(ctx, cfg.Vendor(), dir, dims)
 		if err != nil {
 			return nil, err
 		}
-		if a.selector.MatchNames(d, sysnameOf(c.Prompt)) {
-			selected = append(selected, c)
-		}
+		selected = append(selected, c)
 	}
 	return selected, nil
 }
 
-// snapshotName reads the last recorded prompt, as snapshot.ReadDir does,
+// fixedCapture projects command bodies after host selection. Configuration
+// also supplies controller identity and the timezone of authentication records.
+func (a *app) fixedCapture(ctx context.Context, v *h3c.Vendor, dir string, dims []evidence.Dimension) (capture.Capture, error) {
+	if len(dims) == 0 && a.station == nil {
+		return snapshot.ReadDir(ctx, dir)
+	}
+	if a.station != nil {
+		v = a.station.point
+	}
+	commands := v.CoveringCommands(v.CollectCommands(dims...))
+	commands = append(commands, h3c.CommandConfiguration)
+	c, err := snapshot.ReadDirSome(ctx, dir, func(command string) bool { return slices.Contains(commands, command) })
+	if err != nil {
+		return c, err
+	}
+	if c.Prompt == "" {
+		prompt, err := snapshotPrompt(ctx, dir)
+		if err != nil {
+			return c, err
+		}
+		c.Prompt = prompt
+	}
+	if a.station == nil {
+		return c, nil
+	}
+	return a.station.supplementSnapshot(ctx, dir, c)
+}
+
+// snapshotPrompt reads the last recorded prompt, as snapshot.ReadDir does,
 // without opening any command response to resolve a historical name.
-func snapshotName(ctx context.Context, dir string) (string, error) {
+func snapshotPrompt(ctx context.Context, dir string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
@@ -222,7 +243,7 @@ func snapshotName(ctx context.Context, dir string) (string, error) {
 			return "", err
 		}
 		if name := capture.PromptHostname(meta.PromptAfter); name != "" {
-			return name, nil
+			return meta.PromptAfter, nil
 		}
 	}
 	return "", nil

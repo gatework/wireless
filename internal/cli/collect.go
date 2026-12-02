@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/batch"
 	nbootstrap "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/capture"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/ops"
@@ -92,16 +93,24 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 		return workflow.Collected{}, err
 	}
 	var events batch.Events[capture.Capture]
-	if !quiet && !a.json {
-		events.Started = func(d device.Device) { fmt.Fprintf(a.env.Stderr, msgProgressStart, d.Label()) }
+	var progress *term.BatchProgress
+	if !quiet {
+		progress = term.NewBatchProgress(ctx, a.env.Stderr, slices.Contains(a.env.Environ, "TERM=dumb"))
+		progress.Begin("采集控制器", len(targets))
+		events.Started = func(d device.Device) { progress.Start(d.Mgmt) }
 		events.Finished = func(r batch.Result[capture.Capture]) {
-			fmt.Fprintf(a.env.Stderr, msgProgressDone, r.Device.Label(), statusWords[string(r.State)], durationCell(r.Duration))
+			progress.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded)
 		}
 	}
-	return workflow.Collect(ctx, workflow.CollectRequest{
+	res, err := workflow.Collect(ctx, workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
 		Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
 	})
+	if progress != nil {
+		progress.Close()
+		err = errors.Join(err, progress.Err())
+	}
+	return res, err
 }
 
 func renderCollect(a *app, res workflow.Collected) error {
@@ -129,7 +138,7 @@ func parseDimensions(names []string) ([]evidence.Dimension, error) {
 	for _, n := range names {
 		d := evidence.Dimension(n)
 		if !slices.Contains(known, d) {
-			return nil, fmt.Errorf("cli: unknown dimension %q", n)
+			return nil, fmt.Errorf("%w: unknown dimension %q", ncli.ErrUsage, n)
 		}
 		out = append(out, d)
 	}

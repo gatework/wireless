@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -154,28 +155,44 @@ func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
 	r.remember(c.Host, d)
 }
 
-// inspectSnapshot also admits any recorded roam-track for a matching
-// station. A missing track stays unknown even if the local journal has one.
-func (r *stationRead) inspectSnapshot(ctx context.Context, c capture.Capture) {
+// supplementSnapshot loads the serving radio and roam tracks identified by the
+// selected station records. A missing track stays unknown on offline replay.
+func (r *stationRead) supplementSnapshot(ctx context.Context, dir string, c capture.Capture) (capture.Capture, error) {
 	r.inspect(ctx, c)
-	if !r.history {
-		return
-	}
 	d := r.device(c.Host)
-	d.tracks = make(map[wireless.MAC][]wireless.RoamRecord)
-	for _, client := range d.vendor.Clients(ctx, c).Facts {
-		if !r.query.MatchClient(client) {
-			continue
+	requested := slices.Clone(d.extra)
+	tracks := map[string]wireless.MAC{}
+	if r.history {
+		for _, client := range d.vendor.Clients(ctx, c).Facts {
+			if r.query.MatchClient(client) {
+				command := h3c.RoamTrackCommand(client.MAC)
+				requested = append(requested, command)
+				tracks[command] = client.MAC
+			}
 		}
-		cmd := h3c.RoamTrackCommand(client.MAC)
-		if o, ok := c.Output(cmd); ok {
-			d.extra = append(d.extra, cmd)
+	}
+	if len(requested) == 0 {
+		return c, nil
+	}
+	extra, err := snapshot.ReadDirSome(ctx, dir, func(cmd string) bool { return slices.Contains(requested, cmd) })
+	if err != nil {
+		return c, err
+	}
+	if !extra.Empty() && extra.DeviceKey != c.DeviceKey {
+		return c, snapshot.ErrCorrupt
+	}
+	d.tracks = make(map[wireless.MAC][]wireless.RoamRecord)
+	for _, o := range extra.Outputs {
+		if mac, ok := tracks[o.Command]; ok {
+			d.extra = append(d.extra, o.Command)
 			if o.OK() {
-				d.tracks[client.MAC], _ = d.vendor.RoamTrack(ctx, o)
+				d.tracks[mac], _ = d.vendor.RoamTrack(ctx, o)
 			}
 		}
 	}
 	r.remember(c.Host, d)
+	c.Outputs = append(c.Outputs, extra.Outputs...)
+	return c, nil
 }
 
 // stationStore establishes the query scope from the capture already loaded

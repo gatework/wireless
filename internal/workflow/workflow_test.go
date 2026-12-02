@@ -26,10 +26,10 @@ import (
 	"github.com/gatework/netops/store"
 	njournal "github.com/gatework/netops/store/journal"
 	"github.com/gatework/netops/store/snapshot"
-	"github.com/gatework/wireless/internal/bootstrap"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -427,5 +427,38 @@ func TestReviewedStationStepsAreBound(t *testing.T) {
 		if _, err := bootstrap.LoadPlans(ctx, root, id, v); !errors.Is(err, action.ErrInvalid) {
 			t.Fatalf("accepted changed %s: %v", edit, err)
 		}
+	}
+}
+
+func TestCollectionDescribesThisAttempt(t *testing.T) {
+	t.Parallel()
+	targets := acs(1)
+	d := targets[0]
+	v := h3c.New(h3c.Options{})
+	ac := newController(t)
+	st, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := ac.answers[h3c.CommandClients]
+	if err := st.Save(t.Context(), capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: original, RecordedAt: t0.Add(-time.Hour)}}}); err != nil {
+		t.Fatal(err)
+	}
+	req := workflow.CollectRequest{Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: v, Dialer: &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}, Store: st}
+	delete(ac.answers, h3c.CommandClients)
+	res, err := workflow.Collect(t.Context(), req)
+	ds := res.Dimensions[d.ID][wireless.DimensionClients]
+	if err != nil || res.Summary.Counts[batch.StateFailed] != 1 || !slices.Contains(res.Summary.Devices[0].Codes, failure.CodeRejected) || ds.Status.Complete() || ds.Facts != 0 {
+		t.Fatalf("rejected: %+v, %v", res, err)
+	}
+	stored, ok, err := st.Load(t.Context(), d.Mgmt)
+	if err != nil || !ok || len(v.Decode(stored).Clients.Facts) != 2 {
+		t.Fatalf("historical clients: %v, %v", ok, err)
+	}
+	ac.answers[h3c.CommandClients] = strings.Replace(original, "Total number of clients: 2", "Total number of clients: 40", 1)
+	res, err = workflow.Collect(t.Context(), req)
+	ds = res.Dimensions[d.ID][wireless.DimensionClients]
+	if err != nil || res.Summary.Counts[batch.StateFailed] != 1 || ds.Status != evidence.StatusPartial || ds.Facts != 2 || !slices.Contains(ds.Issues, "count_mismatch") {
+		t.Fatalf("partial: %+v, %v", res, err)
 	}
 }
