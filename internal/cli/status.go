@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,10 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	targetCount := len(targets)
+	if a.fresh != nil {
+		targetCount = len(a.fresh.Controllers)
+	}
 	var days []string
 	if cfg.Snapshot == "" {
 		days, err = cfg.Sightings().Days()
@@ -65,11 +70,15 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
+	recent, err := cfg.RecentRuns(ctx, jobClients, jobSweep)
+	if err != nil {
+		return err
+	}
 	if a.json {
-		return a.statusJSON(ctx, cfg, status, captures, days, len(targets))
+		return a.statusJSON(ctx, cfg, status, captures, days, targetCount, recent)
 	}
 	a.printf(statusConfigLine, firstNonEmpty(cfg.Path, statusNoConfig))
-	a.printf(statusLoginLine, yesNoWord(cfg.Snapshot == "" && cfg.HasCredentials(ctx)), len(targets))
+	a.printf(statusLoginLine, yesNoWord(cfg.Snapshot == "" && cfg.HasCredentials(ctx)), targetCount)
 	a.printf(statusCacheLine, cfg.CacheDir, cfg.Cache.Mode, shortDuration(cfg.Cache.Timeout), shortDuration(cfg.Cache.RetryAfter))
 	if cfg.Snapshot != "" {
 		a.printf(statusSourceLine, cfg.Snapshot)
@@ -79,9 +88,11 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	} else {
 		a.printf(statusNoJournal)
 	}
-	if cfg.Snapshot == "" {
-		a.watchStatus(ctx, cfg)
-	}
+	a.watchStatus(recent)
+	return a.statusTable(ctx, cfg, status, captures)
+}
+
+func (a *app) statusTable(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture) error {
 	header := []string{statusController}
 	for _, g := range statusGroups {
 		header = append(header, g.label)
@@ -117,25 +128,44 @@ type readStatus func(context.Context, netip.Addr) (cache.Status, bool, error)
 
 func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets []device.Device) ([]capture.Capture, readStatus, error) {
 	if cfg.Snapshot != "" {
-		captures, err := a.fixedCaptures(ctx, cfg, nil)
+		captures, f, err := a.fixedEvidence(ctx, cfg, targets, nil)
 		if err != nil {
 			return nil, nil, err
 		}
-		f := workflow.SnapshotFreshness(cfg.Vendor(), cfg.Cache, targets, captures, nil, a.env.Now())
 		a.fresh = &f
-		return captures, func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
-			return snapshot.ReadStatus(ctx, cfg.Snapshot, host)
+		// Runtime manifests attest command receipts. Refresh attempts belong
+		// to the mutable cache and have no record in a fixed set.
+		return captures, func(ctx context.Context, _ netip.Addr) (cache.Status, bool, error) {
+			return cache.Status{}, false, ctx.Err()
 		}, nil
 	}
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return nil, nil, err
 	}
+	if flat, ok := st.(*snapshot.Store); ok && !a.selector.Empty() {
+		extra, err := a.cacheOnly(ctx, cfg, flat)
+		if err != nil {
+			return nil, nil, err
+		}
+		var captures []capture.Capture
+		for _, d := range slices.Concat(targets, extra) {
+			c, found, err := flat.Load(ctx, d.Mgmt)
+			if err != nil {
+				return nil, nil, err
+			}
+			if found {
+				captures = append(captures, c)
+			}
+		}
+		slices.SortFunc(captures, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
+		return captures, flat.Status, nil
+	}
 	captures, err := st.LoadAll(ctx)
 	return captures, st.Status, err
 }
 
-func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture, days []string, targetCount int) error {
+func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {
 	type controller struct {
 		Host     string                           `json:"host"`
 		Name     string                           `json:"name,omitempty"`
@@ -166,20 +196,6 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status read
 		}
 		controllers = append(controllers, row)
 	}
-	latest := make([]job.Run, 0, 2)
-	if cfg.Snapshot == "" {
-		runs, err := cfg.Runs()
-		if err != nil {
-			return err
-		}
-		for _, name := range []string{jobClients, jobSweep} {
-			r, err := runs.Last(ctx, name, 1)
-			if err != nil {
-				return err
-			}
-			latest = append(latest, r...)
-		}
-	}
 	return a.emitJSON(map[string]any{
 		"settings":               cfg.Path,
 		"credentials_configured": cfg.Snapshot == "" && cfg.HasCredentials(ctx),
@@ -190,7 +206,7 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status read
 		"retry_after":            cfg.Cache.RetryAfter.String(),
 		"snapshot":               cfg.Snapshot,
 		"journal_days":           days,
-		"last_runs":              latest,
+		"last_runs":              recent,
 		"controllers":            controllers,
 	})
 }

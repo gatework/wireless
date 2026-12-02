@@ -45,6 +45,8 @@ type Env struct {
 	Environ        []string
 	Home           string
 	Now            func() time.Time
+	// Configure supplies optional controller session overrides.
+	Configure func(*bootstrap.Options)
 }
 
 // app holds global flags and lazily built resources for one invocation.
@@ -65,7 +67,7 @@ type app struct {
 	controllers []string
 	exclude     bool
 	selector    device.Selector
-	matched     map[netip.Addr]bool
+	known       map[netip.Addr]device.Device
 	cfg         *bootstrap.Config
 	station     *stationRead
 	partialRead error
@@ -235,6 +237,9 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 	opts.Snapshot, opts.NoSettings = a.snapshot, a.noSettings
 	opts.ConfigPath, opts.EnvPath = a.configPath, a.envPath
 	opts.Environ, opts.Home = a.env.Environ, a.env.Home
+	if a.env.Configure != nil {
+		a.env.Configure(&opts)
+	}
 	cfg, err := bootstrap.Load(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -252,26 +257,36 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 	return cfg, nil
 }
 
-// targets keeps the addresses selected by inventory metadata for matching
-// cached captures, which carry only the device address and prompt.
+// targets records inventory identities so cached reads use the same selectors as collection.
 func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Device, error) {
-	ds, err := cfg.SelectTargets(ctx, a.selector)
-	a.matched = make(map[netip.Addr]bool, len(ds))
-	for _, d := range ds {
-		a.matched[d.Mgmt] = true
+	ds, err := cfg.SelectTargets(ctx, device.Selector{})
+	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+		return nil, err
 	}
-	return ds, err
+	a.known = make(map[netip.Addr]device.Device, len(ds))
+	selected := make([]device.Device, 0, len(ds))
+	for _, d := range ds {
+		a.known[d.Mgmt] = d
+		if a.selector.Match(d) {
+			selected = append(selected, d)
+		}
+	}
+	if len(selected) == 0 {
+		return nil, bootstrap.ErrNoTargets
+	}
+	return selected, nil
 }
 
 func (a *app) selects(host, name string) bool {
 	addr, _ := netip.ParseAddr(host)
+	d, ok := a.known[addr]
 	if a.cfg != nil && a.cfg.Environment != nil {
-		return a.matched[addr]
+		return ok && a.selector.Match(d) && !a.selector.Excludes(d, name)
 	}
-	if a.matched[addr] {
-		return true
+	if !ok {
+		d = device.Device{Mgmt: addr, Platform: h3c.Platform}.Normalize()
 	}
-	return a.selector.Match(device.Device{Mgmt: addr, Name: name, Platform: h3c.Platform}.Normalize())
+	return a.selector.MatchNames(d, name)
 }
 
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present

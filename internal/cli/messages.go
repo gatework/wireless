@@ -12,13 +12,13 @@ const (
 	longRoot  = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
 普通查询按有效期复用缓存，--live 强制刷新，--offline 仅读本地证据。
 cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
-变更通过 change plan 生成计划，用 change show 查看命令和回读，再用 change apply 执行。`
+变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`
 	rootExamples = `  wireless find alice --environment lab --offline
   wireless cache import ./captures --environment lab
   wireless snapshot list --environment lab
   wireless snapshot show ID --environment lab
   wireless summary --environment lab --snapshot ID
-  wireless change plan kick 192.0.2.10 --environment lab`
+  wireless change --plan --action kick 192.0.2.10 --environment lab`
 
 	shortCollect      = "采集所选控制器的运行回显并更新缓存"
 	shortFind         = "跨控制器定位终端/AP（IP、网段、MAC、MAC 片段、账号、AP 名）"
@@ -38,7 +38,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	shortBlock        = "查看静态黑名单"
 	shortBlockAdd     = "为所选控制器生成静态黑名单添加计划"
 	shortBlockDel     = "为所选控制器生成静态黑名单移除计划"
-	shortBlockList    = "实时查看控制器静态黑名单"
+	shortBlockList    = "查看控制器静态黑名单（默认实时回读，离线时解析运行配置）"
 
 	flagConfig     = "工具运行设置 YAML 文件（可用 $WIRELESS_CONFIG 指定）"
 	flagEnvFile    = "联机凭据文件（0600），默认使用环境配置或设置文件旁的 .env"
@@ -136,7 +136,7 @@ const (
 	msgResolveNone      = "%q 没有对应的终端%s\n"
 	msgResolveMany      = "%q 对应 %d 个 MAC：%s；确认全部处理请加 --all，或改用完整 MAC\n"
 	msgConflictHint     = "（IP 冲突记录中出现过：%s，未自动纳入）"
-	msgNotOnline        = "%s 当前没有在线关联记录，跳过踢下线。可用 wireless change plan block 规划封堵。\n"
+	msgNotOnline        = "%s 当前没有在线关联记录，跳过踢下线。可用 wireless change --plan --action block 规划封堵。\n"
 	msgBlacklist        = "静态黑名单：%d 个 MAC，已取得 %d/%d 台控制器的完整回执\n"
 	msgConsistent       = "全网一致"
 	msgPartialBlock     = "已列入 %d 台，确认缺失 %d 台，未知 %d 台"

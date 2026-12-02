@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,15 +30,20 @@ var errIncomplete = errors.New("cli: incomplete")
 
 func (a *app) collectCommand() *cobra.Command {
 	var dims []string
+	var maxAge time.Duration
 	var parallel int
+	var quiet bool
 	cmd := &cobra.Command{
 		Use: "collect", Short: shortCollect, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := ncli.ValidateCollection(true, maxAge); err != nil {
+				return err
+			}
 			selected, err := parseDimensions(dims)
 			if err != nil {
 				return err
 			}
-			res, err := a.collect(cmd.Context(), selected, parallel, false)
+			res, err := a.collect(cmd.Context(), selected, parallel, quiet, maxAge, ops.Notify{})
 			if err != nil && len(res.Summary.Devices) == 0 {
 				return err
 			}
@@ -45,8 +51,16 @@ func (a *app) collectCommand() *cobra.Command {
 				if err := a.emitJSON(res); err != nil {
 					return err
 				}
-			} else if err := renderCollect(a, res); err != nil {
-				return err
+			} else {
+				if len(selected) == 0 {
+					selected = wireless.Dimensions()
+				}
+				if err := writeCollectSummary(a.env.Stderr, res, selected, quiet); err != nil {
+					return err
+				}
+				if err := renderCollect(a, res); err != nil {
+					return err
+				}
 			}
 			if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
 				return errIncomplete
@@ -54,19 +68,19 @@ func (a *app) collectCommand() *cobra.Command {
 			return nil
 		},
 	}
+	ncli.CollectionFlags(cmd.Flags(), nil, &maxAge)
 	cmd.Flags().StringArrayVar(&dims, "dimension", nil, flagDimension)
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "隐藏采集进度及成功摘要")
 	cmd.Flags().IntVar(&parallel, "parallel", 0, flagParallel)
 	return cmd
 }
 
-// collect refreshes dims on the selected controllers. Progress goes to
-// stderr unless quiet.
-func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool) (workflow.Collected, error) {
-	return a.collectNotify(ctx, dims, parallel, quiet, ops.Notify{})
+// Watch always collects a new round.
+func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, n ops.Notify) (workflow.Collected, error) {
+	return a.collect(ctx, dims, parallel, quiet, 0, n)
 }
 
-// collectNotify is collect that also publishes collection failures.
-func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, n ops.Notify) (workflow.Collected, error) {
+func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify) (workflow.Collected, error) {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
@@ -79,7 +93,7 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 		return workflow.Collected{}, err
 	}
 	dialer, err := cfg.Dialer(ctx)
-	if err != nil {
+	if err != nil && !(maxAge > 0 && errors.Is(err, bootstrap.ErrCredentials)) {
 		return workflow.Collected{}, err
 	}
 	st, err := cfg.RuntimeStore(targets)
@@ -94,9 +108,10 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	}
 	var events batch.Events[capture.Capture]
 	var progress *term.BatchProgress
+	var onPlan func(int)
 	if !quiet {
 		progress = term.NewBatchProgress(ctx, a.env.Stderr, slices.Contains(a.env.Environ, "TERM=dumb"))
-		progress.Begin("采集控制器", len(targets))
+		onPlan = func(count int) { progress.Begin("采集控制器", count) }
 		events.Started = func(d device.Device) { progress.Start(d.Mgmt) }
 		events.Finished = func(r batch.Result[capture.Capture]) {
 			progress.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded)
@@ -104,7 +119,7 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	}
 	res, err := workflow.Collect(ctx, workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
-		Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
+		MaxAge: maxAge, OnPlan: onPlan, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
 	})
 	if progress != nil {
 		progress.Close()
@@ -120,7 +135,11 @@ func renderCollect(a *app, res workflow.Collected) error {
 		var parts []string
 		for _, dim := range sortedDims(dims) {
 			ds := dims[dim]
-			parts = append(parts, fmt.Sprintf("%s=%d/%s", dim, ds.Facts, statusWords[string(ds.Status)]))
+			value := "未知"
+			if ds.Status.Usable() {
+				value = strconv.Itoa(ds.Facts)
+			}
+			parts = append(parts, fmt.Sprintf("%s=%s/%s", collectLabels[dim], value, statusWords[string(ds.Status)]))
 		}
 		codes := make([]string, len(d.Codes))
 		for i, c := range d.Codes {

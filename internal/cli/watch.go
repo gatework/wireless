@@ -160,21 +160,12 @@ func firstCode(res workflow.Collected, err error) failure.Code {
 }
 
 // watchStatus prints the last run of each watch job.
-func (a *app) watchStatus(ctx context.Context, cfg *bootstrap.Config) {
-	h, err := cfg.Runs()
-	if err != nil {
-		return
-	}
-	for _, name := range []string{jobClients, jobSweep} {
-		last, err := h.Last(ctx, name, 1)
-		if err != nil || len(last) == 0 {
-			continue
-		}
-		r := last[0]
+func (a *app) watchStatus(recent []job.Run) {
+	for _, r := range recent {
 		state := statusWords[string(r.Status)]
 		if len(r.Codes) > 0 {
 			state += "（" + failureText(failure.New(r.Codes[0], "")) + "）"
 		}
-		a.printf(statusWatchLine, name, a.age(r.Finished), state, r.Summary)
+		a.printf(statusWatchLine, r.Job, a.age(r.Finished), state, r.Summary)
 	}
 }

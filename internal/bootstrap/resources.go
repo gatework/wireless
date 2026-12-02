@@ -12,6 +12,7 @@ import (
 
 	ncbootstrap "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/net-connector/transport"
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/vendors"
 
@@ -111,6 +112,13 @@ func (c *Config) Redactor(ctx context.Context) secret.Redactor {
 	return secret.NewRedactor(4, creds.Secrets()...)
 }
 
+// The shared environment port owns lazy credential loading and recording
+// for ordinary profile sessions. Explicit session overrides use the resolved
+// profile settings and the same connector as statically configured controllers.
+func (c *Config) useEnvironmentPort() bool {
+	return c.Environment != nil && c.transport == nil && c.recorder == nil
+}
+
 // Dialer returns the device port: the net-connector dialer with
 // credentials and SSH settings. Host keys are checked strictly unless
 // configured otherwise.
@@ -124,18 +132,32 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if !c.HasCredentials(ctx) {
 		return nil, ErrCredentials
 	}
-	if c.Environment != nil {
+	if c.useEnvironmentPort() {
 		// Explicit operations already resolved the settings and credentials.
 		profile := *c.Environment
 		profile.EnvFile = ""
 		return ncbootstrap.EnvironmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile), nil
 	}
-	d, err := ncbootstrap.SSH(ssh.Options{KnownHosts: c.SSH.KnownHosts, HostKeys: ssh.Policy(c.SSH.HostKeyPolicy), Jump: c.SSH.JumpHost, Timeout: durationOr(c.SSH.LoginTimeout, 30*time.Second)}, c.SSH.ConnectRetries, connector.Options{
-		Port:    c.SSH.Port,
-		Timeout: durationOr(c.SSH.CommandTimeout, 5*time.Minute),
+	session := connector.Options{
+		Port:     c.SSH.Port,
+		Timeout:  durationOr(c.SSH.CommandTimeout, 5*time.Minute),
+		Recorder: c.recorder,
 		// Large controllers print tens of megabytes of client detail.
 		MaxOutput: 64 << 20,
-	}, c.env)
+	}
+	if c.transport != nil {
+		session.TransportFor = func(device.Device) transport.Dialer { return c.transport }
+	}
+	options := ssh.Options{
+		KnownHosts: c.SSH.KnownHosts,
+		HostKeys:   ssh.Policy(c.SSH.HostKeyPolicy),
+		Jump:       c.SSH.JumpHost,
+		Timeout:    durationOr(c.SSH.LoginTimeout, 30*time.Second),
+	}
+	if c.Environment != nil {
+		options.Legacy = c.Environment.SSH.Legacy
+	}
+	d, err := ncbootstrap.SSH(options, c.SSH.ConnectRetries, session, c.env)
 	if err != nil {
 		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
 	}
@@ -188,7 +210,7 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 		if err != nil {
 			return nil, fmt.Errorf("%w: controller %q", ErrConfig, e.Host)
 		}
-		static = append(static, device.Device{Name: e.Name, Mgmt: addr, Platform: h3c.Platform})
+		static = append(static, device.Device{ID: e.ID, Name: e.Name, Mgmt: addr, Platform: h3c.Platform, Site: e.Site, Role: e.Role, Model: e.Model, Labels: e.Labels})
 	}
 	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: static}}
 	if c.netdisco != nil && c.Cache.Mode != workflow.ModeOffline {

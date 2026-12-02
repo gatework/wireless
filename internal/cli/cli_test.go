@@ -105,7 +105,7 @@ func TestActionOutputStreams(t *testing.T) {
 	t.Parallel()
 	src, ledger := snapshotRoot(t), t.TempDir()
 	plan := func(kind, input string, flags ...string) (int, string, string) {
-		args := []string{"change", "plan", kind, input, "--cache-dir", src, "--offline", "--journal", ledger}
+		args := []string{"change", "--plan", "--action", kind, input, "--cache-dir", src, "--offline", "--journal", ledger}
 		return run(t, append(args, flags...)...)
 	}
 	for _, tc := range []struct {
@@ -142,7 +142,7 @@ func TestActionOutputStreams(t *testing.T) {
 		t.Fatal(doc)
 	}
 	id := doc.Result.ID
-	code, out, diag = run(t, "change", "show", id, "--journal", ledger, "--json", "--offline")
+	code, out, diag = run(t, "change", "--show", id, "--journal", ledger, "--json", "--offline")
 	if code != cli.ExitOK || !json.Valid([]byte(out)) || !strings.Contains(out, id) {
 		t.Fatalf("show: %d %s %s", code, out, diag)
 	}
@@ -151,7 +151,7 @@ func TestActionOutputStreams(t *testing.T) {
 	} {
 		var stdout, stderr bytes.Buffer
 		input := strings.NewReader(id + "\n")
-		args := []string{"change", "apply", tc.plan, "--journal", ledger}
+		args := []string{"change", "--apply", tc.plan, "--journal", ledger}
 		if tc.confirm != "" {
 			args = append(args, "--confirm", tc.confirm)
 		}
@@ -163,7 +163,7 @@ func TestActionOutputStreams(t *testing.T) {
 	if entries, err := os.ReadDir(ledger); err != nil || len(entries) != 1 || entries[0].Name() != "plans" {
 		t.Fatalf("execution store after rejected confirmations: %v, %v", entries, err)
 	}
-	for _, args := range [][]string{{"change", "apply", id, "--save"}, {"change", "plan", "kick", "alice", "--save"}, {"kick", "alice"}, {"block", "rm", "alice"}, {"block", "del", "alice"}, {"block", "remove", "alice"}, {"block", "add", "alice"}} {
+	for _, args := range [][]string{{"change", "--apply", id, "--save"}, {"change", "--plan", "--action", "kick", "alice", "--save"}, {"kick", "alice"}, {"block", "rm", "alice"}, {"block", "del", "alice"}, {"block", "remove", "alice"}, {"block", "add", "alice"}} {
 		code, out, diag = run(t, append(args, "--journal", ledger)...)
 		if code == cli.ExitOK {
 			t.Fatalf("accepted %v: %s %s", args, out, diag)
@@ -330,6 +330,17 @@ func TestRun_roamTimeline(t *testing.T) {
 	code, _, _ = labRun(t, home, "roam", "alice", "--snapshot", id, "--json")
 	if code != cli.ExitIncomplete {
 		t.Fatalf("old snapshot used newer observations: exit %d", code)
+	}
+	set, err := snapshot.OpenSet(t.Context(), filepath.Join((nboot.Env{Home: home}).EnvironmentDir("lab"), "cache"), withTrack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damageSnapshotOutput(t, set, "*roam-track*.output")
+	if code, _, diag := labRun(t, home, "summary", "--snapshot", withTrack); code != cli.ExitOK {
+		t.Fatalf("summary read a station followup: exit %d, stderr %s", code, diag)
+	}
+	if code, _, diag := labRun(t, home, "roam", "alice", "--snapshot", withTrack); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
+		t.Fatalf("requested damaged track: exit %d, stderr %s", code, diag)
 	}
 }
 
@@ -500,7 +511,7 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 	for _, command := range []string{"summary", "status"} {
 		for _, selector := range [][]string{
 			{"--select", "198.51.100.1/32"}, {"--select", "ip=198.51.100.1-198.51.100.1"},
-			{"--select", "hostname=AC-1"}, {"--exclude", "198.51.100.2"}, {"--exclude", "hostname=AC-2"},
+			{"--select", "hostname=AC-1"}, {"--exclude", "198.51.100.2"}, {"--exclude", "hostname=AC-2"}, {"--exclude", "hostname=other"},
 		} {
 			args := []string{command, "--snapshot", id, "--cache-dir", active, "--env-file", filepath.Join(active, "absent"), "--json"}
 			code, out, diag := labRun(t, home, append(args, selector...)...)
@@ -602,5 +613,33 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 				t.Fatalf("unexpected coverage %v", doc.Freshness)
 			}
 		}
+	}
+}
+
+func TestLocalControllerSelectionBeforeReadingEvidence(t *testing.T) {
+	t.Parallel()
+	root := snapshotRoot(t)
+	cfg := filepath.Join(t.TempDir(), "wireless.yml")
+	body := "controllers:\n  - {id: first, host: 198.51.100.1, name: inventory-one, site: hq, model: WX, role: wlc, labels: {state: active}}\n  - {id: second, host: 198.51.100.2, name: inventory-two, site: hq, model: WX, role: wlc, labels: {state: maintenance}}\n"
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "198.51.100.2")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--offline", "--settings", cfg, "--cache-dir", root, "--select", "site=hq,model=WX,role=wlc", "--exclude", "label:state=maintenance", "--json"}
+	for _, query := range [][]string{{"find", "alice"}, {"status"}} {
+		code, out, diag := run(t, append(query, args...)...)
+		if code != cli.ExitOK || !strings.Contains(out, "198.51.100.1") || strings.Contains(out, "198.51.100.2") {
+			t.Fatalf("query %v returned %d, %s, %s", query, code, out, diag)
+		}
+	}
+	code, out, _ := run(t, append([]string{"find", "alice", "--exclude", "hostname=AC-1"}, args...)...)
+	if code == cli.ExitOK || strings.Contains(out, "alice") {
+		t.Fatalf("excluded observed alias returned %d, %s", code, out)
 	}
 }

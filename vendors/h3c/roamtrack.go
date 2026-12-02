@@ -15,8 +15,8 @@ import (
 	"github.com/gatework/wireless"
 )
 
-// ErrRoamTrack reports a roam-track response with no recognizable row.
-var ErrRoamTrack = errors.New("h3c: unrecognized roam-track output")
+// ErrRoamTrack reports incomplete or unrecognized controller history.
+var ErrRoamTrack = errors.New("h3c: incomplete or unrecognized roam-track output")
 
 var (
 	createdAt = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`)
@@ -40,11 +40,23 @@ func RoamTrackCommand(mac wireless.MAC) string {
 // content rather than position, so releases that omit or reorder columns
 // still parse. Records are returned oldest first.
 func (v *Vendor) RoamTrack(ctx context.Context, o capture.Output) ([]wireless.RoamRecord, error) {
+	if !o.OK() {
+		return nil, ErrRoamTrack
+	}
 	var out []wireless.RoamRecord
+	declared := -1
 	for _, l := range bodyContext(ctx, o) {
 		text := strings.TrimSpace(l.Text)
 		if strings.HasPrefix(text, "%") {
 			return nil, errRejected
+		}
+		if label, value, ok := strings.Cut(text, ":"); ok && strings.EqualFold(strings.TrimSpace(label), "Total entries") {
+			count, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || count < 0 || declared >= 0 {
+				return nil, ErrRoamTrack
+			}
+			declared = count
+			continue
 		}
 		first, _, _ := strings.Cut(text, " ")
 		bssid, err := wireless.ParseMAC(first)
@@ -53,7 +65,10 @@ func (v *Vendor) RoamTrack(ctx context.Context, o capture.Output) ([]wireless.Ro
 		}
 		out = append(out, v.roamRow(bssid, text))
 	}
-	if len(out) == 0 && !emptyTrack(ctx, o) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if declared < 0 && len(out) == 0 || declared >= 0 && declared != len(out) {
 		return nil, ErrRoamTrack
 	}
 	// The controller prints newest first. Sort by start time when every
@@ -115,16 +130,4 @@ func trackDuration(s string) time.Duration {
 		total += time.Duration(n) * units[i]
 	}
 	return total
-}
-
-// emptyTrack reports a response that states it has no entries.
-func emptyTrack(ctx context.Context, o capture.Output) bool {
-	lines := bodyContext(ctx, o)
-	for _, l := range lines {
-		if label, value, ok := strings.Cut(strings.TrimSpace(l.Text), ":"); ok && strings.EqualFold(strings.TrimSpace(label), "Total entries") {
-			n, _ := number(value)
-			return n == 0
-		}
-	}
-	return strings.TrimSpace(o.Raw) == "" || len(lines) == 0
 }

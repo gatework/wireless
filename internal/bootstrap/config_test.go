@@ -222,6 +222,11 @@ func TestLiveRecorderUsesMergedEnvironment(t *testing.T) {
 	if err := dial(); !errors.Is(err, record.ErrConfig) {
 		t.Fatalf("dialer error = %v", err)
 	}
+	options.Recorder = record.Disabled()
+	if err := dial(); err != nil {
+		t.Fatal(err)
+	}
+	options.Recorder = nil
 	options.Environ = []string{"EXPECT_RECORD=off"}
 	if err := dial(); err != nil {
 		t.Fatal(err)

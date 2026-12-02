@@ -214,24 +214,90 @@ func TestAuthSnapshotReadsOnlyAuthenticationEvidence(t *testing.T) {
 	if err := json.Unmarshal([]byte(baseline), &want); err != nil {
 		t.Fatal(err)
 	}
-	damage := func(pattern string) {
-		t.Helper()
-		files, err := filepath.Glob(filepath.Join(set.RuntimeDir(), "198.51.100.1", pattern))
-		if err != nil || len(files) != 1 {
-			t.Fatalf("fixture %s: %v %v", pattern, files, err)
-		}
-		if err := os.WriteFile(files[0], []byte("damaged"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	damage("*display-wlan-ap-all-verbose.output")
+	damageSnapshotOutput(t, set, "*display-wlan-ap-all-verbose.output")
 	code, out, diag := labRun(t, home, args...)
 	var got document
 	if code != cli.ExitOK || json.Unmarshal([]byte(out), &got) != nil || !bytes.Equal(got.Result, want.Result) || !bytes.Equal(got.Freshness, want.Freshness) {
 		t.Fatalf("unrelated body affected authentication: %d %s", code, diag)
 	}
-	damage("*display-dot1x-connection.output")
+	damageSnapshotOutput(t, set, "*display-dot1x-connection.output")
 	if code, _, diag = labRun(t, home, args...); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
 		t.Fatalf("requested body: %d %s", code, diag)
+	}
+}
+
+func damageSnapshotOutput(t *testing.T, set *snapshot.Set, pattern string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(set.RuntimeDir(), "198.51.100.1", pattern))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("fixture %s: %v %v", pattern, files, err)
+	}
+	if err := os.WriteFile(files[0], []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A valid export directory can belong to a different publication. Pinned
+// queries take their members and command receipts from the selected manifest.
+func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1+ac2)
+	id := importRuntime(t, home, snapshotRoot(t), "--select", "id=ac1")
+	set, err := snapshot.OpenSet(t.Context(), filepath.Join((nboot.Env{Home: home}).EnvironmentDir("lab"), "cache"), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := netip.MustParseAddr("198.51.100.1")
+	original, err := set.ReadCommands(t.Context(), host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Include a locally readable directory for an inventory device left out
+	// of the import, and a mutable refresh record beside the published files.
+	unpublished := original
+	unpublished.Host = netip.MustParseAddr("198.51.100.2")
+	if err := snapshot.WriteDir(t.Context(), filepath.Join(set.RuntimeDir(), unpublished.Host.String()), unpublished); err != nil {
+		t.Fatal(err)
+	}
+	st, err := snapshot.Open(set.RuntimeDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus(t.Context(), host, cache.Status{LastAttempt: original.RecordedAt()}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diag := labRun(t, home, "status", "--snapshot", id, "--json")
+	var status struct {
+		Result struct {
+			Controllers []struct {
+				Host    string
+				Refresh *cache.Status
+			}
+		}
+		Freshness struct{ Controllers []cache.Freshness }
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &status) != nil || len(status.Result.Controllers) != 1 ||
+		status.Result.Controllers[0].Host != host.String() || status.Result.Controllers[0].Refresh != nil || len(status.Freshness.Controllers) != 2 {
+		t.Fatalf("published scope: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	missing := status.Freshness.Controllers[1].Receipt
+	if missing == nil || missing.Device.ID != "ac2" || missing.Source != cache.SourceUnavailable || missing.Stored {
+		t.Fatalf("missing member receipt %+v", missing)
+	}
+
+	for i := range original.Outputs {
+		if original.Outputs[i].Command == h3c.CommandDot1X {
+			original.Outputs[i].Raw = "Total connections: 0\n"
+		}
+	}
+	if err := snapshot.WriteDir(t.Context(), filepath.Join(set.RuntimeDir(), host.String()), original); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range [][]string{{"auth"}, {"summary"}, {"client", "0200-5e10-0001"}} {
+		code, out, diag := labRun(t, home, append(query, "--snapshot", id, "--select", "id=ac1", "--json")...)
+		if code != cli.ExitIncomplete || out != "" || !strings.Contains(diag, "corrupt") {
+			t.Fatalf("%v with replacement capture: exit %d, stdout %s, stderr %s", query, code, out, diag)
+		}
 	}
 }

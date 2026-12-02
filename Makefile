@@ -1,11 +1,20 @@
 # Shared gates come from the published go-standards; see standard.mk.
 include standard.mk
 
-CHECK_EXTRA := modverify
+CHECK_EXTRA := modverify scripted cli-contract
 
-.PHONY: modverify build corpus fuzz
+.PHONY: modverify scripted cli-contract build corpus fuzz
 modverify:
 	$(GO) mod verify
+
+scripted:
+	$(GO) test -race -count=1 -tags scripted -run '^TestLive' ./internal/bootstrap ./internal/cli
+
+cli-contract:
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  $(GO) build -o "$$tmp/wireless" ./cmd/wireless; \
+	  sdk=$$($(GO) list -m -f '{{.Dir}}' github.com/gatework/netops); \
+	  python3 "$$sdk/scripts/check-cli-contract.py" "$$tmp/wireless"
 
 build:
 	$(GO) build -o bin/wireless ./cmd/wireless

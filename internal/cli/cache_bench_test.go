@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/snapshot"
 
@@ -19,9 +20,17 @@ import (
 // BenchmarkFixedAuthRead compares the same controller export with and without
 // projection. Body bytes exclude sidecar metadata, which both paths inspect.
 func BenchmarkFixedAuthRead(b *testing.B) {
-	dir := os.Getenv("WIRELESS_BENCH_DEVICE_DIR")
-	if dir == "" {
-		dir = authBenchFixture(b)
+	c := authBenchFixture(b)
+	d := device.Device{Mgmt: c.Host, Platform: h3c.Platform}.Normalize()
+	inv, _ := device.New([]device.Device{d})
+	src := b.TempDir()
+	c.DeviceKey = "" // bind the exported observations to the benchmark inventory
+	if err := snapshot.WriteDir(b.Context(), filepath.Join(src, c.Host.String()), c); err != nil {
+		b.Fatal(err)
+	}
+	_, set, err := snapshot.ImportSet(b.Context(), b.TempDir(), "benchmark", inv, src, false)
+	if err != nil {
+		b.Fatal(err)
 	}
 	v := h3c.New(h3c.Options{})
 	for _, tc := range []struct {
@@ -34,7 +43,7 @@ func BenchmarkFixedAuthRead(b *testing.B) {
 			a := app{}
 			for b.Loop() {
 				var err error
-				result, err = a.fixedCapture(b.Context(), v, dir, tc.dims)
+				result, _, err = a.fixedCapture(b.Context(), set, v, d, tc.dims)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -50,10 +59,16 @@ func BenchmarkFixedAuthRead(b *testing.B) {
 }
 
 // authBenchFixture supplies a reproducible export when no private snapshot is selected.
-func authBenchFixture(b *testing.B) string {
+func authBenchFixture(b *testing.B) capture.Capture {
 	b.Helper()
+	if dir := os.Getenv("WIRELESS_BENCH_DEVICE_DIR"); dir != "" {
+		c, err := snapshot.ReadDir(b.Context(), dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		return c
+	}
 	host := netip.MustParseAddr("192.0.2.1")
-	dir := filepath.Join(b.TempDir(), host.String())
 	large := strings.Repeat("AP fixture row\n", 1<<18)
 	c := capture.Capture{Host: host, Prompt: "<AC>"}
 	for _, command := range []string{h3c.CommandDot1X, h3c.CommandMAC, h3c.CommandConfiguration, h3c.CommandAccessPoints, h3c.CommandBSS} {
@@ -63,8 +78,5 @@ func authBenchFixture(b *testing.B) string {
 		}
 		c.Outputs = append(c.Outputs, capture.Output{Command: command, Raw: body, Prompt: c.Prompt, RecordedAt: time.Unix(1, 0)})
 	}
-	if err := snapshot.WriteDir(b.Context(), dir, c); err != nil {
-		b.Fatal(err)
-	}
-	return dir
+	return c
 }

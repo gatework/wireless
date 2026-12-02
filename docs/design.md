@@ -179,7 +179,7 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 | 账号 | 精确匹配，从不做子串匹配 |
 | 片段 | 命中多个 MAC 时必须加 `--all`，否则列出候选并退出 |
 
-**全网封堵**：静态黑名单按 AC 生效，所以 `change plan block` 默认对所有已配置的控制器生成计划；没有配置控制器时，取快照中出现的全部控制器。
+**全网封堵**：静态黑名单按 AC 生效，所以 `change --plan --action block` 默认对所有已配置的控制器生成计划；没有配置控制器时，取快照中出现的全部控制器。
 
 - 终端当前在线的 AC 上，计划为"先加黑名单，再踢下线"，避免已有关联继续保持；
 - 所有计划一次确认后并发执行，每台 AC 独立写日志；
@@ -255,7 +255,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | 退避 | 失败后 2m 内不再尝试该控制器，避免每次查询都等待，也避免反复认证失败导致账号被锁 |
 | 并发 | 每台控制器一把写锁（`.locks/<ip>.lock`），watch 与交互查询可以同时运行 |
 | 可见性 | stderr 横幅显示数据时间、已过期的控制器数、刷新失败的原因与回退的缓存时间；`--json` 的输出形如 `{freshness, result}` |
-| 处置 | change plan 可选固定快照或实时采集，实时证据不全时终止规划 |
+| 处置 | change --plan 可选固定快照或实时采集，实时证据不全时终止规划 |
 
 保持缓存常热：用 `wireless watch` 作为常驻服务（示例见 `examples/` 中的 systemd 和 launchd 配置）。这样交互查询几乎总能直接命中新鲜缓存。
 
@@ -274,19 +274,19 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 ## 8. 处置闭环（action）
 
 ```
-change plan → change show PLAN_ID → change apply PLAN_ID --confirm PLAN_ID
-→ 按步骤记录命令、初始状态与读回 → change verify EXECUTION_ID
+change --plan → change --show PLAN_ID → change --apply PLAN_ID --confirm PLAN_ID
+→ 按步骤记录命令、初始状态与读回 → change --verify EXECUTION_ID
 ```
 
 | 动作 | 命令（H3C） | 前置条件 | 验证 |
 | --- | --- | --- | --- |
 | kick | `reset wlan client mac-address M` | 终端在线 | 终端消失，或关联时长变短（已重新关联） |
-| change plan block | `system-view` / `wlan static-blacklist mac-address M` / `return` | 不在黑名单中 | 在黑名单中 |
-| change plan unblock | `undo wlan static-blacklist mac-address M` | 在黑名单中 | 不在黑名单中 |
+| change --plan --action block | `system-view` / `wlan static-blacklist mac-address M` / `return` | 不在黑名单中 | 在黑名单中 |
+| change --plan --action unblock | `undo wlan static-blacklist mac-address M` | 在黑名单中 | 不在黑名单中 |
 
 - 命令执行后才失败的情况记为 `uncertain`，不自动重试。
 - 只有显式指定 `--save` 时才保存配置，且在执行变更的同一会话中进行。
-- `change show PLAN_ID` 显示原生命令、回读命令和可用的逆向操作。踢线的执行回读必须看到终端消失或关联时长变短。`change verify` 展示当前会话，并通过该次执行的前后回执复核历史踢线。
+- `change --show PLAN_ID` 显示原生命令、回读命令和可用的逆向操作。踢线的执行回读必须看到终端消失或关联时长变短。`change --verify` 展示当前会话，并通过该次执行的前后回执复核历史踢线。
 
 ## 9. 复用
 

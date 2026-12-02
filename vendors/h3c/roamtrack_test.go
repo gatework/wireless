@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -42,5 +43,13 @@ func TestVendor_RoamTrack(t *testing.T) {
 	}
 	if _, err := v.RoamTrack(t.Context(), capture.Output{Raw: "% Unrecognized command found at '^' position.\n"}); err == nil {
 		t.Error("rejection accepted")
+	}
+	if _, err := v.RoamTrack(t.Context(), capture.Output{Raw: legacy, Failure: failure.CodeTimeout}); err == nil {
+		t.Fatal("partial transport response accepted as complete roaming history")
+	}
+	for _, raw := range []string{"", "Total entries: unknown\n", "Total entries: 0abc\n", "Total entries: -1\n", "Total entries: 1\nTotal entries: 0\n", "Total entries: 3\n" + legacy} {
+		if _, err := v.RoamTrack(t.Context(), capture.Output{Raw: raw}); err == nil {
+			t.Errorf("incomplete roam track accepted: %q", raw)
+		}
 	}
 }

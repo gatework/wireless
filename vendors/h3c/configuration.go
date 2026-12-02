@@ -1,11 +1,14 @@
 package h3c
 
 import (
+	"bytes"
 	"context"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
@@ -36,15 +39,21 @@ func parseConfiguration(o capture.Output) (evidence.Observation[wireless.Configu
 		return failed[wireless.Configuration](wireless.DimensionConfiguration, o.Command, "input_limit"), nil
 	}
 	cfg := wireless.Configuration{
-		Templates:     map[string]wireless.ServiceTemplate{},
-		Domains:       map[string]wireless.Domain{},
-		Radius:        map[string]wireless.RadiusScheme{},
-		PortalServers: map[string]string{},
-		Groups:        map[string]wireless.APGroup{},
-		APs:           map[string]wireless.APConfig{},
+		StaticBlacklist: []wireless.MAC{},
+		Templates:       map[string]wireless.ServiceTemplate{},
+		Domains:         map[string]wireless.Domain{},
+		Radius:          map[string]wireless.RadiusScheme{},
+		PortalServers:   map[string]string{},
+		Groups:          map[string]wireless.APGroup{},
+		APs:             map[string]wireless.APConfig{},
 	}
 	var loc *time.Location
 	for s := range sections(content.Cursor()) {
+		if s.header == "" || configuredBlacklist(&cfg, s.header) {
+			for _, line := range s.lines {
+				configuredBlacklist(&cfg, line)
+			}
+		}
 		switch kind, name := sectionName(s.header); kind {
 		case "wlan service-template":
 			cfg.Templates[name] = serviceTemplate(name, s.lines)
@@ -66,7 +75,83 @@ func parseConfiguration(o capture.Output) (evidence.Observation[wireless.Configu
 			rrm(&cfg.RRM, s.lines)
 		}
 	}
+	if !o.OK() || !utf8.ValidString(o.Raw) || !completeConfiguration(content) {
+		cfg.StaticBlacklist = nil
+		sc.Issue("incomplete_configuration", 0)
+	} else if cfg.StaticBlacklist == nil {
+		sc.Issue("invalid_static_blacklist", 0)
+	} else {
+		slices.SortFunc(cfg.StaticBlacklist, func(a, b wireless.MAC) int { return bytes.Compare(a[:], b[:]) })
+		cfg.StaticBlacklist = slices.Compact(cfg.StaticBlacklist)
+	}
 	return observe(wireless.DimensionConfiguration, o, []wireless.Configuration{cfg}, &sc), loc
+}
+
+// A successful transport can still carry an error, a page or a truncated
+// transcript. Comware delimits the configuration with '#' and ends it with
+// a top-level 'return'. Exports may strip the echo and closing prompt.
+func completeConfiguration(content *parse.Content) bool {
+	var started, separator, hasStatement, returned bool
+	for l := range content.All() {
+		line := strings.TrimSpace(l.Text)
+		if line == "" {
+			continue
+		}
+		if !started {
+			started = true
+			if line == CommandConfiguration {
+				continue
+			}
+			if line != "#" {
+				return false
+			}
+		}
+		switch {
+		case returned:
+			if !promptLine.MatchString(line) {
+				return false
+			}
+		case line == "#":
+			separator = true
+		case strings.TrimRight(l.Text, " \t") == "return":
+			returned = true
+		case strings.HasPrefix(line, "%"), strings.HasPrefix(line, "Error:"), strings.HasPrefix(line, "display "),
+			strings.ContainsAny(line, "\b\x1b"), promptLine.MatchString(line),
+			strings.EqualFold(strings.Trim(line, "- "), "more"):
+			return false
+		default:
+			hasStatement = true
+		}
+	}
+	return separator && hasStatement && returned
+}
+
+// Only inspect system-view commands. A malformed directive invalidates the
+// whole list without retaining any part of the offending line.
+func configuredBlacklist(cfg *wireless.Configuration, line string) bool {
+	if len(line) < len("wlan") || !strings.EqualFold(line[:4], "wlan") {
+		return false
+	}
+	f := strings.Fields(line)
+	if len(f) < 2 || !strings.EqualFold(f[0], "wlan") || !strings.EqualFold(f[1], "static-blacklist") {
+		return false
+	}
+	if cfg.StaticBlacklist == nil {
+		return true
+	}
+	if len(f) < 4 || !strings.EqualFold(f[2], "mac-address") {
+		cfg.StaticBlacklist = nil
+		return true
+	}
+	for _, field := range f[3:] {
+		m, err := wireless.ParseMAC(field)
+		if err != nil || m.IsZero() || !m.Unicast() {
+			cfg.StaticBlacklist = nil
+			return true
+		}
+		cfg.StaticBlacklist = append(cfg.StaticBlacklist, m)
+	}
+	return true
 }
 
 // sections yields configuration blocks. Lines before the first header and
@@ -85,11 +170,11 @@ func sections(c *parse.Cursor) func(yield func(section) bool) {
 		for line, ok := c.Next(); ok; line, ok = c.Next() {
 			text := strings.TrimRight(line.Text, " \t")
 			switch {
-			case strings.TrimSpace(text) == "" || strings.HasPrefix(text, "#"):
+			case text == CommandConfiguration || strings.TrimSpace(text) == "" || strings.HasPrefix(text, "#"):
 				if !flush() {
 					return
 				}
-			case !strings.HasPrefix(text, " "):
+			case !strings.HasPrefix(text, " ") && !strings.HasPrefix(text, "\t"):
 				if !flush() {
 					return
 				}
@@ -97,7 +182,7 @@ func sections(c *parse.Cursor) func(yield func(section) bool) {
 			default:
 				trimmed := strings.TrimSpace(text)
 				cur.lines = append(cur.lines, trimmed)
-				cur.indents = append(cur.indents, len(text)-len(strings.TrimLeft(text, " ")))
+				cur.indents = append(cur.indents, len(text)-len(strings.TrimLeft(text, " \t")))
 			}
 		}
 		flush()

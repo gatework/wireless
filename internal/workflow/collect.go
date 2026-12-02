@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/batch"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -47,7 +48,10 @@ type CollectRequest struct {
 	Sightings Sightings
 	Workers   int
 	Timeout   time.Duration
-	Events    batch.Events[capture.Capture]
+	// MaxAge permits reuse of complete observations for this device and view. Zero forces a fresh collection.
+	MaxAge time.Duration
+	OnPlan func(devices int)
+	Events batch.Events[capture.Capture]
 	// Notify publishes collect.failed for controllers that failed.
 	Notify ops.Notify
 	Now    func() time.Time
@@ -62,7 +66,8 @@ type DimensionSummary struct {
 
 // Collected is the outcome of a collection.
 type Collected struct {
-	Summary batch.Summary `json:"summary"`
+	Summary  batch.Summary   `json:"summary"`
+	Receipts []cache.Receipt `json:"receipts"`
 	// Dimensions are keyed by device ID, for the devices that returned a
 	// capture.
 	Dimensions map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`
@@ -72,7 +77,17 @@ type Collected struct {
 // requested dimension decoded.
 func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 	dims := dimensions(r.Dimensions)
-	out := Collected{Dimensions: make(map[string]map[evidence.Dimension]DimensionSummary)}
+	out := Collected{Receipts: make([]cache.Receipt, 0, len(r.Targets)), Dimensions: make(map[string]map[evidence.Dimension]DimensionSummary)}
+	if r.MaxAge < 0 {
+		return out, fmt.Errorf("workflow: negative collection max age")
+	}
+	if r.MaxAge > 0 {
+		err := r.collectBounded(ctx, dims, &out)
+		return out, err
+	}
+	if r.OnPlan != nil && len(r.Targets) > 0 {
+		r.OnPlan(len(r.Targets))
+	}
 	var mu sync.Mutex
 	// NetOps merges the raw receipts into history after this hook. Only the
 	// fresh capture can describe this attempt or contribute sightings.
@@ -95,12 +110,171 @@ func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store,
 		Workers: r.Workers, Timeout: r.Timeout, Events: r.Events, Now: r.Now, Notify: r.Notify,
 		OnCapture: observe,
+		OnReceipt: func(receipt cache.Receipt) { out.Receipts = append(out.Receipts, receipt) },
 	})
 	out.Summary = rep.Summary()
 	if err != nil {
 		return out, fmt.Errorf("workflow: collect: %w", err)
 	}
 	return out, nil
+}
+
+// collectBounded uses the shared per-controller refresh lock and per-dimension
+// scheduler. A historical fallback is appropriate for a query, but cannot
+// satisfy an explicit collection. Exclude it before the shared source choice.
+func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dimension, out *Collected) error {
+	now := r.Now
+	if now == nil {
+		now = time.Now
+	}
+	policy := cache.Policy{Mode: cache.ModeAuto, DefaultTTL: r.MaxAge}
+	// The store merges observations by DeviceKey. Keep the identity of a
+	// tagged capture when refreshing only a subset of its dimensions.
+	dial := &collectionDialer{Dialer: r.Dialer}
+	if r.Dialer != nil {
+		r.Dialer = dial
+	}
+	eligible := func(ctx context.Context, d device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
+		if c.DeviceKey != "" {
+			dial.tagged.Store(d.Mgmt, struct{}{})
+		} else {
+			dial.tagged.Delete(d.Mgmt)
+		}
+		decoded := r.Vendor.Decode(c)
+		valid := make(map[evidence.Dimension]bool, len(dims))
+		for _, dim := range dims {
+			status, _, _ := decoded.Observed(dim)
+			valid[dim] = status.Complete()
+		}
+		for _, dim := range policy.Stale(now(), ops.Recorded(r.Vendor, d, c, dims), dims) {
+			delete(valid, dim)
+		}
+		// NetOps verifies tagged captures against the device key. Older forced
+		// collections have untagged bodies and a separate, identity-bound receipt.
+		if c.DeviceKey == "" {
+			st, _, err := r.Store.Status(ctx, d.Mgmt)
+			if err != nil {
+				return nil, err
+			}
+			proveCollectedDimensions(valid, st.Receipt, ops.Receipt(d, r.Vendor, dims, c, cache.SourceCollected, nil))
+		}
+		return valid, ctx.Err()
+	}
+	onCapture := func(ctx context.Context, d device.Device, fresh capture.Capture) error {
+		snap := r.Vendor.Decode(fresh)
+		err := recordSightings(ctx, d, snap, r.Sightings)
+		for _, dim := range dims {
+			status, _, _ := snap.Observed(dim)
+			if !status.Complete() {
+				for _, cmd := range ops.Commands(r.Vendor, d, []evidence.Dimension{dim}) {
+					if _, answered := fresh.Answer(cmd); answered {
+						return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
+					}
+				}
+			}
+		}
+		return err
+	}
+	out.Summary = batch.Summary{Schema: batch.SchemaVersion, Requested: len(r.Targets), Counts: map[batch.State]int{}}
+	err := ops.Read(ctx, ops.RefreshRequest{
+		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store, Policy: policy,
+		Workers: r.Workers, Timeout: r.Timeout, Now: now, Events: r.Events, Notify: r.Notify, OnPlan: r.OnPlan,
+		Eligible: eligible, OnCapture: onCapture,
+	}, func(group ops.Refreshed) error {
+		out.addCollectedGroup(r.Vendor, dims, group)
+		return nil
+	})
+	out.Summary.Interrupted = out.Summary.Interrupted || ctx.Err() != nil
+	return err
+}
+
+type collectionDialer struct {
+	ops.Dialer
+	tagged sync.Map // selected addresses whose stored observations carry a DeviceKey
+}
+
+func (dial *collectionDialer) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
+	if _, tagged := dial.tagged.Load(d.Mgmt); !tagged {
+		return dial.Dialer.Open(ctx, d, fn)
+	}
+	return dial.Dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
+		return fn(ctx, collectionSession{Session: s, key: cache.DeviceKey(d, d.Labels["view"])})
+	})
+}
+
+type collectionSession struct {
+	ops.Session
+	key string
+}
+
+func (s collectionSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
+	c, err := s.Session.Collect(ctx, commands)
+	c.DeviceKey = s.key
+	return c, err
+}
+
+// An address alone cannot attest an untagged observation. Require the same
+// ID, platform and view, plus every command's digest and observation time.
+func proveCollectedDimensions(valid map[evidence.Dimension]bool, stored *cache.Receipt, raw cache.Receipt) {
+	if stored == nil || !stored.Stored || stored.DeviceKey() != raw.DeviceKey() {
+		clear(valid)
+		return
+	}
+	for _, dim := range raw.Dimensions {
+		if !slices.ContainsFunc(stored.Dimensions, func(proof cache.DimensionReceipt) bool {
+			return proof.Dimension == dim.Dimension && proof.Status.Complete() && slices.Equal(proof.Commands, dim.Commands)
+		}) {
+			delete(valid, dim.Dimension)
+		}
+	}
+}
+
+func (out *Collected) addCollectedGroup(v Vendor, dims []evidence.Dimension, group ops.Refreshed) {
+	attempts := make(map[string]batch.DeviceSummary)
+	for _, round := range group.Rounds {
+		out.Summary.Interrupted = out.Summary.Interrupted || round.Interrupted
+		for _, row := range round.Devices {
+			attempts[row.Device.ID] = row
+		}
+	}
+	decoded := make(map[netip.Addr]map[evidence.Dimension]DimensionSummary, len(group.Captures))
+	for _, c := range group.Captures {
+		decoded[c.Host] = summarize(v.Decode(c), dims)
+	}
+	for _, fr := range group.Freshness {
+		receipt := *fr.Receipt
+		row, ran := attempts[fr.Device.ID]
+		if !ran {
+			row = batch.DeviceSummary{Device: fr.Device, State: batch.StateSucceeded}
+			if receipt.Failure == failure.CodeCancelled {
+				row.State = batch.StateSkipped
+			}
+		}
+		row.Persisted = receipt.Stored
+		if fr.Attempt != nil {
+			receipt.ApplyAttempt(*fr.Attempt)
+		}
+		data := decoded[fr.Device.Mgmt]
+		if data != nil {
+			out.Dimensions[fr.Device.ID] = data
+		}
+		for _, dim := range dims {
+			if receipt.Failure == "" && !data[dim].Status.Complete() {
+				receipt.Failure = failure.CodeIncomplete
+			}
+		}
+		if code := receipt.Failure; code != "" {
+			if !slices.Contains(row.Codes, code) {
+				row.Codes = append(row.Codes, code)
+			}
+			if row.State != batch.StateSkipped {
+				row.State = batch.StateFailed
+			}
+		}
+		out.Receipts = append(out.Receipts, receipt)
+		out.Summary.Counts[row.State]++
+		out.Summary.Devices = append(out.Summary.Devices, row)
+	}
 }
 
 // sightings returns the hook that records a fresh client listing.

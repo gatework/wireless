@@ -31,7 +31,7 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` 可覆盖本地缓存路径，环境变量中的相对路径以工作目录为基准。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 跳过自动发现的设置和凭据文件。
 
-旧脚本的 `wireless kick` 通过 `wireless change plan kick MAC_OR_IP` 生成计划。用 `wireless change show PLAN_ID` 审阅目标和回读命令后，使用 `wireless change apply PLAN_ID --confirm PLAN_ID` 执行。
+旧脚本的 `wireless kick` 通过 `wireless change --plan --action kick MAC_OR_IP` 生成计划。用 `wireless change --show PLAN_ID` 审阅目标和回读命令后，使用 `wireless change --apply PLAN_ID --confirm PLAN_ID` 执行。
 
 以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
 
@@ -46,6 +46,7 @@ wireless summary --environment lab --snapshot "$SNAPSHOT_ID"
 wireless 10.158.8.247                    # 之后：不写子命令，唯一命中直接给终端全景与结论
 wireless status                          # 配置、凭据、缓存各维度数据时间、刷新失败
 wireless collect                         # 并发采集全部控制器，写入本地缓存
+wireless collect --select site=hq --max-age 5m  # 复用五分钟内身份和完整性已核对的观测
 wireless find 10.158.152.184             # IP
 wireless find d5c7                       # MAC 片段
 wireless find 10.158.8.0/24              # 网段
@@ -61,12 +62,13 @@ wireless rf --band 5g                    # 信道规划、终端质量最差的 
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam aa32-ed65-d5c7 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless watch --interval 2m             # 积累漫游轨迹
-wireless change plan kick 192.0.2.10 --environment lab
-wireless change plan block --file incident.txt --save --environment lab
-wireless change show "$PLAN_ID" --environment lab
-wireless change apply "$PLAN_ID" --confirm "$PLAN_ID" --environment lab
-wireless change verify "$EXECUTION_ID" --environment lab
-wireless block list                      # 全网黑名单一致性
+wireless change --plan --action kick 192.0.2.10 --environment lab
+wireless change --plan --action block --file incident.txt --save --environment lab
+wireless change --show "$PLAN_ID" --environment lab
+wireless change --apply "$PLAN_ID" --confirm "$PLAN_ID" --environment lab
+wireless change --verify "$EXECUTION_ID" --environment lab
+wireless block list                      # 联机核对控制器当前黑名单
+wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的配置核对黑名单
 ```
 
 通用参数：
@@ -78,7 +80,7 @@ wireless block list                      # 全网黑名单一致性
 - `--offline` 仅读本地证据。`--live` 联机刷新本次查询所需的数据。
 - `--limit N` 限制文本列表的显示条数，默认 50，0 表示全部。
 - `--verbose` 在终端诊断面板中显示正常项。
-- `--select`、`--exclude` 按清单身份、IP、网段或标签筛选控制器，例如 `--select site=hq`。
+- `--select`、`--exclude` 按清单身份、IP、网段或标签筛选控制器，例如 `--select site=hq`。在本地 `controllers` 条目中也可以填写 `id`、`site`、`role`、`model`、`labels`。
 - `--json` 或 `--format json` 输出机器可读的 JSON。
 
 退出码：
@@ -133,6 +135,7 @@ for _, view := range ix.Find(q).Clients {
 | 层次 | 入口 | 说明 |
 | --- | --- | --- |
 | 单元 | `go test ./...` | 合成样例，不访问网络或设备 |
+| 控制器脚本集成 | `make scripted`（包含在 `make check` 中） | 内存中模拟 H3C 会话，验证采集、缓存复用、终端变更与 watch 记录 |
 | 模糊 | `make fuzz` | 全部 H3C 解析器 |
 | 私有语料 | `make corpus WIRELESS_CORPUS=~/Documents/Snapshots/wireless` | 真实快照，只输出聚合计数 |
 

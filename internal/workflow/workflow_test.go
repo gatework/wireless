@@ -448,7 +448,7 @@ func TestCollectionDescribesThisAttempt(t *testing.T) {
 	delete(ac.answers, h3c.CommandClients)
 	res, err := workflow.Collect(t.Context(), req)
 	ds := res.Dimensions[d.ID][wireless.DimensionClients]
-	if err != nil || res.Summary.Counts[batch.StateFailed] != 1 || !slices.Contains(res.Summary.Devices[0].Codes, failure.CodeRejected) || ds.Status.Complete() || ds.Facts != 0 {
+	if err != nil || res.Summary.Counts[batch.StateFailed] != 1 || !slices.Contains(res.Summary.Devices[0].Codes, failure.CodeRejected) || ds.Status.Complete() || ds.Facts != 0 || len(res.Receipts) != 1 || res.Receipts[0].Failure == "" || res.Receipts[0].Device.ID != d.ID {
 		t.Fatalf("rejected: %+v, %v", res, err)
 	}
 	stored, ok, err := st.Load(t.Context(), d.Mgmt)

@@ -10,6 +10,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/gatework/expect/record"
+	"github.com/gatework/net-connector/transport"
+
 	nbootstrap "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -44,6 +47,9 @@ type Options struct {
 	Environ []string
 	// Home is the user's home directory, for "~" and default locations.
 	Home string
+	// Transport and Recorder override the controller stream and session recording.
+	Transport transport.Dialer
+	Recorder  *record.Recorder
 }
 
 // file is the wireless.yml document.
@@ -88,8 +94,13 @@ type cacheFile struct {
 }
 
 type controllerEntry struct {
-	Host string `yaml:"host"`
-	Name string `yaml:"name"`
+	ID     string            `yaml:"id"`
+	Site   string            `yaml:"site"`
+	Role   string            `yaml:"role"`
+	Model  string            `yaml:"model"`
+	Labels map[string]string `yaml:"labels"`
+	Host   string            `yaml:"host"`
+	Name   string            `yaml:"name"`
 }
 
 type sshFile struct {
@@ -107,11 +118,15 @@ type Config struct {
 	Environment *nbootstrap.Environment
 	members     *device.Inventory
 	queryPort   ops.Dialer
+	transport   transport.Dialer
+	recorder    *record.Recorder
 	// Path is the configuration file read, or empty when none was found.
 	Path string
 	// Snapshot is the runtime directory of the selected environment snapshot.
 	// It is empty for queries against the active cache.
 	Snapshot string
+	// SnapshotSet is the inventory-bound manifest used for every fixed read.
+	SnapshotSet *snapshot.Set
 	// CacheDir is the local capture cache every query reads.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
@@ -145,7 +160,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		return nil, err
 	}
 	var f file
-	c := &Config{Models: diagnose.DefaultOptions(), Path: document.Path}
+	c := &Config{Models: diagnose.DefaultOptions(), Path: document.Path, transport: o.Transport, recorder: o.Recorder}
 	if document.Path != "" {
 		if err := nbootstrap.DecodeYAML(document.Body, &f); err != nil {
 			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
@@ -172,7 +187,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	useDefaultSnapshot := !o.Live && !o.Current
 	pinned := useDefaultSnapshot && cmp.Or(o.Snapshot, process["WIRELESS_SNAPSHOT"], f.Snapshot) != ""
 	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline)) {
-		if o.Query && profile != nil {
+		if o.Query && c.useEnvironmentPort() {
 			c.queryPort = queryEnvironmentPort(settings, *profile, c.Path, o)
 		} else {
 			c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
@@ -219,6 +234,7 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	if set.Manifest.Kind != "runtime" {
 		return fmt.Errorf("%w: wireless requires runtime observations", ErrConfig)
 	}
+	c.SnapshotSet = set
 	c.Snapshot = set.RuntimeDir()
 	c.Cache.Mode = workflow.ModeOffline
 	return nil

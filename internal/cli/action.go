@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/journal"
 	"github.com/gatework/netops/term"
@@ -44,122 +42,76 @@ func (a *app) blockCommand() *cobra.Command {
 
 var errChangeUndecided = errors.New("执行结果尚待复核")
 
-func (a *app) changeCommand() *cobra.Command {
-	var ledger string
-	parent := &cobra.Command{Use: "change", Short: "规划、审阅、执行及复核终端变更"}
-	parent.PersistentFlags().StringVar(&ledger, "journal", "", "计划和执行记录根目录")
-	plan := &cobra.Command{Use: "plan", Short: "解析目标并保存有序计划"}
-	for _, kind := range []action.Kind{action.KindKick, action.KindBlock, action.KindUnblock} {
-		var all, save bool
-		var file string
-		cmd := &cobra.Command{Use: string(kind) + " <MAC|IP|账号>...", Short: map[action.Kind]string{action.KindKick: shortKick, action.KindBlock: shortBlockAdd, action.KindUnblock: shortBlockDel}[kind], Args: cobra.ArbitraryArgs, RunE: func(cmd *cobra.Command, args []string) error {
-			return a.planAction(cmd.Context(), ledger, kind, args, all, file, save)
-		}}
-		cmd.Flags().BoolVar(&all, "all", false, flagAll)
-		cmd.Flags().StringVarP(&file, "file", "f", "", flagFile)
-		if kind != action.KindKick {
-			cmd.Flags().BoolVar(&save, "save", false, flagSave)
-		}
-		plan.AddCommand(cmd)
+func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
+	a.offline = true // reviewing stored evidence requires no credentials
+	cfg, err := a.config(ctx)
+	if err != nil {
+		return err
 	}
-	show, applyCmd, verify := a.showStationChange(&ledger), a.applyStationChange(&ledger), a.verifyStationChange(&ledger)
-	for _, c := range []*cobra.Command{show, applyCmd, verify} {
-		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
-			for _, flag := range []string{"select", "exclude", "snapshot", "live"} {
-				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("%w: 范围与证据已在 change plan 中确定，不能指定 --%s", ncli.ErrUsage, flag)
-				}
-			}
-			return nil
+	root := cmp.Or(ledger, cfg.JournalDir)
+	if evidence.Digest(ref).Valid() {
+		review, err := bootstrap.LoadPlans(ctx, root, ref, cfg.Vendor())
+		if err != nil {
+			return err
 		}
+		return a.renderPlans("show", ref, review.Plans, review.Save, review.Selection)
 	}
-	parent.AddCommand(plan, show, applyCmd, verify)
-	return parent
+	at, err := journal.OpenAttempt(ctx, root, ref)
+	if err != nil {
+		return err
+	}
+	review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenExisting(root)
+	if err != nil {
+		return err
+	}
+	rep, err := bootstrap.ReadAttempt(ctx, st, at, review)
+	if err != nil {
+		return err
+	}
+	return a.renderAttempt("show", rep)
 }
 
-func (a *app) showStationChange(ledger *string) *cobra.Command {
-	show := &cobra.Command{Use: "show PLAN_ID|EXECUTION_ID", Short: "审阅计划或执行证据", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		a.offline = true // reviewing stored evidence requires no credentials
-		cfg, err := a.config(ctx)
-		if err != nil {
-			return err
-		}
-		root := cmp.Or(*ledger, cfg.JournalDir)
-		if evidence.Digest(args[0]).Valid() {
-			review, err := bootstrap.LoadPlans(ctx, root, args[0], cfg.Vendor())
-			if err != nil {
-				return err
-			}
-			return a.renderPlans(args[0], review.Plans, review.Save, review.Selection)
-		}
-		at, err := journal.OpenAttempt(ctx, root, args[0])
-		if err != nil {
-			return err
-		}
-		review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
-		if err != nil {
-			return err
-		}
-		st, err := store.OpenExisting(root)
-		if err != nil {
-			return err
-		}
-		rep, err := bootstrap.ReadAttempt(ctx, st, at, review)
-		if err != nil {
-			return err
-		}
-		return a.renderAttempt(rep)
-	}}
-	return show
-}
+func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
+	cfg, err := a.config(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		return bootstrap.ErrOffline
+	}
+	root := cmp.Or(ledger, cfg.JournalDir)
+	review, err := bootstrap.LoadPlans(ctx, root, id, cfg.Vendor())
+	if err != nil {
+		return err
+	}
 
-func (a *app) applyStationChange(ledger *string) *cobra.Command {
-	var confirm string
-	applyCmd := &cobra.Command{Use: "apply PLAN_ID", Short: "确认计划摘要后执行", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		if err := ncli.ConfirmDigest(evidence.Digest(args[0]), confirm); err != nil {
-			if errors.Is(err, evidence.ErrInvalid) {
-				return fmt.Errorf("%w: PLAN_ID 和 --confirm 需要完整摘要", ncli.ErrUsage)
-			}
-			return err
-		}
-		cfg, err := a.config(ctx)
-		if err != nil {
-			return err
-		}
-		root := cmp.Or(*ledger, cfg.JournalDir)
-		review, err := bootstrap.LoadPlans(ctx, root, args[0], cfg.Vendor())
-		if err != nil {
-			return err
-		}
-
-		if err := cfg.CheckStationScope(review); err != nil {
-			return err
-		}
-		d, err := cfg.Dialer(ctx)
-		if err != nil {
-			return err
-		}
-		st, err := store.OpenExisting(root)
-		if err != nil {
-			return err
-		}
-		at, err := journal.StartAttempt(ctx, root, args[0])
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
-			return err
-		}
-		rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now)
-		if err := a.renderAttempt(rep); err != nil {
-			return err
-		}
-		return stationOutcome(rep, runErr)
-	}}
-	applyCmd.Flags().StringVar(&confirm, "confirm", "", "必填，须与所审计划的完整 ID 一致")
-	return applyCmd
+	if err := cfg.CheckStationScope(review); err != nil {
+		return err
+	}
+	d, err := cfg.Dialer(ctx)
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenExisting(root)
+	if err != nil {
+		return err
+	}
+	at, err := journal.StartAttempt(ctx, root, id)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
+		return err
+	}
+	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now)
+	if err := a.renderAttempt("apply", rep); err != nil {
+		return err
+	}
+	return stationOutcome(rep, runErr)
 }
 
 func stationOutcome(rep bootstrap.AttemptReport, runErr error) error {
@@ -179,52 +131,51 @@ func stationOutcome(rep bootstrap.AttemptReport, runErr error) error {
 	return nil
 }
 
-func (a *app) verifyStationChange(ledger *string) *cobra.Command {
-	verify := &cobra.Command{Use: "verify EXECUTION_ID", Short: "只读复核各控制器的黑名单或终端会话", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		cfg, err := a.config(ctx)
-		if err != nil {
+func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error {
+	cfg, err := a.config(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		return bootstrap.ErrOffline
+	}
+	root := cmp.Or(ledger, cfg.JournalDir)
+	at, err := journal.OpenAttempt(ctx, root, id)
+	if err != nil {
+		return err
+	}
+	review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenExisting(root)
+	if err != nil {
+		return err
+	}
+	if err := cfg.CheckStationScope(review); err != nil {
+		return err
+	}
+	d, err := cfg.Dialer(ctx)
+	if err != nil {
+		return err
+	}
+	proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		if err := a.writeChangeResult("verify", map[string]any{"execution_id": at.ID, "plan_id": at.Plan, "steps": proofs}); err != nil {
 			return err
 		}
-		root := cmp.Or(*ledger, cfg.JournalDir)
-		at, err := journal.OpenAttempt(ctx, root, args[0])
-		if err != nil {
-			return err
+	} else {
+		for _, proof := range proofs {
+			a.printf("%s  %s\n", proof.Step, proof.Status)
 		}
-		review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
-		if err != nil {
-			return err
-		}
-		st, err := store.OpenExisting(root)
-		if err != nil {
-			return err
-		}
-		if err := cfg.CheckStationScope(review); err != nil {
-			return err
-		}
-		d, err := cfg.Dialer(ctx)
-		if err != nil {
-			return err
-		}
-		proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
-		if err != nil {
-			return err
-		}
-		if a.json {
-			if err := a.emitJSON(map[string]any{"execution_id": at.ID, "plan_id": at.Plan, "steps": proofs}); err != nil {
-				return err
-			}
-		} else {
-			for _, proof := range proofs {
-				a.printf("%s  %s\n", proof.Step, proof.Status)
-			}
-		}
-		if !ok {
-			return errChangeUndecided
-		}
-		return nil
-	}}
-	return verify
+	}
+	if !ok {
+		return errChangeUndecided
+	}
+	return nil
 }
 
 func (a *app) planAction(ctx context.Context, root string, kind action.Kind, args []string, all bool, file string, save bool) error {
@@ -263,7 +214,7 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		selection.Environment = cfg.Environment.Name
 	}
 	if cfg.Snapshot != "" {
-		selection.Snapshot = filepath.Base(filepath.Dir(cfg.Snapshot))
+		selection.Snapshot = cfg.SnapshotSet.ID
 	}
 	if ix != nil {
 		for _, snap := range ix.Snapshots() {
@@ -279,7 +230,7 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 	if err != nil {
 		return err
 	}
-	return a.renderPlans(id, plans, save, selection)
+	return a.renderPlans("plan."+string(kind), id, plans, save, selection)
 }
 
 // operator names who runs the action, for the audit trail.
@@ -455,7 +406,17 @@ type planRow struct {
 	Readback   string   `json:"readback"`
 }
 
-func (a *app) renderPlans(id string, plans []*change.Plan[action.State], save bool, selection bootstrap.StationSelection) error {
+// Keep the published per-action schemas when the selected operation shares
+// the same Cobra command. Planning also reports the evidence it used.
+func (a *app) writeChangeResult(operation string, result any) error {
+	var freshness any
+	if a.fresh != nil {
+		freshness = a.fresh
+	}
+	return ncli.WriteResult(a.env.Stdout, "wireless.change."+operation+".v1", result, freshness)
+}
+
+func (a *app) renderPlans(schemaAction, id string, plans []*change.Plan[action.State], save bool, selection bootstrap.StationSelection) error {
 	rows := make([]planRow, 0, len(plans))
 	for _, p := range plans {
 		c, _ := action.Of(p)
@@ -466,7 +427,7 @@ func (a *app) renderPlans(id string, plans []*change.Plan[action.State], save bo
 		rows = append(rows, row)
 	}
 	if a.json {
-		return a.emitJSON(map[string]any{"plan_id": id, "steps": rows, "save": save, "selection": selection})
+		return a.writeChangeResult(schemaAction, map[string]any{"plan_id": id, "steps": rows, "save": save, "selection": selection})
 	}
 	a.printf("计划 ID %s  保存启动配置 %t\n", id, save)
 	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
@@ -483,91 +444,13 @@ func (a *app) renderPlans(id string, plans []*change.Plan[action.State], save bo
 	return t.render(a.env.Stdout)
 }
 
-func (a *app) renderAttempt(rep bootstrap.AttemptReport) error {
+func (a *app) renderAttempt(schemaAction string, rep bootstrap.AttemptReport) error {
 	if a.json {
-		return a.emitJSON(rep)
+		return a.writeChangeResult(schemaAction, rep)
 	}
 	a.printf("执行 %s  计划 %s\n", rep.Execution, rep.Plan)
 	for _, o := range rep.Outcomes {
 		a.printf("%s  %s  %s  saved=%t  %v\n", o.Device.Label(), o.Plan, statusText(string(o.Record.Status)), o.Saved, o.Codes)
-	}
-	return nil
-}
-
-// listBlacklist reads the static blacklist of every selected controller
-// and flags entries missing on some of them: a station blocked on one
-// controller can still join through another.
-func (a *app) listBlacklist(ctx context.Context) error {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return err
-	}
-	targets, err := a.targets(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	dialer, err := cfg.Dialer(ctx)
-	if err != nil {
-		return err
-	}
-	return a.blacklist(ctx, targets, dialer, cfg.Vendor())
-}
-
-func (a *app) blacklist(ctx context.Context, targets []device.Device, dialer ops.Dialer, vendor *h3c.Vendor) error {
-	on := map[wireless.MAC][]string{}
-	var order []wireless.MAC
-	read, unknown := []string{}, []string{}
-	for _, d := range targets {
-		var entries []wireless.BlockedMAC
-		opErr, closeErr := dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
-			c, err := s.Collect(ctx, []string{h3c.CommandStaticBlacklist})
-			if err != nil {
-				return err
-			}
-			o, ok := c.Answer(h3c.CommandStaticBlacklist)
-			if !ok {
-				return errIncomplete
-			}
-			entries, err = vendor.StaticBlacklist(ctx, o)
-			return err
-		})
-		if err := errors.Join(opErr, closeErr); err != nil {
-			fmt.Fprintf(a.env.Stderr, msgListFailed, d.Label(), failureText(err))
-			unknown = append(unknown, d.ID)
-			continue
-		}
-		read = append(read, d.ID)
-		for _, e := range entries {
-			if on[e.MAC] == nil {
-				order = append(order, e.MAC)
-			}
-			on[e.MAC] = append(on[e.MAC], d.ID)
-		}
-	}
-	absent := map[wireless.MAC][]string{}
-	for _, mac := range order {
-		absent[mac] = slices.DeleteFunc(slices.Clone(read), func(id string) bool { return slices.Contains(on[mac], id) })
-	}
-	if a.json {
-		if err := a.emitJSON(map[string]any{"controllers": len(targets), "answered": read, "unknown": unknown, "entries": on, "absent": absent}); err != nil {
-			return err
-		}
-	} else {
-		a.printf(msgBlacklist, len(order), len(read), len(targets))
-		t := newTable(headBlacklist...)
-		for _, m := range order {
-			state := msgConsistent
-			if len(on[m]) < len(targets) {
-				state = fmt.Sprintf(msgPartialBlock, len(on[m]), len(absent[m]), len(unknown))
-			}
-			t.add(m.H3C(), state, strings.Join(on[m], ", "))
-		}
-		if err := t.render(a.env.Stdout); err != nil {
-			return err
-		}
-	}
-	if len(unknown) > 0 {
-		return errIncomplete
 	}
 	return nil
 }

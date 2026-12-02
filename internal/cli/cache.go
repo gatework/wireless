@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -89,11 +88,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 			return nil, workflow.Freshness{}, err
 		}
-		captures, err := a.fixedCaptures(ctx, cfg, dims)
-		if err != nil {
-			return nil, workflow.Freshness{}, err
-		}
-		return captures, workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, targets, captures, dims, a.env.Now()), nil
+		return a.fixedEvidence(ctx, cfg, targets, dims)
 	}
 	targets, err := a.targets(ctx, cfg)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
@@ -107,7 +102,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		Targets: targets, Dimensions: dims, Vendor: a.readVendor(cfg), Cache: st,
 		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
 	}
-	req.CachedOnly, err = a.cacheOnly(cfg, st)
+	req.CachedOnly, err = a.cacheOnly(ctx, cfg, st)
 	if err != nil {
 		return nil, workflow.Freshness{}, err
 	}
@@ -132,121 +127,109 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 	return workflow.Refresh(ctx, req)
 }
 
-func (a *app) cacheOnly(cfg *bootstrap.Config, st workflow.Store) ([]device.Device, error) {
+func (a *app) cacheOnly(ctx context.Context, cfg *bootstrap.Config, st workflow.Store) ([]device.Device, error) {
+	flat, ok := st.(*snapshot.Store)
+	if !ok || cfg.Cache.Mode == workflow.ModeLive {
+		return nil, nil
+	}
+	hosts, err := flat.Hosts()
+	if err != nil {
+		return nil, err
+	}
 	var extra []device.Device
-	if flat, ok := st.(*snapshot.Store); ok && cfg.Cache.Mode != workflow.ModeLive {
-		hosts, err := flat.Hosts()
-		if err != nil {
-			return nil, err
+	for _, host := range hosts {
+		d, configured := a.known[host]
+		if configured && a.selector.Match(d) || !a.selector.MayMatchAddress(host) {
+			continue
 		}
-		for _, host := range hosts {
-			d := device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize()
-			if !a.matched[host] && a.selector.MayMatchKnown(d) {
-				extra = append(extra, d)
+		if !configured {
+			d, err = a.cachedIdentity(ctx, flat, host)
+			if err != nil {
+				return nil, err
 			}
+			a.known[host] = d
+		}
+		if a.selector.MayMatchKnown(d) {
+			extra = append(extra, d)
 		}
 	}
 	return extra, nil
 }
 
-// fixedCaptures resolves inventory and address selectors before opening any
-// payload. Older exports without inventory names carry their names in sidecars.
-func (a *app) fixedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
-	var known map[netip.Addr]device.Device
-	if cfg.Environment == nil && !a.selector.Empty() {
-		known = make(map[netip.Addr]device.Device, len(cfg.Controllers))
-		for _, entry := range cfg.Controllers {
-			host, err := netip.ParseAddr(entry.Host)
-			if err != nil {
-				return nil, err
-			}
-			d := device.Device{Mgmt: host, Name: entry.Name, Platform: h3c.Platform}.Normalize()
-			known[d.Mgmt] = d
-		}
-	}
-	dirs, err := snapshot.List(cfg.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	var selected []capture.Capture
-	for _, dir := range dirs {
-		host := netip.MustParseAddr(filepath.Base(dir))
-		if cfg.Environment != nil && !a.matched[host] {
-			continue
-		}
-		d, ok := known[host]
-		if !ok {
-			d = device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize()
-		}
-		if cfg.Environment == nil && !a.selector.MayMatchKnown(d) {
-			continue
-		}
-		if cfg.Environment == nil && (!a.selector.Match(d) || a.exclude) {
-			prompt, err := snapshotPrompt(ctx, dir)
-			if err != nil {
-				return nil, err
-			}
-			if !a.selector.MatchNames(d, sysnameOf(prompt)) {
-				continue
-			}
-		}
-		c, err := a.fixedCapture(ctx, cfg.Vendor(), dir, dims)
+// cachedIdentity reads only the archived receipt when selectors need device metadata.
+func (a *app) cachedIdentity(ctx context.Context, flat *snapshot.Store, host netip.Addr) (device.Device, error) {
+	if !a.selector.Empty() {
+		st, ok, err := flat.Status(ctx, host)
 		if err != nil {
-			return nil, err
+			return device.Device{}, err
 		}
-		selected = append(selected, c)
+		if ok && st.Receipt != nil && st.Receipt.Device.Mgmt == host {
+			return st.Receipt.Device, nil
+		}
 	}
-	return selected, nil
+	return device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize(), nil
 }
 
-// fixedCapture projects command bodies after host selection. Configuration
-// also supplies controller identity and the timezone of authentication records.
-func (a *app) fixedCapture(ctx context.Context, v *h3c.Vendor, dir string, dims []evidence.Dimension) (capture.Capture, error) {
-	if len(dims) == 0 && a.station == nil {
-		return snapshot.ReadDir(ctx, dir)
+// fixedEvidence includes selected inventory devices without readable manifest
+// members in coverage. Only manifest members can contribute a capture.
+func (a *app) fixedEvidence(ctx context.Context, cfg *bootstrap.Config, targets []device.Device, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
+	set := cfg.SnapshotSet
+	recorded := make(map[netip.Addr]bool, len(set.Manifest.Members))
+	for _, m := range set.Manifest.Members {
+		recorded[m.Device.Mgmt] = m.Status == "available" || m.Status == "partial"
+	}
+
+	vendor := cfg.Vendor()
+	var captures []capture.Capture
+	members := make([]device.Device, 0, len(targets))
+	var failures []error
+	for _, d := range targets {
+		if err := ctx.Err(); err != nil {
+			return nil, workflow.Freshness{}, err
+		}
+		if recorded[d.Mgmt] {
+			c, excluded, err := a.fixedCapture(ctx, set, vendor, d, dims)
+			switch {
+			case err != nil:
+				if errors.Is(err, fs.ErrNotExist) {
+					// The manifest promised a body for this member.
+					err = fmt.Errorf("%w: missing recorded evidence for %s", snapshot.ErrCorrupt, d.ID)
+				}
+				failures = append(failures, err)
+			case excluded:
+				continue
+			default:
+				captures = append(captures, c)
+			}
+		}
+		members = append(members, d)
+	}
+	fresh := workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, members, captures, dims, a.env.Now())
+	return captures, fresh, errors.Join(failures...)
+}
+
+// fixedCapture resolves prompt exclusions from verified metadata before
+// opening payloads. Configuration supplies identity and authentication timezones.
+func (a *app) fixedCapture(ctx context.Context, set *snapshot.Set, v *h3c.Vendor, d device.Device, dims []evidence.Dimension) (c capture.Capture, excluded bool, err error) {
+	if a.exclude {
+		meta, err := set.ReadCommands(ctx, d.Mgmt, func(string) bool { return false })
+		if err != nil {
+			return c, false, err
+		}
+		if a.selector.Excludes(d, sysnameOf(meta.Prompt)) {
+			return c, true, nil
+		}
 	}
 	if a.station != nil {
 		v = a.station.point
 	}
 	commands := v.CoveringCommands(v.CollectCommands(dims...))
 	commands = append(commands, h3c.CommandConfiguration)
-	c, err := snapshot.ReadDirSome(ctx, dir, func(command string) bool { return slices.Contains(commands, command) })
-	if err != nil {
-		return c, err
+	c, err = set.ReadCommands(ctx, d.Mgmt, func(command string) bool { return slices.Contains(commands, command) })
+	if err == nil && a.station != nil {
+		c, err = a.station.supplementSnapshot(ctx, set, c)
 	}
-	if c.Prompt == "" {
-		prompt, err := snapshotPrompt(ctx, dir)
-		if err != nil {
-			return c, err
-		}
-		c.Prompt = prompt
-	}
-	if a.station == nil {
-		return c, nil
-	}
-	return a.station.supplementSnapshot(ctx, dir, c)
-}
-
-// snapshotPrompt reads the last recorded prompt, as snapshot.ReadDir does,
-// without opening any command response to resolve a historical name.
-func snapshotPrompt(ctx context.Context, dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range slices.Backward(entries) {
-		if !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		meta, err := snapshot.ReadSidecar(ctx, filepath.Join(dir, e.Name()))
-		if err != nil {
-			return "", err
-		}
-		if name := capture.PromptHostname(meta.PromptAfter); name != "" {
-			return meta.PromptAfter, nil
-		}
-	}
-	return "", nil
+	return c, false, err
 }
 
 // banner prints one line on how current the data is, and one line per

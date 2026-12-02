@@ -33,7 +33,7 @@ parallel: 8
 timezone: Asia/Shanghai
 
 controllers:
-  - {host: 192.0.2.10, name: AC-HQ}
+  - {host: 192.0.2.10, name: AC-HQ, site: hq, role: wlc}
   - {host: 192.0.2.20, name: AC-BRANCH}
 
 ssh:

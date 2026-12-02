@@ -21,6 +21,9 @@ type Configuration struct {
 	Groups map[string]APGroup  `json:"groups,omitempty"`
 	APs    map[string]APConfig `json:"aps,omitempty"`
 	RRM    RRM                 `json:"rrm"`
+	// StaticBlacklist lists configured station MACs. Nil means that the
+	// configuration did not establish the list; an empty slice is an answer.
+	StaticBlacklist []MAC `json:"static_blacklist,omitzero"`
 }
 
 // TemplateForSSID returns the enabled template advertising ssid. Several

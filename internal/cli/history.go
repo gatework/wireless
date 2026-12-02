@@ -157,7 +157,7 @@ func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
 
 // supplementSnapshot loads the serving radio and roam tracks identified by the
 // selected station records. A missing track stays unknown on offline replay.
-func (r *stationRead) supplementSnapshot(ctx context.Context, dir string, c capture.Capture) (capture.Capture, error) {
+func (r *stationRead) supplementSnapshot(ctx context.Context, set *snapshot.Set, c capture.Capture) (capture.Capture, error) {
 	r.inspect(ctx, c)
 	d := r.device(c.Host)
 	requested := slices.Clone(d.extra)
@@ -174,12 +174,9 @@ func (r *stationRead) supplementSnapshot(ctx context.Context, dir string, c capt
 	if len(requested) == 0 {
 		return c, nil
 	}
-	extra, err := snapshot.ReadDirSome(ctx, dir, func(cmd string) bool { return slices.Contains(requested, cmd) })
+	extra, err := set.ReadCommands(ctx, c.Host, func(cmd string) bool { return slices.Contains(requested, cmd) })
 	if err != nil {
 		return c, err
-	}
-	if !extra.Empty() && extra.DeviceKey != c.DeviceKey {
-		return c, snapshot.ErrCorrupt
 	}
 	d.tracks = make(map[wireless.MAC][]wireless.RoamRecord)
 	for _, o := range extra.Outputs {
