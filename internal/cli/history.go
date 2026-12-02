@@ -82,7 +82,7 @@ type stationDevice struct {
 }
 
 func (a *app) stationIndex(ctx context.Context, q wireless.Query, history, radioLoad bool, dims ...evidence.Dimension) (*wireless.Index, error) {
-	cfg, err := a.loadConfig(ctx, true)
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Query: true})
 	if err != nil {
 		return nil, err
 	}

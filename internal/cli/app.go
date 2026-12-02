@@ -211,17 +211,18 @@ func (a *app) lookup(ctx context.Context, text string) error {
 }
 
 func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
-	return a.loadConfig(ctx, false)
+	return a.loadConfig(ctx, bootstrap.Options{})
 }
 
-func (a *app) loadConfig(ctx context.Context, query bool) (*bootstrap.Config, error) {
+func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstrap.Config, error) {
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
-	cfg, err := bootstrap.Load(ctx, bootstrap.Options{
-		Query:       query,
-		Environment: a.environment, Offline: a.offline, Live: a.live, Snapshot: a.snapshot, NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
-	})
+	opts.Environment, opts.Offline, opts.Live = a.environment, opts.Offline || a.offline, a.live
+	opts.Snapshot, opts.NoSettings = a.snapshot, a.noSettings
+	opts.ConfigPath, opts.EnvPath = a.configPath, a.envPath
+	opts.Environ, opts.Home = a.env.Environ, a.env.Home
+	cfg, err := bootstrap.Load(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +230,7 @@ func (a *app) loadConfig(ctx context.Context, query bool) (*bootstrap.Config, er
 		cfg.CacheDir = a.cacheDir
 	}
 	switch {
-	case a.offline:
+	case opts.Offline:
 		cfg.Cache.Mode = workflow.ModeOffline
 	case a.live:
 		cfg.Cache.Mode = workflow.ModeLive

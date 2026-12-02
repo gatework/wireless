@@ -24,7 +24,7 @@ import (
 
 // index decodes the selected controllers from the fixed snapshot or cache.
 func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.Index, error) {
-	cfg, err := a.loadConfig(ctx, true)
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Query: true})
 	if err != nil {
 		return nil, err
 	}

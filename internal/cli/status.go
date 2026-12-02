@@ -227,7 +227,7 @@ func (a *app) cacheCommand() *cobra.Command {
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.config(cmd.Context())
+			cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true})
 			if err != nil {
 				return err
 			}
@@ -253,7 +253,7 @@ func (a *app) cacheCommand() *cobra.Command {
 	prune := &cobra.Command{
 		Use: "prune", Short: shortCachePrune, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.config(cmd.Context())
+			cfg, err := a.localCacheConfig(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -312,8 +312,7 @@ func (a *app) localCacheConfig(ctx context.Context) (*bootstrap.Config, error) {
 	if a.live {
 		return nil, fmt.Errorf("%w: 环境缓存操作与 --live 冲突", bootstrap.ErrConfig)
 	}
-	a.offline = true
-	return a.config(ctx)
+	return a.loadConfig(ctx, bootstrap.Options{Current: true, Offline: true})
 }
 
 func (a *app) cacheScope(ctx context.Context, cfg *bootstrap.Config) (cachecmd.Scope, error) {

@@ -186,6 +186,17 @@ func TestSnapshotIDPrecedenceAndOfflineDialer(t *testing.T) {
 			t.Fatalf("fixed snapshot dialer: %v", err)
 		}
 	}
+	for _, opts := range []bootstrap.Options{{Live: true, Query: true}, {Current: true, Offline: true}} {
+		opts.Home, opts.ConfigPath = home, settings
+		cfg, err := bootstrap.Load(t.Context(), opts)
+		if err != nil || cfg.Snapshot != "" {
+			t.Fatalf("default snapshot overrode requested mode: %v", err)
+		}
+		opts.Snapshot = set.ID
+		if _, err := bootstrap.Load(t.Context(), opts); !errors.Is(err, bootstrap.ErrConfig) {
+			t.Fatalf("explicit snapshot conflict: %v", err)
+		}
+	}
 }
 
 func TestLiveRecorderUsesMergedEnvironment(t *testing.T) {

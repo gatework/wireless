@@ -28,7 +28,9 @@ var ErrConfig = nbootstrap.ErrConfig
 // Options locates the configuration.
 type Options struct {
 	// Query defers environment credentials until a runtime read needs a device.
-	Query         bool
+	Query bool
+	// Current selects the mutable cache for cache management commands.
+	Current       bool
 	Environment   string
 	Offline, Live bool
 	Snapshot      string
@@ -164,7 +166,11 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		o.EnvPath = cmp.Or(o.EnvPath, profile.EnvFile)
 	}
 	c.env = process
-	pinned := o.Snapshot != "" || process["WIRELESS_SNAPSHOT"] != "" || f.Snapshot != ""
+	if o.Snapshot != "" && (o.Live || o.Current) {
+		return nil, fmt.Errorf("%w: --snapshot conflicts with live or mutable cache operations", ErrConfig)
+	}
+	useDefaultSnapshot := !o.Live && !o.Current
+	pinned := useDefaultSnapshot && cmp.Or(o.Snapshot, process["WIRELESS_SNAPSHOT"], f.Snapshot) != ""
 	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline)) {
 		if o.Query && profile != nil {
 			c.queryPort = queryEnvironmentPort(settings, *profile, c.Path, o)
@@ -184,23 +190,11 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		ssh := profile.SSH
 		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
 	}
-	c.Snapshot = cmp.Or(o.Snapshot, c.Snapshot)
-	if c.Snapshot != "" {
-		if o.Live {
-			return nil, fmt.Errorf("%w: --live conflicts with a fixed snapshot", ErrConfig)
+	if useDefaultSnapshot {
+		id := cmp.Or(o.Snapshot, c.env["WIRELESS_SNAPSHOT"], f.Snapshot)
+		if err := c.pinSnapshot(ctx, id); err != nil {
+			return nil, err
 		}
-		if profile == nil {
-			return nil, fmt.Errorf("%w: --snapshot requires an environment", ErrConfig)
-		}
-		set, err := snapshot.OpenBoundSet(ctx, profile.CacheDir, profile.Name, c.Snapshot, c.members)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrConfig, err)
-		}
-		if set.Manifest.Kind != "runtime" {
-			return nil, fmt.Errorf("%w: wireless requires runtime observations", ErrConfig)
-		}
-		c.Snapshot = set.RuntimeDir()
-		c.Cache.Mode = workflow.ModeOffline
 	}
 	return c, nil
 }
@@ -209,12 +203,30 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 // environment over the credentials file.
 func (c *Config) Env(name string) string { return c.env[name] }
 
+func (c *Config) pinSnapshot(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	if c.Environment == nil {
+		return fmt.Errorf("%w: --snapshot requires an environment", ErrConfig)
+	}
+	set, err := snapshot.OpenBoundSet(ctx, c.Environment.CacheDir, c.Environment.Name, id, c.members)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	if set.Manifest.Kind != "runtime" {
+		return fmt.Errorf("%w: wireless requires runtime observations", ErrConfig)
+	}
+	c.Snapshot = set.RuntimeDir()
+	c.Cache.Mode = workflow.ModeOffline
+	return nil
+}
+
 func (c *Config) apply(f file, home string) error {
 	data := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}
-	c.Snapshot = cmp.Or(c.env["WIRELESS_SNAPSHOT"], f.Snapshot)
 	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
