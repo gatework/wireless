@@ -68,6 +68,9 @@ func TestHealthCollectionContract(t *testing.T) {
 			dir, now := healthCache(t, tc.stale)
 			settings := filepath.Join(t.TempDir(), "wireless.yml")
 			conf := fmt.Sprintf("controllers: [{host: 127.0.0.1, name: AC-1}, {host: 127.0.0.2, name: AC-2}]\nparallel: 1\nssh: {port: %d, connect_retries: 0, login_timeout: 250ms}\n", l.Addr().(*net.TCPAddr).Port)
+			if slices.Contains(tc.args, "--collect") || slices.Contains(tc.args, "--live") || tc.args[0] == "collect" {
+				conf += "snapshot: " + filepath.Join(t.TempDir(), "historical") + "\n"
+			}
 			if err := os.WriteFile(settings, []byte(conf), 0600); err != nil {
 				t.Fatal(err)
 			}

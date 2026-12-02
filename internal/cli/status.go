@@ -70,8 +70,11 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	for _, st := range saved.status {
-		if st.Failed() {
+	if len(captures) == 0 {
+		return errIncomplete
+	}
+	for _, c := range captures {
+		if saved.status[c.Host].Failed() || !slices.ContainsFunc(c.Outputs, capture.Output.OK) {
 			return errIncomplete
 		}
 	}

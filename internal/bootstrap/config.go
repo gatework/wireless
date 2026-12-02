@@ -33,10 +33,12 @@ var ErrConfig = nbootstrap.ErrConfig
 
 // Options locates the configuration.
 type Options struct {
-	Environment   string
-	Offline, Live bool
-	Snapshot      string
-	NoSettings    bool
+	Environment    string
+	Offline, Watch bool
+	// Collect selects the working collection even when settings specify a snapshot.
+	Collect    bool
+	Snapshot   string
+	NoSettings bool
 	// ConfigPath is an explicit wireless.yml; empty means discovery.
 	ConfigPath string
 	// EnvPath is an explicit credentials file; empty means the .env next
@@ -183,8 +185,9 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		o.EnvPath = cmp.Or(o.EnvPath, profile.EnvFile)
 	}
 	c.env = process
-	pinned := o.Snapshot != "" || process["WIRELESS_SNAPSHOT"] != "" || f.Snapshot != ""
-	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(cache.ModeOffline)) {
+	live := o.Collect || o.Watch
+	pinned := o.Snapshot != "" || (!o.Collect && (process["WIRELESS_SNAPSHOT"] != "" || f.Snapshot != ""))
+	if !pinned && !o.Offline && (live || f.Cache.Refresh != string(cache.ModeOffline)) {
 		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
 		if err != nil {
 			return nil, err
@@ -199,15 +202,15 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		ssh := profile.SSH
 		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
 	}
-	if o.Snapshot != "" {
+	if o.Collect || o.Snapshot != "" {
 		c.Snapshot = o.Snapshot
 	}
 	if c.Snapshot != "" || o.Offline {
-		if o.Live {
+		if live {
 			return nil, fmt.Errorf("%w: --live conflicts with a fixed snapshot", ErrConfig)
 		}
 		c.Cache.Mode = cache.ModeOffline
-	} else if o.Live {
+	} else if live {
 		c.Cache.Mode = cache.ModeLive
 	}
 	return c, nil

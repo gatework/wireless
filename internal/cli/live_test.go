@@ -158,7 +158,10 @@ func TestLive_failedCollectionKeepsSavedObservations(t *testing.T) {
 	code, out, diag := l.run([][]step{broken}, "locate", "alice", "--collect", "--json")
 	var query struct {
 		Freshness struct {
-			Controllers []struct{ Receipt cache.Receipt }
+			Controllers []struct {
+				Receipt               cache.Receipt
+				LastCollectionFailure string `json:"last_collection_failure"`
+			}
 		}
 	}
 	if err := json.Unmarshal([]byte(out), &query); err != nil || code != cli.ExitIncomplete || len(query.Freshness.Controllers) != 1 {
@@ -171,6 +174,10 @@ func TestLive_failedCollectionKeepsSavedObservations(t *testing.T) {
 	code, out, diag = l.run(nil, "locate", "alice")
 	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(diag, "已保存快照") {
 		t.Fatalf("saved evidence after failure: exit %d\n%s\n%s", code, out, diag)
+	}
+	code, out, diag = l.run(nil, "locate", "alice", "--json")
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &query) != nil || len(query.Freshness.Controllers) != 1 || query.Freshness.Controllers[0].LastCollectionFailure != string(r.Failure) {
+		t.Fatalf("saved evidence lost the last collection failure: %d %s %s", code, out, diag)
 	}
 }
 

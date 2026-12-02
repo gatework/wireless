@@ -75,7 +75,7 @@ func (a *app) queryEvidence(ctx context.Context, cfg *bootstrap.Config, dims []e
 	if err != nil {
 		return nil, workflow.Freshness{}, err
 	}
-	return saved.captures, workflow.Saved(saved.captures, saved.targets, dims, cfg.Vendor(), cfg.Cache, a.env.Now()), nil
+	return saved.captures, workflow.Saved(saved.captures, saved.targets, saved.status, dims, cfg.Vendor(), cfg.Cache, a.env.Now()), nil
 }
 
 type savedControllers struct {

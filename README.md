@@ -83,7 +83,7 @@ wireless block list                      # 全网黑名单一致性
 
 ## 采集与快照
 
-单独运行 `wireless collect`，或将 `--collect` 用在定位、巡检等查询上。本次采集失败时，回执记录对应设备、命令与失败原因。仍可分析本次成功返回的维度。工作目录会保留各维度上一次成功的观测，下次本地查询显示其观测时间。
+单独运行 `wireless collect`，或将 `--collect` 用在定位、巡检等查询上。显式采集会使用工作采集目录，即使 YAML 的 `snapshot` 或 `WIRELESS_SNAPSHOT` 指向历史快照。命令行同时指定 `--snapshot` 和采集会报参数错误。本次采集失败时，回执记录对应设备、命令与失败原因。仍可分析本次成功返回的维度。工作目录会保留各维度上一次成功的观测，下次本地查询显示其观测时间。已有完整观测时，JSON 的 `last_collection_failure` 单独给出最近采集失败的原因。所选控制器尚无观测时，状态与查询都返回退出码 1。
 
 `wireless watch` 周期采集终端轨迹和全量观测。各轮次串行执行，`wireless collection status` 显示历史。采集和任务失败写入事件日志，可按配置发送 Webhook。示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 

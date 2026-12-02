@@ -56,26 +56,26 @@ type Env struct {
 
 // app holds global flags and lazily built resources for one invocation.
 type app struct {
-	invocation        *ncli.Invocation
-	env               Env
-	noSettings        bool
-	environment       string
-	offline           bool
-	deviceAccess      bool
-	requireLiveSource bool
-	configPath        string
-	envPath           string
-	snapshot          string
-	json              bool
-	collectFirst      bool
-	maxAge            time.Duration
-	selector          device.Selector
-	incomplete        bool
-	quiet             bool
-	cacheDir          string
-	limit             int
-	parallel          int
-	verbose           bool
+	invocation   *ncli.Invocation
+	env          Env
+	noSettings   bool
+	environment  string
+	offline      bool
+	deviceAccess bool
+	watching     bool
+	configPath   string
+	envPath      string
+	snapshot     string
+	json         bool
+	collectFirst bool
+	maxAge       time.Duration
+	selector     device.Selector
+	incomplete   bool
+	quiet        bool
+	cacheDir     string
+	limit        int
+	parallel     int
+	verbose      bool
 
 	cfg *bootstrap.Config
 	// fresh is the freshness of the last loaded index, reported with
@@ -207,16 +207,16 @@ func (a *app) root() *cobra.Command {
 
 // validate rejects incompatible inputs before opening any evidence source.
 func (a *app) validate(cmd *cobra.Command, _ []string) error {
-	collecting := a.collectFirst || cmd.Name() == "collect"
-	a.requireLiveSource = collecting || cmd.Name() == "watch"
-	a.deviceAccess = a.requireLiveSource || cmd.Name() == "apply"
+	a.collectFirst = a.collectFirst || cmd.Name() == "collect"
+	a.watching = cmd.Name() == "watch"
+	a.deviceAccess = a.collectFirst || a.watching || cmd.Name() == "apply"
 	if a.offline && a.deviceAccess {
 		return fmt.Errorf("%w：--offline 不能与采集或执行变更同时使用", ncli.ErrUsage)
 	}
-	if err := ncli.ValidateCollection(collecting, a.maxAge); err != nil {
+	if err := ncli.ValidateCollection(a.collectFirst, a.maxAge); err != nil {
 		return err
 	}
-	if a.snapshot != "" && (collecting || cmd.Name() == "watch") {
+	if a.snapshot != "" && (a.collectFirst || a.watching) {
 		return fmt.Errorf("%w：--snapshot 指定已保存的快照，采集请使用目标清单", ncli.ErrUsage)
 	}
 	sel, err := ncli.DeviceSelector(cmd)
@@ -266,7 +266,7 @@ func (a *app) config(ctx context.Context) (*bootstrap.Config, error) {
 		return a.cfg, nil
 	}
 	opts := bootstrap.Options{
-		Environment: a.environment, Offline: !a.deviceAccess, Live: a.requireLiveSource, Snapshot: a.snapshot,
+		Environment: a.environment, Offline: !a.deviceAccess, Watch: a.watching, Collect: a.collectFirst, Snapshot: a.snapshot,
 		NoSettings: a.noSettings, ConfigPath: a.configPath, EnvPath: a.envPath, Environ: a.env.Environ, Home: a.env.Home,
 	}
 	if a.env.Configure != nil {

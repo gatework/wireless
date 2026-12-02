@@ -505,7 +505,7 @@ func TestHistoricalCollectionStatusIncludesFailedTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, code := range []failure.Code{failure.CodeUnset, failure.CodeIncomplete} {
+	for i, code := range []failure.Code{failure.CodeUnset, failure.CodeAuth} {
 		host := netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)})
 		if err := st.SetStatus(t.Context(), host, cache.Status{LastAttempt: time.Now(), Failure: code}); err != nil {
 			t.Fatal(err)
@@ -520,11 +520,51 @@ func TestHistoricalCollectionStatusIncludesFailedTargets(t *testing.T) {
 			}
 		}
 	}
-	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Controllers) != 2 || doc.Result.Controllers[0].Collection == nil || doc.Result.Controllers[1].Collection == nil || doc.Result.Controllers[1].Collection.Failure != failure.CodeIncomplete {
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Controllers) != 2 || doc.Result.Controllers[0].Collection == nil || doc.Result.Controllers[1].Collection == nil || doc.Result.Controllers[1].Collection.Failure != failure.CodeAuth {
 		t.Fatalf("historical receipts: %d %s %s", code, out, diag)
 	}
 	code, out, diag = run(t, "collection", "status", "--snapshot", dir)
 	if code != cli.ExitIncomplete || !strings.Contains(out, "198.51.100.2") {
 		t.Fatalf("historical receipt table: %d %s %s", code, out, diag)
+	}
+}
+
+func TestSavedSummaryAndStatusOfUnobservedController(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(t.TempDir(), "wireless.yml")
+	if err := os.WriteFile(settings, []byte("controllers: [{id: ac, host: 192.0.2.13}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := snapshot.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []failure.Code{failure.CodeIncomplete, failure.CodeAuth} {
+		if cause == failure.CodeAuth {
+			if err := st.SetStatus(t.Context(), netip.MustParseAddr("192.0.2.13"), cache.Status{LastAttempt: time.Now(), Failure: cause}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := []string{"--snapshot", dir, "--settings", settings, "--select", "id=ac", "--json"}
+		code, out, diag := run(t, append([]string{"collection", "status"}, args...)...)
+		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) {
+			t.Fatalf("status: %d %s %s", code, out, diag)
+		}
+		code, out, diag = run(t, append([]string{"summary"}, args...)...)
+		var doc struct {
+			Freshness struct {
+				Controllers []struct {
+					Failure failure.Code
+					Receipt cache.Receipt
+				}
+			}
+		}
+		if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Freshness.Controllers) != 1 {
+			t.Fatalf("summary: %d %s %s", code, out, diag)
+		}
+		controller := doc.Freshness.Controllers[0]
+		if controller.Failure != cause || controller.Receipt.Failure != cause || controller.Receipt.Source != cache.SourceUnavailable {
+			t.Fatalf("saved failure: %+v", controller)
+		}
 	}
 }

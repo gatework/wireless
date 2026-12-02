@@ -79,7 +79,9 @@ type ControllerFreshness struct {
 	Missing []evidence.Dimension `json:"missing,omitempty"`
 	Skipped cache.Skip           `json:"skipped,omitempty"`
 	Failure failure.Code         `json:"failure,omitempty"`
-	Receipt *cache.Receipt       `json:"receipt,omitempty"`
+	// LastCollectionFailure describes a later failed attempt when saved observations are still available.
+	LastCollectionFailure failure.Code   `json:"last_collection_failure,omitempty"`
+	Receipt               *cache.Receipt `json:"receipt,omitempty"`
 }
 
 // Collect returns the evidence authorized for this request. The durable store
@@ -127,7 +129,7 @@ func Collect(ctx context.Context, r CollectRequest) ([]capture.Capture, Freshnes
 }
 
 // Saved describes local evidence without creating a store or contacting inventory.
-func Saved(caps []capture.Capture, targets []device.Device, dims []evidence.Dimension, v Vendor, p Policy, now time.Time) Freshness {
+func Saved(caps []capture.Capture, targets []device.Device, statuses map[netip.Addr]cache.Status, dims []evidence.Dimension, v Vendor, p Policy, now time.Time) Freshness {
 	dims = dimensions(dims)
 	f := Freshness{Mode: cache.ModeOffline}
 	seen := make(map[netip.Addr]bool)
@@ -145,13 +147,17 @@ func Saved(caps []capture.Capture, targets []device.Device, dims []evidence.Dime
 		fresh := p.Fresh(now, e, dims, cache.Decision{}, false)
 		receipt := ops.Receipt(e.Device, v, dims, c, cache.SourceStored, nil)
 		receipt.Stored = true
-		f.Controllers = append(f.Controllers, ControllerFreshness{Host: c.Host.String(), Oldest: fresh.Oldest, Stale: fresh.Stale, Receipt: &receipt})
+		f.Controllers = append(f.Controllers, ControllerFreshness{Host: c.Host.String(), Oldest: fresh.Oldest, Stale: fresh.Stale, LastCollectionFailure: statuses[c.Host].Failure, Receipt: &receipt})
 		seen[c.Host] = true
 	}
 	for _, d := range targets {
 		if !seen[d.Mgmt] {
-			receipt := ops.Receipt(d, v, dims, capture.Capture{}, cache.SourceUnavailable, failure.New(failure.CodeIncomplete, "missing snapshot"))
-			f.Controllers = append(f.Controllers, ControllerFreshness{Host: d.Mgmt.String(), Missing: dims, Receipt: &receipt})
+			code := statuses[d.Mgmt].Failure
+			if code == failure.CodeUnset {
+				code = failure.CodeIncomplete
+			}
+			receipt := ops.Receipt(d, v, dims, capture.Capture{}, cache.SourceUnavailable, failure.New(code, "missing snapshot"))
+			f.Controllers = append(f.Controllers, ControllerFreshness{Host: d.Mgmt.String(), Missing: dims, Failure: code, Receipt: &receipt})
 		}
 	}
 	slices.SortFunc(f.Controllers, func(a, b ControllerFreshness) int {
