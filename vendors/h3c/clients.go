@@ -104,7 +104,7 @@ func client(r *record) (wireless.Client, bool) {
 	}
 	c.RxRate, c.TxRate, _ = pair(r.str("rate"))
 	c.RxKbps, c.TxKbps, _ = pair(r.str("speed"))
-	c.Online, _ = duration(r.str("online"))
+	c.Online, c.OnlineKnown = duration(r.str("online"))
 	return c, true
 }
 

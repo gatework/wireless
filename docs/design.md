@@ -135,7 +135,7 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 
 **数据来源**有两个：
 
-- `collect` 或 `watch` 每采到一次 clients，就向 `<snapshot>/journal/<UTC日期>.jsonl` 追加每个终端一条记录：`{t, ctrl, mac, ap, radio, ch, rssi, ip, online}`，保留 `history_days` 天；
+- `collect` 或 `watch` 采到 clients 后向 Wireless 本地缓存的 `journal/<UTC日期>.jsonl` 追加终端观测，保留 `history_days` 天。固定快照查询使用快照内的回显。
 - `--live` 时读取 `display wlan mobility roam-track mac-address M`，即 AC 自己的漫游历史。各列按内容识别，不依赖位置；同时兼容旧版 `d:h:m:s` / `-HOME AC-` 格式。
 
 **事件提取**：在相邻两次观测之间判定。
@@ -179,11 +179,11 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 | 账号 | 精确匹配，从不做子串匹配 |
 | 片段 | 命中多个 MAC 时必须加 `--all`，否则列出候选并退出 |
 
-**全网封堵**：静态黑名单按 AC 生效，所以 `block add` 默认对所有已配置的控制器生成计划；没有配置控制器时，取快照中出现的全部控制器。
+**全网封堵**：静态黑名单按 AC 生效，所以 `change plan block` 默认对所有已配置的控制器生成计划；没有配置控制器时，取快照中出现的全部控制器。
 
 - 终端当前在线的 AC 上，计划为"先加黑名单，再踢下线"，避免已有关联继续保持；
 - 所有计划一次确认后并发执行，每台 AC 独立写日志；
-- 任意一台不是 verified 时退出码为 1；
+- 执行结果需要复核时返回 4，执行前证据不全时返回 1；
 - `block list` 汇总全网黑名单，并标出只存在于部分 AC 上的条目；
 - `kick` 只对快照中终端在线的 AC 生效。
 
@@ -236,8 +236,8 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
                                                                  └─ health.Inspector (assess)
 ```
 
-- 查询默认只读快照，9 台 AC、约 6300 个终端的全量解析在 1 秒以内完成。
-- `--live` 先刷新所需维度，再按命令粒度合并进快照。例如 `find` 只采终端和认证会话，已有的 AP 和配置保持不动。
+- 默认查询按所需维度检查缓存的有效期。固定快照回放使用导入时的观测。
+- `--live` 刷新所需维度，再按命令合并到环境缓存。例如 `auth` 请求 802.1X 和 MAC 认证会话。
 - 采集失败的 AC 也会保存已经收到的回显。
 
 ## 7.1 本地缓存与自动刷新
@@ -246,7 +246,8 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 
 | 环节 | 规则 |
 | --- | --- |
-| 导入 | `--snapshot DIR` 或 `snapshot:` 配置的离线目录只读取，从不写入。每次运行按命令合并进缓存，较新的回显胜出；之后无需再指定 |
+| 导入 | `cache import DIR --environment NAME` 认领原始回显、发布快照并将更新的观测合并到环境缓存。`--dry-run` 只预览 |
+| 回放 | `snapshot list` 和 `snapshot show ID` 查看环境中的清单。查询传入 `--snapshot ID`，从这一批已绑定设备身份的运行回显读取 |
 | 有效期 | 按维度设置：终端和会话 5m、黑名单 10m、AP/BSS 30m、冲突 1h、配置 24h。每个命令只检查自己用到的维度 |
 | 刷新 | `auto` 只刷新过期维度；`--live` 强制刷新；`--offline` 绝不连接设备。没有凭据或该控制器不在配置中时，只用缓存 |
 | 预算 | 一次查询的刷新最多 45s，超时的控制器视为本次刷新失败 |
@@ -254,7 +255,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | 退避 | 失败后 2m 内不再尝试该控制器，避免每次查询都等待，也避免反复认证失败导致账号被锁 |
 | 并发 | 每台控制器一把写锁（`.locks/<ip>.lock`），watch 与交互查询可以同时运行 |
 | 可见性 | stderr 横幅显示数据时间、已过期的控制器数、刷新失败的原因与回退的缓存时间；`--json` 的输出形如 `{freshness, result}` |
-| 处置 | kick/block 解析目标前，强制刷新终端和会话数据 |
+| 处置 | change plan 可选固定快照或实时采集，实时证据不全时终止规划 |
 
 保持缓存常热：用 `wireless watch` 作为常驻服务（示例见 `examples/` 中的 systemd 和 launchd 配置）。这样交互查询几乎总能直接命中新鲜缓存。
 
@@ -273,19 +274,19 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 ## 8. 处置闭环（action）
 
 ```
-plan（渲染命令 + 回读命令，指纹）→ 人工确认（输入 "KICK aabb-ccdd-eeff"）
-→ apply.Run：回读 → CheckBefore → 逐条写入（意图先入日志）→ 回读 → CheckAfter → configuration_verified
+change plan → change show PLAN_ID → change apply PLAN_ID --confirm PLAN_ID
+→ 按步骤记录命令、初始状态与读回 → change verify EXECUTION_ID
 ```
 
 | 动作 | 命令（H3C） | 前置条件 | 验证 |
 | --- | --- | --- | --- |
 | kick | `reset wlan client mac-address M` | 终端在线 | 终端消失，或关联时长变短（已重新关联） |
-| block add | `system-view` / `wlan static-blacklist mac-address M` / `return` | 不在黑名单中 | 在黑名单中 |
-| block remove | `undo wlan static-blacklist mac-address M` | 在黑名单中 | 不在黑名单中 |
+| change plan block | `system-view` / `wlan static-blacklist mac-address M` / `return` | 不在黑名单中 | 在黑名单中 |
+| change plan unblock | `undo wlan static-blacklist mac-address M` | 在黑名单中 | 不在黑名单中 |
 
 - 命令执行后才失败的情况记为 `uncertain`，不自动重试。
 - 只有显式指定 `--save` 时才保存配置，且在执行变更的同一会话中进行。
-- 这些命令在现有快照中没有样例，首次使用前应在测试 AC 上先用 `--plan` 预览并核对语法。
+- `change show PLAN_ID` 显示原生命令、回读命令和可用的逆向操作。踢线的执行回读必须看到终端消失或关联时长变短。`change verify` 展示当前会话，并通过该次执行的前后回执复核历史踢线。
 
 ## 9. 复用
 

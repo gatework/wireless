@@ -2,23 +2,26 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/store/journal"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
@@ -28,72 +31,200 @@ import (
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
-// errAborted marks an action the operator did not confirm.
-var errAborted = errors.New("cli: aborted")
-
 // maxTargets bounds one invocation; a larger list is almost certainly a
 // mistake in a file.
 const maxTargets = 500
 
-// actionFlags are shared by every action command.
-type actionFlags struct {
-	yes, planOnly, save, all bool
-	file                     string
-}
-
-func (f *actionFlags) bind(cmd *cobra.Command, save bool) {
-	cmd.Flags().BoolVar(&f.yes, "yes", false, flagYes)
-	cmd.Flags().BoolVar(&f.planOnly, "plan", false, flagPlanOnly)
-	cmd.Flags().BoolVar(&f.all, "all", false, flagAll)
-	cmd.Flags().StringVarP(&f.file, "file", "f", "", flagFile)
-	if save {
-		cmd.Flags().BoolVar(&f.save, "save", false, flagSave)
-	}
-}
-
-func (a *app) kickCommand() *cobra.Command {
-	var f actionFlags
-	cmd := &cobra.Command{
-		Use: "kick <MAC|IP|账号>...", Short: shortKick, Args: cobra.ArbitraryArgs,
-		Example: "  wireless kick 10.158.8.247 --plan\n  wireless kick aa32-ed65-d5c7\n  wireless kick -f list.txt --yes",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindKick, args, f)
-		},
-	}
-	f.bind(cmd, false)
-	return cmd
-}
-
 func (a *app) blockCommand() *cobra.Command {
 	block := &cobra.Command{Use: "block", Short: shortBlock}
-	var add, del actionFlags
-	addCmd := &cobra.Command{
-		Use: "add <MAC|IP|账号>...", Short: shortBlockAdd, Args: cobra.ArbitraryArgs,
-		Example: "  wireless block add 10.158.8.247 --plan   # 全网所有控制器\n  wireless block add aa32-ed65-d5c7 -c SZX10\n  wireless block add -f incident.txt --save",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindBlock, args, add)
-		},
-	}
-	add.bind(addCmd, true)
-	delCmd := &cobra.Command{
-		Use: "remove <MAC|IP|账号>...", Aliases: []string{"rm", "del"}, Short: shortBlockDel, Args: cobra.ArbitraryArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runAction(cmd.Context(), action.KindUnblock, args, del)
-		},
-	}
-	del.bind(delCmd, true)
-	listCmd := &cobra.Command{
-		Use: "list", Short: shortBlockList, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.listBlacklist(cmd.Context()) },
-	}
-	block.AddCommand(addCmd, delCmd, listCmd)
+	block.AddCommand(&cobra.Command{Use: "list", Short: shortBlockList, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return a.listBlacklist(cmd.Context()) }})
 	return block
 }
 
-// runAction resolves what the operator typed to stations, plans the
-// action on the right controllers, confirms once and runs every plan.
-func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f actionFlags) error {
-	inputs, err := a.actionInputs(args, f.file)
+var errChangeUndecided = errors.New("执行结果尚待复核")
+
+func (a *app) changeCommand() *cobra.Command {
+	var ledger string
+	parent := &cobra.Command{Use: "change", Short: "规划、审阅、执行及复核终端变更"}
+	parent.PersistentFlags().StringVar(&ledger, "journal", "", "计划和执行记录根目录")
+	plan := &cobra.Command{Use: "plan", Short: "解析目标并保存有序计划"}
+	for _, kind := range []action.Kind{action.KindKick, action.KindBlock, action.KindUnblock} {
+		var all, save bool
+		var file string
+		cmd := &cobra.Command{Use: string(kind) + " <MAC|IP|账号>...", Short: map[action.Kind]string{action.KindKick: shortKick, action.KindBlock: shortBlockAdd, action.KindUnblock: shortBlockDel}[kind], Args: cobra.ArbitraryArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			return a.planAction(cmd.Context(), ledger, kind, args, all, file, save)
+		}}
+		cmd.Flags().BoolVar(&all, "all", false, flagAll)
+		cmd.Flags().StringVarP(&file, "file", "f", "", flagFile)
+		if kind != action.KindKick {
+			cmd.Flags().BoolVar(&save, "save", false, flagSave)
+		}
+		plan.AddCommand(cmd)
+	}
+	show, applyCmd, verify := a.showStationChange(&ledger), a.applyStationChange(&ledger), a.verifyStationChange(&ledger)
+	for _, c := range []*cobra.Command{show, applyCmd, verify} {
+		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
+			for _, flag := range []string{"select", "exclude", "snapshot", "live"} {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("范围与证据已在 change plan 中确定，不能指定 --%s", flag)
+				}
+			}
+			return nil
+		}
+	}
+	parent.AddCommand(plan, show, applyCmd, verify)
+	return parent
+}
+
+func (a *app) showStationChange(ledger *string) *cobra.Command {
+	show := &cobra.Command{Use: "show PLAN_ID|EXECUTION_ID", Short: "审阅计划或执行证据", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		a.offline = true // reviewing stored evidence requires no credentials
+		cfg, err := a.config(ctx)
+		if err != nil {
+			return err
+		}
+		root := cmp.Or(*ledger, cfg.JournalDir)
+		if evidence.Digest(args[0]).Valid() {
+			review, err := bootstrap.LoadPlans(ctx, root, args[0], cfg.Vendor())
+			if err != nil {
+				return err
+			}
+			return a.renderPlans(args[0], review.Plans, review.Save, review.Selection)
+		}
+		at, err := journal.OpenAttempt(ctx, root, args[0])
+		if err != nil {
+			return err
+		}
+		review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+		if err != nil {
+			return err
+		}
+		st, err := store.OpenExisting(root)
+		if err != nil {
+			return err
+		}
+		rep, err := bootstrap.ReadAttempt(ctx, st, at, review)
+		if err != nil {
+			return err
+		}
+		return a.renderAttempt(rep)
+	}}
+	return show
+}
+
+func (a *app) applyStationChange(ledger *string) *cobra.Command {
+	var confirm string
+	applyCmd := &cobra.Command{Use: "apply PLAN_ID", Short: "确认计划摘要后执行", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		if !evidence.Digest(confirm).Valid() || confirm != args[0] {
+			return fmt.Errorf("需要 --confirm %s，须与完整计划 ID 一致", args[0])
+		}
+		cfg, err := a.config(ctx)
+		if err != nil {
+			return err
+		}
+		root := cmp.Or(*ledger, cfg.JournalDir)
+		review, err := bootstrap.LoadPlans(ctx, root, args[0], cfg.Vendor())
+		if err != nil {
+			return err
+		}
+
+		if err := cfg.CheckStationScope(review); err != nil {
+			return err
+		}
+		d, err := cfg.Dialer(ctx)
+		if err != nil {
+			return err
+		}
+		st, err := store.OpenExisting(root)
+		if err != nil {
+			return err
+		}
+		at, err := journal.StartAttempt(ctx, root, args[0])
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
+			return err
+		}
+		rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now)
+		if err := a.renderAttempt(rep); err != nil {
+			return err
+		}
+		return stationOutcome(rep, runErr)
+	}}
+	applyCmd.Flags().StringVar(&confirm, "confirm", "", "必填，须与所审计划的完整 ID 一致")
+	return applyCmd
+}
+
+func stationOutcome(rep bootstrap.AttemptReport, runErr error) error {
+	var incomplete bool
+	for _, o := range rep.Outcomes {
+		if o.Record.Unconfirmed || o.Record.Sent() && (runErr != nil || !o.Succeeded()) {
+			return errors.Join(errChangeUndecided, runErr)
+		}
+		incomplete = incomplete || !o.Succeeded()
+	}
+	if runErr != nil {
+		return runErr
+	}
+	if incomplete || !rep.Finished {
+		return errIncomplete
+	}
+	return nil
+}
+
+func (a *app) verifyStationChange(ledger *string) *cobra.Command {
+	verify := &cobra.Command{Use: "verify EXECUTION_ID", Short: "只读复核各控制器的黑名单或终端会话", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		cfg, err := a.config(ctx)
+		if err != nil {
+			return err
+		}
+		root := cmp.Or(*ledger, cfg.JournalDir)
+		at, err := journal.OpenAttempt(ctx, root, args[0])
+		if err != nil {
+			return err
+		}
+		review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+		if err != nil {
+			return err
+		}
+		st, err := store.OpenExisting(root)
+		if err != nil {
+			return err
+		}
+		if err := cfg.CheckStationScope(review); err != nil {
+			return err
+		}
+		d, err := cfg.Dialer(ctx)
+		if err != nil {
+			return err
+		}
+		proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
+		if err != nil {
+			return err
+		}
+		if a.json {
+			if err := a.emitJSON(map[string]any{"execution_id": at.ID, "plan_id": at.Plan, "steps": proofs}); err != nil {
+				return err
+			}
+		} else {
+			for _, proof := range proofs {
+				a.printf("%s  %s\n", proof.Step, proof.Status)
+			}
+		}
+		if !ok {
+			return errChangeUndecided
+		}
+		return nil
+	}}
+	return verify
+}
+
+func (a *app) planAction(ctx context.Context, root string, kind action.Kind, args []string, all bool, file string, save bool) error {
+	inputs, err := a.actionInputs(args, file)
 	if err != nil {
 		return err
 	}
@@ -101,21 +232,21 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil {
 		return err
 	}
-	// Resolve targets on current data: a station may have roamed since the
-	// cache was written. Without credentials the cache is all there is,
-	// and the banner says how old it is.
-	if cfg.Cache.Mode == workflow.ModeAuto && !f.planOnly && cfg.HasCredentials(ctx) {
-		cfg.Cache.Mode = workflow.ModeLive
-		defer func() { cfg.Cache.Mode = workflow.ModeAuto }()
-	}
 	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
 	if err != nil && !errors.Is(err, errNotFound) {
 		return err
 	}
-	if a.partialRead != nil && !f.planOnly {
-		return a.partialRead
+	if cfg.Cache.Mode == workflow.ModeLive && ix != nil {
+		for _, snap := range ix.Snapshots() {
+			if !snap.Coverage().Complete(wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC) {
+				return fmt.Errorf("%w: 控制器 %s 的终端或认证证据不完整", errIncomplete, snap.Controller.Label())
+			}
+		}
 	}
-	targets, err := a.resolveTargets(ix, inputs, f.all)
+	if a.partialRead != nil {
+		return errors.Join(errIncomplete, a.partialRead)
+	}
+	targets, err := a.resolveTargets(ix, inputs, all)
 	if err != nil {
 		return err
 	}
@@ -123,40 +254,28 @@ func (a *app) runAction(ctx context.Context, kind action.Kind, args []string, f 
 	if err != nil {
 		return err
 	}
-	if f.planOnly || !a.json {
-		if err := a.renderPlans(plans); err != nil || f.planOnly {
-			return err
+	selection := bootstrap.StationSelection{Inputs: inputs, Targets: targets}
+	if cfg.Environment != nil {
+		selection.Environment = cfg.Environment.Name
+	}
+	if cfg.Snapshot != "" {
+		selection.Snapshot = filepath.Base(filepath.Dir(cfg.Snapshot))
+	}
+	if ix != nil {
+		for _, snap := range ix.Snapshots() {
+			for _, sources := range [][]evidence.SourceRef{snap.Clients.Sources, snap.Dot1X.Sources, snap.MAC.Sources} {
+				for _, src := range sources {
+					src.Device = snap.Controller.Host
+					selection.Sources = append(selection.Sources, src)
+				}
+			}
 		}
 	}
-	if err := a.confirm(ctx, kind, targets, len(plans), f.yes); err != nil {
-		return err
-	}
-	dialer, err := cfg.Dialer(ctx)
+	id, err := bootstrap.SavePlans(ctx, cmp.Or(root, cfg.JournalDir), plans, save, selection)
 	if err != nil {
 		return err
 	}
-	j, err := cfg.Journal()
-	if err != nil {
-		return err
-	}
-	for _, p := range plans {
-		e, err := p.Envelope()
-		if err != nil {
-			return fmt.Errorf("cli: %w", err)
-		}
-		if err := j.SavePlan(ctx, e, operator(a.env)); err != nil {
-			return err
-		}
-	}
-	outcomes, err := workflow.Apply(ctx, workflow.ApplyRequest{
-		Plans: plans, Renderer: cfg.Vendor(), Dialer: dialer,
-		Journal: func(p *change.Plan[action.State]) apply.Journal { return j.Execution(p.Meta().ID, p.Target().ID) },
-		Save:    f.save && kind != action.KindKick, Now: a.env.Now,
-	})
-	if err != nil && ctx.Err() == nil && len(outcomes) == 0 {
-		return err
-	}
-	return a.finishAction(ctx, cfg.JournalDir, outcomes, f.save && kind != action.KindKick)
+	return a.renderPlans(id, plans, save, selection)
 }
 
 // operator names who runs the action, for the audit trail.
@@ -188,6 +307,14 @@ func (a *app) actionInputs(args []string, file string) ([]string, error) {
 	return inputs, nil
 }
 
+func (a *app) actionDiagnostic(format string, args ...any) {
+	w := a.env.Stdout
+	if a.json {
+		w = a.env.Stderr
+	}
+	_ = term.Printf(w, format, args...)
+}
+
 // resolveTargets turns each input into exactly one station, or into
 // several only with --all; anything ambiguous or unknown stops the run
 // before a command is planned.
@@ -206,10 +333,10 @@ func (a *app) resolveTargets(ix *wireless.Index, inputs []string, all bool) ([]w
 		act := wireless.Actionable(found)
 		switch {
 		case len(act) == 0:
-			a.printf(msgResolveNone, in, hintsText(found))
+			a.actionDiagnostic(msgResolveNone, in, hintsText(found))
 			failed = true
 		case len(act) > 1 && !all:
-			a.printf(msgResolveMany, in, len(act), targetsText(act))
+			a.actionDiagnostic(msgResolveMany, in, len(act), targetsText(act))
 			failed = true
 		default:
 			for _, t := range act {
@@ -232,21 +359,21 @@ func (a *app) planTargets(ctx context.Context, kind action.Kind, targets []wirel
 	if err != nil {
 		return nil, err
 	}
-	var fleet []device.Device
-	if kind != action.KindKick {
-		if fleet, err = a.fleet(ctx, ix); err != nil {
-			return nil, err
-		}
+	fleet, err := a.fleet(ctx, ix)
+	if err != nil {
+		return nil, err
 	}
 	now := a.env.Now().UTC()
 	var plans []*change.Plan[action.State]
 	for _, t := range targets {
 		ctrls := fleet
 		if kind == action.KindKick {
-			ctrls = a.onlineSelected(t)
+			ctrls = slices.DeleteFunc(slices.Clone(fleet), func(d device.Device) bool {
+				return !slices.ContainsFunc(t.Online, func(c wireless.Controller) bool { return c.Host == d.Mgmt.String() })
+			})
 			if len(ctrls) == 0 {
-				a.printf(msgNotOnline, t.MAC.H3C())
-				continue
+				a.actionDiagnostic(msgNotOnline, t.MAC.H3C())
+				return nil, errNotFound
 			}
 		}
 		online := func(d device.Device) bool {
@@ -279,6 +406,14 @@ func (a *app) fleet(ctx context.Context, ix *wireless.Index) ([]device.Device, e
 	}
 	devices, err := a.targets(ctx, cfg)
 	if err == nil {
+		if cfg.Snapshot != "" && ix != nil {
+			devices = slices.DeleteFunc(devices, func(d device.Device) bool {
+				return !slices.ContainsFunc(ix.Snapshots(), func(s *wireless.Snapshot) bool { return s.Controller.Host == d.Mgmt.String() })
+			})
+			if len(devices) == 0 {
+				return nil, bootstrap.ErrNoTargets
+			}
+		}
 		return devices, nil
 	}
 	if !errors.Is(err, bootstrap.ErrNoTargets) || ix == nil {
@@ -296,21 +431,6 @@ func (a *app) fleet(ctx context.Context, ix *wireless.Index) ([]device.Device, e
 	return out, nil
 }
 
-// onlineSelected returns the controllers where t is online, limited by
-// --controller.
-func (a *app) onlineSelected(t wireless.Target) []device.Device {
-	var out []device.Device
-	for _, c := range t.Online {
-		if !a.selects(c.Host, c.Name) {
-			continue
-		}
-		if d, ok := controllerDevice(c); ok {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 // controllerDevice converts a controller seen in a snapshot to a device.
 func controllerDevice(c wireless.Controller) (device.Device, bool) {
 	addr, err := netip.ParseAddr(c.Host)
@@ -321,6 +441,9 @@ func controllerDevice(c wireless.Controller) (device.Device, bool) {
 }
 
 type planRow struct {
+	Step       string   `json:"step"`
+	Requires   string   `json:"requires,omitempty"`
+	Rollback   []string `json:"rollback,omitempty"`
 	Controller string   `json:"controller"`
 	MAC        string   `json:"mac"`
 	Action     string   `json:"action"`
@@ -328,101 +451,43 @@ type planRow struct {
 	Readback   string   `json:"readback"`
 }
 
-func (a *app) renderPlans(plans []*change.Plan[action.State]) error {
+func (a *app) renderPlans(id string, plans []*change.Plan[action.State], save bool, selection bootstrap.StationSelection) error {
 	rows := make([]planRow, 0, len(plans))
 	for _, p := range plans {
 		c, _ := action.Of(p)
-		row := planRow{Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
+		row := planRow{Step: p.Meta().ID, Requires: c.Requires, Rollback: c.Script.Rollback, Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
 		for _, cmd := range p.Commands() {
 			row.Commands = append(row.Commands, cmd.Display())
 		}
 		rows = append(rows, row)
 	}
 	if a.json {
-		return a.emitJSON(rows)
+		return a.emitJSON(map[string]any{"plan_id": id, "steps": rows, "save": save, "selection": selection})
 	}
+	a.printf("计划 ID %s  保存启动配置 %t\n", id, save)
 	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
 		return err
 	}
-	t := newTable(headPlan...)
+	t := newTable(append(slices.Clone(headPlan), "逆向操作")...)
 	for _, row := range rows {
-		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback)
+		inverse := strings.Join(row.Rollback, " ; ")
+		if inverse == "" {
+			inverse = "不可逆"
+		}
+		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback, inverse)
 	}
 	return t.render(a.env.Stdout)
 }
 
-// confirm requires the operator to type the action and the MAC (one
-// station) or the number of plans (several), unless --yes.
-func (a *app) confirm(ctx context.Context, kind action.Kind, targets []wireless.Target, plans int, yes bool) error {
-	want := strings.ToUpper(string(kind)) + " " + fmt.Sprint(plans)
-	if len(targets) == 1 {
-		want = strings.ToUpper(string(kind)) + " " + targets[0].MAC.H3C()
-	}
-	p := term.Prompt{In: a.env.Stdin, Out: a.env.Stderr, Interactive: a.env.Interactive}
-	if !yes && !a.env.Interactive {
-		fmt.Fprint(a.env.Stderr, msgNeedTTY)
-		return errAborted
-	}
-	if err := p.ConfirmContext(ctx, fmt.Sprintf(msgConfirmLead, plans), want, yes); err != nil {
-		if !errors.Is(err, term.ErrAborted) {
-			return err
-		}
-		fmt.Fprint(a.env.Stderr, msgAborted)
-		return errAborted
-	}
-	return nil
-}
-
-// finishAction reports every outcome. Anything not verified (or already
-// in effect) exits incomplete.
-func (a *app) finishAction(ctx context.Context, journalDir string, outcomes []ops.Outcome, save bool) error {
-	t := newTable(headOutcome...)
-	rows := make([]outcomeJSON, 0, len(outcomes))
-	incomplete := false
-	for _, o := range outcomes {
-		status := string(o.Record.Status)
-		note := ""
-		if save && o.Record.Status == apply.StatusVerified {
-			note = msgSaveFailed
-			if o.Saved {
-				note = msgSavedShort
-			}
-		}
-		incomplete = incomplete || !o.Succeeded()
-		row := outcomeJSON{Controller: o.Device, Plan: o.Plan, Commands: o.Record.Commands, Status: status, Saved: o.Saved}
-		if !o.Succeeded() {
-			row.Diagnostics = o.Record.Diagnostics
-			row.Codes = o.Codes
-		}
-		t.add(o.Device.Label(), o.Plan, statusText(status), dash(journalDir), dash(note))
-		rows = append(rows, row)
-	}
+func (a *app) renderAttempt(rep bootstrap.AttemptReport) error {
 	if a.json {
-		if err := a.emitJSON(rows); err != nil {
-			return err
-		}
-	} else if err := t.render(a.env.Stdout); err != nil {
-		return err
+		return a.emitJSON(rep)
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if incomplete {
-		return errIncomplete
+	a.printf("执行 %s  计划 %s\n", rep.Execution, rep.Plan)
+	for _, o := range rep.Outcomes {
+		a.printf("%s  %s  %s  saved=%t  %v\n", o.Device.Label(), o.Plan, statusText(string(o.Record.Status)), o.Saved, o.Codes)
 	}
 	return nil
-}
-
-// outcomeJSON is the machine-readable result of one plan; diagnostics are
-// safe codes, never device output.
-type outcomeJSON struct {
-	Controller  device.Device      `json:"controller"`
-	Plan        string             `json:"plan"`
-	Commands    []string           `json:"commands"`
-	Status      string             `json:"status"`
-	Saved       bool               `json:"saved,omitempty"`
-	Diagnostics []apply.Diagnostic `json:"diagnostics,omitempty"`
-	Codes       []failure.Code     `json:"codes,omitempty"`
 }
 
 // listBlacklist reads the static blacklist of every selected controller
@@ -441,46 +506,66 @@ func (a *app) listBlacklist(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vendor := cfg.Vendor()
+	return a.blacklist(ctx, targets, dialer, cfg.Vendor())
+}
+
+func (a *app) blacklist(ctx context.Context, targets []device.Device, dialer ops.Dialer, vendor *h3c.Vendor) error {
 	on := map[wireless.MAC][]string{}
 	var order []wireless.MAC
-	read := 0
-	for _, t := range targets {
-		var c capture.Capture
-		opErr, closeErr := dialer.Open(ctx, t, func(ctx context.Context, s ops.Session) error {
-			var err error
-			c, err = s.Collect(ctx, []string{h3c.CommandStaticBlacklist})
+	read, unknown := []string{}, []string{}
+	for _, d := range targets {
+		var entries []wireless.BlockedMAC
+		opErr, closeErr := dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
+			c, err := s.Collect(ctx, []string{h3c.CommandStaticBlacklist})
+			if err != nil {
+				return err
+			}
+			o, ok := c.Answer(h3c.CommandStaticBlacklist)
+			if !ok {
+				return errIncomplete
+			}
+			entries, err = vendor.StaticBlacklist(ctx, o)
 			return err
 		})
 		if err := errors.Join(opErr, closeErr); err != nil {
-			a.printf(msgListFailed, t.Label(), failureText(err))
+			fmt.Fprintf(a.env.Stderr, msgListFailed, d.Label(), failureText(err))
+			unknown = append(unknown, d.ID)
 			continue
 		}
-		o, ok := c.Answer(h3c.CommandStaticBlacklist)
-		if !ok {
-			continue
-		}
-		read++
-		for _, e := range vendor.StaticBlacklist(ctx, o) {
+		read = append(read, d.ID)
+		for _, e := range entries {
 			if on[e.MAC] == nil {
 				order = append(order, e.MAC)
 			}
-			on[e.MAC] = append(on[e.MAC], t.Label())
+			on[e.MAC] = append(on[e.MAC], d.ID)
 		}
+	}
+	absent := map[wireless.MAC][]string{}
+	for _, mac := range order {
+		absent[mac] = slices.DeleteFunc(slices.Clone(read), func(id string) bool { return slices.Contains(on[mac], id) })
 	}
 	if a.json {
-		return a.emitJSON(map[string]any{"controllers": read, "entries": on})
-	}
-	a.printf(msgBlacklist, len(order), read)
-	tbl := newTable(headBlacklist...)
-	for _, m := range order {
-		state := msgConsistent
-		if len(on[m]) < read {
-			state = fmt.Sprintf(msgPartialBlock, len(on[m]), read)
+		if err := a.emitJSON(map[string]any{"controllers": len(targets), "answered": read, "unknown": unknown, "entries": on, "absent": absent}); err != nil {
+			return err
 		}
-		tbl.add(m.H3C(), state, strings.Join(on[m], ", "))
+	} else {
+		a.printf(msgBlacklist, len(order), len(read), len(targets))
+		t := newTable(headBlacklist...)
+		for _, m := range order {
+			state := msgConsistent
+			if len(on[m]) < len(targets) {
+				state = fmt.Sprintf(msgPartialBlock, len(on[m]), len(absent[m]), len(unknown))
+			}
+			t.add(m.H3C(), state, strings.Join(on[m], ", "))
+		}
+		if err := t.render(a.env.Stdout); err != nil {
+			return err
+		}
 	}
-	return tbl.render(a.env.Stdout)
+	if len(unknown) > 0 {
+		return errIncomplete
+	}
+	return nil
 }
 
 // failureText renders the failure codes of an error in Chinese.

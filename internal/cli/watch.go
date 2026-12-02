@@ -30,7 +30,7 @@ func (a *app) watchCommand() *cobra.Command {
 	var rounds int
 	cmd := &cobra.Command{
 		Use: "watch", Short: shortWatch, Args: cobra.NoArgs,
-		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch -c SZX10 --interval 1m",
+		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if interval != 0 && interval < bootstrap.MinWatchInterval {
 				return fmt.Errorf("cli: --interval must be at least %s", bootstrap.MinWatchInterval)

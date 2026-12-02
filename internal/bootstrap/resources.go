@@ -22,7 +22,6 @@ import (
 	"github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/journal"
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless/adapter/sightings"
@@ -65,7 +64,7 @@ func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
 // Sightings returns the station sighting journal kept beside the cache for
 // the configured history.
 func (c *Config) Sightings() *sightings.Journal {
-	return sightings.Open(firstNonEmpty(c.Snapshot, c.CacheDir), c.History, nil)
+	return sightings.Open(c.CacheDir, c.History, nil)
 }
 
 // Diagnoser returns the station diagnoser.
@@ -160,15 +159,6 @@ func queryEnvironmentPort(env nbootstrap.Env, profile nbootstrap.Environment, pa
 		}
 	}
 	return ncbootstrap.EnvironmentPort(env, profile)
-}
-
-// Journal opens the change journal of station actions.
-func (c *Config) Journal() (*journal.Journal, error) {
-	j, err := journal.Open(c.JournalDir, nil)
-	if err != nil {
-		return nil, fmt.Errorf("bootstrap: journal: %w", err)
-	}
-	return j, nil
 }
 
 // Targets returns the controllers to visit: the configured list plus the

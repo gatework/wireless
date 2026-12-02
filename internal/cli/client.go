@@ -15,7 +15,8 @@ import (
 	"github.com/gatework/wireless/quality"
 )
 
-// clientDimensions are what a station panel needs.
+// clientDimensions supply associations and related records for station
+// lookups and panels.
 var clientDimensions = []evidence.Dimension{
 	wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC,
 	wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked,

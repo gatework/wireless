@@ -30,9 +30,9 @@ func (renderer) Render(kind action.Kind, mac wireless.MAC) (action.Script, error
 func (renderer) Observe(_ action.Kind, _ wireless.MAC, response string) (action.State, error) {
 	switch response {
 	case "present":
-		return action.State{Present: true, Online: time.Hour}, nil
+		return action.State{Present: true, OnlineKnown: true, Online: time.Hour}, nil
 	case "reassociated":
-		return action.State{Present: true, Online: time.Second}, nil
+		return action.State{Present: true, OnlineKnown: true, Online: time.Second}, nil
 	case "absent":
 		return action.State{}, nil
 	}
@@ -102,7 +102,7 @@ func TestRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := &session{readbacks: tc.readbacks}
-			rec, _ := apply.Run(t.Context(), apply.Request[action.State]{Plan: p, Session: s, Journal: &journal{}})
+			rec, _ := apply.Run(t.Context(), apply.Request[action.State]{Mode: apply.ModeExecute, Plan: p, Session: s, Journal: &journal{}})
 			if rec.Status != tc.status || len(s.writes) != tc.writes {
 				t.Errorf("status %s writes %v", rec.Status, s.writes)
 			}
@@ -114,10 +114,9 @@ func TestRequest_Validate(t *testing.T) {
 	t.Parallel()
 	group, _ := wireless.ParseMAC("0100-5e00-0001")
 	for name, r := range map[string]action.Request{
-		"unknown kind":   {Kind: "reboot", MAC: mac(t), Device: ac},
-		"group MAC":      {Kind: action.KindKick, MAC: group, Device: ac},
-		"no device":      {Kind: action.KindKick, MAC: mac(t)},
-		"kick with kick": {Kind: action.KindKick, MAC: mac(t), Device: ac, Kick: true},
+		"unknown kind": {Kind: "reboot", MAC: mac(t), Device: ac},
+		"group MAC":    {Kind: action.KindKick, MAC: group, Device: ac},
+		"no device":    {Kind: action.KindKick, MAC: mac(t)},
 	} {
 		if _, err := action.NewPlan(meta, r, renderer{}); !errors.Is(err, action.ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
@@ -130,11 +129,15 @@ func TestBatch_andCodec(t *testing.T) {
 	ac2 := device.Device{ID: "ac2", Mgmt: netip.MustParseAddr("198.51.100.2")}
 	plans, err := action.Batch(meta, action.KindBlock, mac(t), []device.Device{ac, ac2},
 		func(d device.Device) bool { return d.ID == "ac2" }, renderer{})
-	if err != nil || len(plans) != 2 {
+	if err != nil || len(plans) != 3 {
 		t.Fatal(err)
 	}
-	if got := plans[1].Commands(); len(got) != 2 || plans[0].Meta().ID == plans[1].Meta().ID {
+	if got := plans[1].Commands(); len(got) != 1 || plans[0].Meta().ID == plans[1].Meta().ID {
 		t.Errorf("online controller not kicked after block: %v", got)
+	}
+	kick, _ := action.Of(plans[2])
+	if kick.Action != action.KindKick || kick.Requires != plans[1].Meta().ID || len(kick.Script.Rollback) != 0 {
+		t.Fatalf("kick %+v", kick)
 	}
 	e, _ := plans[1].Envelope()
 	codec, _ := action.Codec()
@@ -144,7 +147,7 @@ func TestBatch_andCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, ok := action.Of(back)
-	if !ok || !c.Kick || !slices.Equal(c.Script.Rollback, []string{"unblock " + mac(t).H3C()}) {
+	if !ok || c.Requires != "" || !slices.Equal(c.Script.Rollback, []string{"unblock " + mac(t).H3C()}) {
 		t.Errorf("decoded %+v", c)
 	}
 }

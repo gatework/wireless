@@ -17,7 +17,7 @@ import (
 var (
 	promptLine   = regexp.MustCompile(`^[<\[][^<>\[\]]+[>\]]$`)
 	separator    = regexp.MustCompile(`^-{5,}$`)
-	durationPart = regexp.MustCompile(`(\d+)\s*([a-zA-Z]+)`)
+	durationPart = regexp.MustCompile(`(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)`)
 	leadingInt   = regexp.MustCompile(`^-?\d+`)
 )
 
@@ -195,7 +195,7 @@ func pair(text string) (float64, float64, bool) {
 // seconds" and "349h 14m 42s".
 func duration(text string) (time.Duration, bool) {
 	matches := durationPart.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
+	if len(matches) == 0 || strings.TrimSpace(durationPart.ReplaceAllString(text, "")) != "" {
 		return 0, false
 	}
 	var total time.Duration
@@ -215,6 +215,9 @@ func duration(text string) (time.Duration, bool) {
 		case 's':
 			unit = time.Second
 		default:
+			return 0, false
+		}
+		if int64(n) > (int64(1<<63-1)-int64(total))/int64(unit) {
 			return 0, false
 		}
 		total += time.Duration(n) * unit

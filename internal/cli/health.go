@@ -15,7 +15,7 @@ func (a *app) healthCommand() *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use: "health", Short: shortHealth, Args: cobra.NoArgs,
-		Example: "  wireless health                  # 按规则汇总\n  wireless health --detail -c SZX9  # 逐条明细\n  wireless health --fail-on high   # 用于 cron/监控：有高危即退出码 3",
+		Example: "  wireless health                  # 按规则汇总\n  wireless health --detail --select site=hq  # 逐条明细\n  wireless health --fail-on high   # 用于 cron/监控：有高危即退出码 3",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			threshold, err := parseSeverity(failOn)
 			if err != nil {

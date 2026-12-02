@@ -2,10 +2,12 @@
 # Credentials never go here: use the 0600 .env next to this file (see
 # credentials.env.example) or the process environment.
 
-# Optional offline snapshot directory (one directory per controller IP).
-# It is only read: every run imports it into the local cache, newer data
-# wins, so after the first import no flag is needed.
-snapshot: ~/Documents/Snapshots/wireless
+# For shared snapshots, configure ~/.gatework/environments/lab.yml and its
+# inventory, then import the controller captures with:
+#   wireless cache import ~/Documents/Snapshots/wireless --environment lab
+# Pin the returned runtime snapshot ID to replay the same observations.
+# environment: lab
+# snapshot: "<snapshot ID>"
 
 # Local cache every query reads. Stale dimensions refresh automatically
 # when controllers and credentials are configured; a failed refresh falls

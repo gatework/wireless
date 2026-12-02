@@ -43,9 +43,10 @@ type Client struct {
 	Cipher   string `json:"cipher,omitempty"`
 	Security string `json:"security,omitempty"`
 
-	Roam       string        `json:"roam,omitempty"`
-	Online     time.Duration `json:"online_ns"`
-	SleepCount int           `json:"sleep_count,omitempty"`
+	Roam        string        `json:"roam,omitempty"`
+	Online      time.Duration `json:"online_ns"`
+	OnlineKnown bool          `json:"online_known,omitempty"`
+	SleepCount  int           `json:"sleep_count,omitempty"`
 
 	// Extra keeps reported attributes the model does not name, keyed by
 	// the device label, so detail views lose nothing.

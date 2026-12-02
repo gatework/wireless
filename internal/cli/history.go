@@ -28,7 +28,9 @@ const defaultSince = 24 * time.Hour
 // than concluding "no roaming problems".
 func (a *app) tracks(ctx context.Context, d time.Duration, keep func(wireless.MAC) bool) ([]roam.Track, error) {
 	cfg, err := a.config(ctx)
-	if err != nil {
+	// Imported runtime snapshots contain controller responses. Wireless
+	// accumulates its local sightings journal independently of those captures.
+	if err != nil || cfg.Snapshot != "" {
 		return nil, err
 	}
 	var filter func(roam.Observation) bool
@@ -85,10 +87,11 @@ func (a *app) stationIndex(ctx context.Context, q wireless.Query, history, radio
 		return nil, err
 	}
 	mac, exact := q.MAC()
-	if exact || cfg.Cache.Mode == workflow.ModeLive {
+	readHistory := history && (cfg.Cache.Mode == workflow.ModeLive || cfg.Snapshot != "")
+	if exact || readHistory || cfg.Cache.Mode == workflow.ModeLive {
 		base := cfg.Vendor()
 		a.station = &stationRead{base: base, point: base, query: q,
-			history: history && cfg.Cache.Mode == workflow.ModeLive, radioLoad: radioLoad,
+			history: readHistory, radioLoad: radioLoad,
 			devices: make(map[netip.Addr]stationDevice)}
 		if exact {
 			a.station.point = base.ForStation(mac)
@@ -145,6 +148,30 @@ func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
 			if command := r.point.RadioClientsCommand(client); command != "" {
 				d.extra = []string{command}
 				break
+			}
+		}
+	}
+	r.remember(c.Host, d)
+}
+
+// inspectSnapshot also admits any recorded roam-track for a matching
+// station. A missing track stays unknown even if the local journal has one.
+func (r *stationRead) inspectSnapshot(ctx context.Context, c capture.Capture) {
+	r.inspect(ctx, c)
+	if !r.history {
+		return
+	}
+	d := r.device(c.Host)
+	d.tracks = make(map[wireless.MAC][]wireless.RoamRecord)
+	for _, client := range d.vendor.Clients(ctx, c).Facts {
+		if !r.query.MatchClient(client) {
+			continue
+		}
+		cmd := h3c.RoamTrackCommand(client.MAC)
+		if o, ok := c.Output(cmd); ok {
+			d.extra = append(d.extra, cmd)
+			if o.OK() {
+				d.tracks[client.MAC], _ = d.vendor.RoamTrack(ctx, o)
 			}
 		}
 	}

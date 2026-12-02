@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -107,8 +107,8 @@ type Config struct {
 	queryPort   ops.Dialer
 	// Path is the configuration file read, or empty when none was found.
 	Path string
-	// Snapshot is an external snapshot directory imported into the cache
-	// on use; it is only read. Empty when none is configured.
+	// Snapshot is the runtime directory of the selected environment snapshot.
+	// It is empty for queries against the active cache.
 	Snapshot string
 	// CacheDir is the local capture cache every query reads.
 	CacheDir string
@@ -184,13 +184,22 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 		ssh := profile.SSH
 		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
 	}
-	if o.Snapshot != "" {
-		c.Snapshot = o.Snapshot
-	}
+	c.Snapshot = cmp.Or(o.Snapshot, c.Snapshot)
 	if c.Snapshot != "" {
 		if o.Live {
 			return nil, fmt.Errorf("%w: --live conflicts with a fixed snapshot", ErrConfig)
 		}
+		if profile == nil {
+			return nil, fmt.Errorf("%w: --snapshot requires an environment", ErrConfig)
+		}
+		set, err := snapshot.OpenBoundSet(ctx, profile.CacheDir, profile.Name, c.Snapshot, c.members)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+		}
+		if set.Manifest.Kind != "runtime" {
+			return nil, fmt.Errorf("%w: wireless requires runtime observations", ErrConfig)
+		}
+		c.Snapshot = set.RuntimeDir()
 		c.Cache.Mode = workflow.ModeOffline
 	}
 	return c, nil
@@ -200,26 +209,12 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 // environment over the credentials file.
 func (c *Config) Env(name string) string { return c.env[name] }
 
-// dataDir preserves an existing legacy installation until the shared root exists.
-func dataDir(home string) string {
-	current := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
-	if current != "" {
-		if _, err := os.Stat(current); os.IsNotExist(err) {
-			legacy := filepath.Join(home, ".local", "share", "wireless")
-			if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-				return legacy
-			}
-		}
-	}
-	return current
-}
-
 func (c *Config) apply(f file, home string) error {
-	data := dataDir(home)
+	data := nbootstrap.Env{App: "wireless", Home: home}.DataDir()
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}
-	c.Snapshot = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_SNAPSHOT"], ".", home), yamlPath(f.Snapshot))
+	c.Snapshot = cmp.Or(c.env["WIRELESS_SNAPSHOT"], f.Snapshot)
 	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {

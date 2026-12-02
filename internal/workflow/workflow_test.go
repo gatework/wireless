@@ -2,6 +2,8 @@ package workflow_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,7 +23,10 @@ import (
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store"
+	njournal "github.com/gatework/netops/store/journal"
 	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/wireless/internal/bootstrap"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -35,11 +40,14 @@ var t0 = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 // controller is a fake H3C controller: fixture answers and a static
 // blacklist.
 type controller struct {
-	mu          sync.Mutex
-	answers     map[string]string
-	blacklist   []string
-	writes      []string
-	unreachable bool
+	mu                  sync.Mutex
+	answers             map[string]string
+	blacklist           []string
+	writes              []string
+	unreachable         bool
+	kickRead, kickAfter string
+	rejected            bool
+	saves               int
 }
 
 func newController(t *testing.T) *controller {
@@ -81,6 +89,10 @@ func (s session) Collect(_ context.Context, commands []string) (capture.Capture,
 	for _, cmd := range commands {
 		o := capture.Output{Command: cmd, RecordedAt: t0, Prompt: "<AC-1>"}
 		switch body, ok := s.c.answers[cmd]; {
+		case cmd == h3c.CommandStaticBlacklist && s.c.rejected:
+			o.Raw = "% Rejected"
+		case strings.HasPrefix(cmd, "display wlan client mac-address "):
+			o.Raw = cmd + "\n" + s.c.kickRead + "\n<AC-1>"
 		case cmd == h3c.CommandStaticBlacklist:
 			o.Raw = cmd + "\n" + strings.Join(s.c.blacklist, "\n") + "\n<AC-1>"
 		case ok:
@@ -100,11 +112,14 @@ func (s session) Write(_ context.Context, cmd change.Command) error {
 	if m, ok := strings.CutPrefix(cmd.Text, "wlan static-blacklist mac-address "); ok {
 		s.c.blacklist = append(s.c.blacklist, m)
 	}
+	if strings.HasPrefix(cmd.Text, "reset wlan client ") {
+		s.c.kickRead = s.c.kickAfter
+	}
 	return nil
 }
 
-func (session) Save(context.Context) error { return nil }
-func (session) CanCheckpoint() bool        { return false }
+func (s session) Save(context.Context) error { s.c.saves++; return nil }
+func (session) CanCheckpoint() bool          { return false }
 func (session) Checkpoint(context.Context, string) error {
 	return failure.New(failure.CodeUnsupported, "fake")
 }
@@ -269,4 +284,148 @@ func (j *journal) Write(context.Context, apply.Record) error {
 	defer j.mu.Unlock()
 	j.n++
 	return nil
+}
+
+func TestStationChangeAttemptAndEffectProof(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"gone", "reassociated", "already listed", "no effect", "duration missing", "malformed", "block rejected"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			root := t.TempDir()
+			v := h3c.New(h3c.Options{})
+			ds := acs(2)
+			m, _ := wireless.ParseMAC("0200-5e10-0001")
+			plans, err := action.Batch(change.Meta{ID: "block", Created: t0}, action.KindBlock, m, ds, func(d device.Device) bool { return d.ID == ds[0].ID }, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selection := bootstrap.StationSelection{Inputs: []string{m.H3C()}, Targets: []wireless.Target{{MAC: m, Evidence: []string{wireless.EvidenceTyped}}}}
+			unsaved, err := bootstrap.SavePlans(ctx, root, plans, false, selection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := bootstrap.SavePlans(ctx, root, plans, true, selection)
+			if err != nil || id == unsaved {
+				t.Fatal("save policy not bound", err)
+			}
+			review, err := bootstrap.LoadPlans(ctx, root, id, v)
+			if err != nil || !review.Save {
+				t.Fatal(review, err)
+			}
+			ctrl, other := newController(t), newController(t)
+			line := "MAC address : " + m.H3C() + "\nOnline time : "
+			ctrl.kickRead = line + "2hours"
+			switch tc {
+			case "already listed":
+				ctrl.blacklist = []string{m.H3C()}
+			case "reassociated":
+				ctrl.kickAfter = line + "3seconds"
+			case "no effect":
+				ctrl.kickAfter = ctrl.kickRead
+			case "duration missing":
+				ctrl.kickAfter = line + "unknown"
+			case "malformed":
+				ctrl.kickAfter = "unknown response"
+			case "block rejected":
+				ctrl.rejected = true
+			}
+			f := &dialer{acs: map[netip.Addr]*controller{ds[0].Mgmt: ctrl, ds[1].Mgmt: other}}
+			a, err := njournal.StartAttempt(ctx, root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := store.OpenExisting(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := bootstrap.ExecuteStations(ctx, st, a, review, v, f, nil)
+			if err != nil || !out.Finished || len(out.Outcomes) != 3 {
+				t.Fatal(out, err)
+			}
+			at, err := njournal.OpenAttempt(ctx, root, a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shown, err := bootstrap.ReadAttempt(ctx, st, at, review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := shown.Outcomes[1].Record
+			kicked := slices.Contains(ctrl.writes, "reset wlan client mac-address "+m.H3C())
+			if kicked != (tc != "block rejected") || !shown.Outcomes[2].Succeeded() || other.saves != 1 || tc == "already listed" && (ctrl.saves != 0 || len(ctrl.writes) != 1) {
+				t.Fatal(tc, ctrl.writes, shown.Outcomes)
+			}
+			success := tc == "gone" || tc == "already listed" || tc == "reassociated"
+			if (rec.Status == apply.StatusVerified) != success || rec.Mode != apply.ModeExecute {
+				t.Fatal(rec)
+			}
+			beforeWrites, otherWrites := len(ctrl.writes), len(other.writes)
+			switch tc {
+			case "reassociated":
+				ctrl.kickRead = line + "3hours"
+			case "no effect", "duration missing", "malformed":
+				ctrl.kickRead = "" // a later departure cannot prove the earlier kick
+			}
+			proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, v, f)
+			if err != nil || ok != success || len(proofs) != 3 || len(ctrl.writes) != beforeWrites || len(other.writes) != otherWrites {
+				t.Fatal(proofs, ok, err)
+			}
+			second, err := njournal.StartAttempt(ctx, root, id)
+			if err != nil || second.ID == at.ID {
+				t.Fatal(second, err)
+			}
+			if _, ok, err := bootstrap.VerifyAttempt(ctx, st, second, review, v, f); err != nil || ok {
+				t.Fatal("empty attempt inherited prior evidence", err)
+			}
+		})
+	}
+}
+
+func TestReviewedStationStepsAreBound(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _ := wireless.ParseMAC("0200-5e10-0001")
+	ds := acs(1)
+	v := h3c.New(h3c.Options{})
+	plans, err := action.Batch(change.Meta{ID: "review", Created: t0}, action.KindBlock, m, ds, func(device.Device) bool { return true }, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	id, err := bootstrap.SavePlans(ctx, root, plans, false, bootstrap.StationSelection{Inputs: []string{m.H3C()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenExisting(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("plans", id+".json")
+	original, err := st.Read(ctx, path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []string{"order", "readback", "save", "input"} {
+		var doc bootstrap.StationReview
+		if err := json.Unmarshal(original, &doc); err != nil {
+			t.Fatal(err)
+		}
+		switch edit {
+		case "order":
+			slices.Reverse(doc.Steps)
+		case "readback":
+			doc.Steps[1].Change = json.RawMessage(`{"action":"kick","script":{"readback":"other"}}`)
+		case "save":
+			doc.Save = true
+		case "input":
+			doc.Selection.Inputs = []string{"another station"}
+		}
+		if _, err := st.WriteJSON(ctx, path, doc); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bootstrap.LoadPlans(ctx, root, id, v); !errors.Is(err, action.ErrInvalid) {
+			t.Fatalf("accepted changed %s: %v", edit, err)
+		}
+	}
 }

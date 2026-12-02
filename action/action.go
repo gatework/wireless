@@ -3,7 +3,6 @@ package action
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/gatework/netops/change"
@@ -48,7 +47,8 @@ type State struct {
 	// blacklist (block, unblock).
 	Present bool `json:"present"`
 	// Online is the station's association time when present, for kick.
-	Online time.Duration `json:"online_ns,omitempty"`
+	Online      time.Duration `json:"online_ns,omitempty"`
+	OnlineKnown bool          `json:"online_known,omitempty"`
 	// Digest identifies the readback text.
 	Digest evidence.Digest `json:"digest"`
 }
@@ -72,15 +72,12 @@ type Request struct {
 	Kind   Kind          `json:"kind"`
 	MAC    wireless.MAC  `json:"mac"`
 	Device device.Device `json:"device"`
-	// Kick, for a block, also disconnects the station after listing it,
-	// so that it cannot stay on its current association.
-	Kick bool `json:"kick,omitempty"`
 }
 
 // Validate rejects unknown kinds, group or zero MACs, an invalid device and
-// a kick on anything but a block.
+// malformed target identities.
 func (r Request) Validate() error {
-	if !r.Kind.Valid() || r.MAC.IsZero() || !r.MAC.Unicast() || r.Device.Normalize().Validate() != nil || r.Kick && r.Kind != KindBlock {
+	if !r.Kind.Valid() || r.MAC.IsZero() || !r.MAC.Unicast() || r.Device.Normalize().Validate() != nil {
 		return ErrInvalid
 	}
 	return nil
@@ -91,8 +88,9 @@ func (r Request) Validate() error {
 type Change struct {
 	Action Kind         `json:"action"`
 	MAC    wireless.MAC `json:"mac"`
-	Kick   bool         `json:"kick,omitempty"`
-	Script Script       `json:"script"`
+	// Requires names the blacklist step that must succeed before this kick.
+	Requires string `json:"requires,omitempty"`
+	Script   Script `json:"script"`
 }
 
 var (
@@ -106,7 +104,7 @@ func (c Change) Kind() change.Kind { return change.Kind("wlan." + string(c.Actio
 
 // Validate checks the rendered action.
 func (c Change) Validate() error {
-	if !c.Action.Valid() || c.MAC.IsZero() || !c.MAC.Unicast() || len(c.Script.Commands) == 0 || c.Script.Readback == "" {
+	if !c.Action.Valid() || c.MAC.IsZero() || !c.MAC.Unicast() || len(c.Script.Commands) == 0 || c.Script.Readback == "" || c.Requires != "" && c.Action != KindKick {
 		return ErrInvalid
 	}
 	return nil
@@ -130,7 +128,7 @@ func (c Change) Satisfied(s State) bool {
 // association time.
 func (c Change) Effective(before, after State) bool {
 	if c.Action == KindKick {
-		return !after.Present || after.Online < before.Online
+		return !after.Present || before.OnlineKnown && after.OnlineKnown && after.Online < before.Online
 	}
 	return c.Satisfied(after)
 }
@@ -144,10 +142,15 @@ func (c Change) Render(State) (change.Script, error) {
 // assumes the action's precondition; at execution the station is read back
 // and an action already in effect is skipped.
 func NewPlan(meta change.Meta, r Request, renderer Renderer) (*change.Plan[State], error) {
+	return newPlan(meta, r, renderer, "")
+}
+
+func newPlan(meta change.Meta, r Request, renderer Renderer, requires string) (*change.Plan[State], error) {
 	c, err := Render(r, renderer)
 	if err != nil {
 		return nil, err
 	}
+	c.Requires = requires
 	assumed := State{Present: r.Kind != KindBlock}
 	p, err := change.NewPlan(meta, r.Device, assumed, change.Change[State](c), Fingerprint)
 	if err != nil {
@@ -165,14 +168,7 @@ func Render(r Request, renderer Renderer) (Change, error) {
 	if err != nil {
 		return Change{}, fmt.Errorf("action: render %s: %w", r.Kind, err)
 	}
-	if r.Kick {
-		kick, err := renderer.Render(KindKick, r.MAC)
-		if err != nil {
-			return Change{}, fmt.Errorf("action: render kick: %w", err)
-		}
-		script.Commands = append(slices.Clone(script.Commands), kick.Commands...)
-	}
-	c := Change{Action: r.Kind, MAC: r.MAC, Kick: r.Kick, Script: script}
+	c := Change{Action: r.Kind, MAC: r.MAC, Script: script}
 	if err := c.Validate(); err != nil {
 		return Change{}, err
 	}

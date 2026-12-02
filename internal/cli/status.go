@@ -40,7 +40,7 @@ var statusGroups = []struct {
 
 func (a *app) statusCommand() *cobra.Command {
 	return &cobra.Command{
-		Use: "status", Short: shortStatus, Args: cobra.NoArgs, GroupID: groupCache,
+		Use: "status", Short: shortStatus, Args: cobra.NoArgs,
 		RunE: a.runStatus,
 	}
 }
@@ -59,9 +59,12 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	days, err := cfg.Sightings().Days()
-	if err != nil {
-		return err
+	var days []string
+	if cfg.Snapshot == "" {
+		days, err = cfg.Sightings().Days()
+		if err != nil {
+			return err
+		}
 	}
 	if a.json {
 		return a.statusJSON(ctx, cfg, status, captures, days, len(targets))
@@ -219,19 +222,7 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 }
 
 func (a *app) cacheCommand() *cobra.Command {
-	cache := &cobra.Command{Use: "cache", Short: shortCache, GroupID: groupCache}
-	status := &cobra.Command{Use: "status", Short: "查看设备环境的运行回显覆盖与采集状态", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		cfg, err := a.localCacheConfig(cmd.Context())
-		if err != nil {
-			return err
-		}
-		scope, err := a.cacheScope(cmd.Context(), cfg)
-		if err != nil {
-			return err
-		}
-		return scope.Status(cmd)
-	}}
-	cache.AddCommand(status)
+	cache := cachecmd.Command(a.resolveCacheScope)
 	var all bool
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
@@ -294,7 +285,7 @@ func (a *app) cacheCommand() *cobra.Command {
 			return term.Printf(a.env.Stdout, msgPruned, n)
 		},
 	}
-	cache.AddCommand(refresh, a.cacheImportCommand(), prune)
+	cache.AddCommand(refresh, prune)
 	return cache
 }
 
@@ -337,44 +328,14 @@ func (a *app) cacheScope(ctx context.Context, cfg *bootstrap.Config) (cachecmd.S
 	return cachecmd.Scope{Profile: *cfg.Environment, Members: inv}, nil
 }
 
-func (a *app) cacheImportCommand() *cobra.Command {
-	var dryRun bool
-	imp := &cobra.Command{
-		Use: "import <离线快照目录>", Short: shortCacheImport, Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := a.localCacheConfig(cmd.Context())
-			if err != nil {
-				return err
-			}
-			var r snapshot.ImportResult
-			dest := cfg.CacheDir
-			if cfg.Environment != nil {
-				scope, err := a.cacheScope(cmd.Context(), cfg)
-				if err != nil {
-					return err
-				}
-				return scope.Import(cmd, args[0], dryRun)
-			} else if dryRun {
-				r, err = snapshot.PreviewImport(cmd.Context(), cfg.CacheDir, args[0])
-			} else {
-				var st *snapshot.Store
-				st, err = cfg.Store()
-				if err == nil {
-					r, err = st.Import(cmd.Context(), args[0])
-				}
-			}
-			if err != nil {
-				return err
-			}
-			if a.json {
-				return a.emitJSON(r)
-			}
-			if dryRun {
-				return term.Printf(a.env.Stdout, "读取 %d 台控制器，预计更新 %d 台，缓存目录 %s\n", r.Devices, r.Updated, dest)
-			}
-			return term.Printf(a.env.Stdout, msgImportResult, r.Devices, r.Updated, dest)
-		},
+func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
+	cfg, err := a.localCacheConfig(cmd.Context())
+	if err != nil {
+		return cachecmd.Scope{}, err
 	}
-	imp.Flags().BoolVar(&dryRun, "dry-run", false, "预览将更新的设备数量，仅读取文件")
-	return imp
+	return a.cacheScope(cmd.Context(), cfg)
+}
+func (a *app) snapshotCommand() *cobra.Command {
+	cmd := cachecmd.Snapshots(a.resolveCacheScope)
+	return cmd
 }

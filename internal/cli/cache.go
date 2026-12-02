@@ -95,7 +95,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 		}
 		if a.station != nil {
 			for _, c := range captures {
-				a.station.inspect(ctx, c)
+				a.station.inspectSnapshot(ctx, c)
 			}
 		}
 		return captures, workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, targets, captures, dims, a.env.Now()), nil

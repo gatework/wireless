@@ -19,13 +19,13 @@ func (a *app) rfCommand() *cobra.Command {
 	var top int
 	cmd := &cobra.Command{
 		Use: "rf", Short: shortRF, Args: cobra.NoArgs,
-		Example: "  wireless rf\n  wireless rf --band 5g -c SZX10 --top 30",
+		Example: "  wireless rf\n  wireless rf --band 5g --select site=hq --top 30",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			want, err := parseBand(band)
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context(), wireless.DimensionAccessPoints, wireless.DimensionClients)
+			ix, err := a.index(cmd.Context(), wireless.DimensionAccessPoints, wireless.DimensionClients, wireless.DimensionConfiguration)
 			if err != nil {
 				return err
 			}

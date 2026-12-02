@@ -112,7 +112,7 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 		}
 		return errNotFound
 	}
-	var tracks []roam.Track
+	tracks := []roam.Track{}
 	for _, tg := range targets {
 		v := &wireless.ClientView{Client: &wireless.Client{MAC: tg.MAC}}
 		if len(tg.Online) > 0 {
@@ -123,7 +123,13 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 		}
 	}
 	if a.json {
-		return a.emitJSON(tracks)
+		if err := a.emitJSON(tracks); err != nil {
+			return err
+		}
+		if len(tracks) == 0 {
+			return errNotFound
+		}
+		return nil
 	}
 	if len(tracks) == 0 {
 		a.printf(msgNoTrack, q.String())

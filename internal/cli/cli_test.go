@@ -12,6 +12,7 @@ import (
 	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/snapshot"
@@ -62,7 +63,8 @@ func run(t *testing.T, args ...string) (int, string, string) {
 
 func TestRun_queries(t *testing.T) {
 	t.Parallel()
-	root := snapshotRoot(t)
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
 	tests := []struct {
 		args []string
 		code int
@@ -78,21 +80,15 @@ func TestRun_queries(t *testing.T) {
 		{[]string{"conflicts", "--ip", "192.0.2.0/24"}, cli.ExitOK, []string{"192.0.2.11", "2"}},
 		{[]string{"summary"}, cli.ExitOK, []string{"AC-1", "1/2", "3/64", "Corp"}},
 		{[]string{"health"}, cli.ExitOK, []string{"AP 未处于 Run 状态", "TKIP"}},
-		{[]string{"kick", "192.0.2.10", "--plan"}, cli.ExitOK, []string{"reset wlan client mac-address 0200-5e10-0001"}},
-		{[]string{"kick", "alice", "--plan"}, cli.ExitOK, []string{"0200-5e10-0001"}},
-		{[]string{"kick", "0200-5e10-00ff", "--plan"}, cli.ExitIncomplete, []string{"不在线"}},
-		{[]string{"block", "add", "192.0.2.10", "--plan"}, cli.ExitOK, []string{"wlan static-blacklist mac-address 0200-5e10-0001 ; return ; reset wlan client"}},
-		{[]string{"block", "add", "０２００－５ｅ１０－００ｆｆ", "--plan"}, cli.ExitOK, []string{"wlan static-blacklist mac-address 0200-5e10-00ff ; return"}},
-		{[]string{"block", "add", "5e10", "--plan"}, cli.ExitIncomplete, []string{"--all"}},
 
 		{[]string{"192.0.2.10"}, cli.ExitOK, []string{"结论", "质量"}},
 		{[]string{"rf"}, cli.ExitOK, []string{"信道规划", "default-group"}},
-		{[]string{"roam"}, cli.ExitOK, []string{"没有漫游轨迹", "疑似粘滞"}},
+		{[]string{"roam"}, cli.ExitOK, []string{"已跳过乒乓漫游检查", "疑似粘滞"}},
 	}
 	for _, tc := range tests {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()
-			code, out, errOut := run(t, append(tc.args, "--snapshot", root)...)
+			code, out, errOut := labRun(t, home, append(tc.args, "--snapshot", id)...)
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d\nstdout:\n%s\nstderr:\n%s", code, tc.code, out, errOut)
 			}
@@ -107,23 +103,80 @@ func TestRun_queries(t *testing.T) {
 
 func TestActionOutputStreams(t *testing.T) {
 	t.Parallel()
-	src := snapshotRoot(t)
-	code, out, diag := run(t, "block", "add", "0200-5e10-0001", "--snapshot", src, "--json")
-	if code != cli.ExitIncomplete || out != "" || !strings.Contains(diag, "--yes") {
-		t.Fatalf("unconfirmed action: exit %d, stdout %q, stderr %q", code, out, diag)
+	src, ledger := snapshotRoot(t), t.TempDir()
+	plan := func(kind, input string, flags ...string) (int, string, string) {
+		args := []string{"change", "plan", kind, input, "--cache-dir", src, "--offline", "--journal", ledger}
+		return run(t, append(args, flags...)...)
 	}
-	code, out, diag = run(t, "kick", "192.0.2.10", "--snapshot", src, "--plan", "--json")
-	var doc struct{ Result []struct{ Commands []string } }
-	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result) != 1 || len(doc.Result[0].Commands) == 0 {
-		t.Fatalf("plan: exit %d, stdout %q, stderr %q", code, out, diag)
+	for _, tc := range []struct {
+		kind, input, want string
+		code              int
+	}{
+		{"kick", "192.0.2.10", "reset wlan client", cli.ExitOK},
+		{"kick", "alice", "0200-5e10-0001", cli.ExitOK},
+		{"kick", "0200-5e10-00ff", "在线关联", cli.ExitIncomplete},
+		{"block", "０２００－５ｅ１０－００ｆｆ", "wlan static-blacklist mac-address 0200-5e10-00ff", cli.ExitOK},
+		{"block", "5e10", "--all", cli.ExitIncomplete},
+	} {
+		code, out, diag := plan(tc.kind, tc.input)
+		if code != tc.code || !strings.Contains(out, tc.want) {
+			t.Fatalf("%+v: exit %d output %s %s", tc, code, out, diag)
+		}
+	}
+	code, out, diag := plan("block", "192.0.2.10", "--json", "--save")
+	var doc struct {
+		Result struct {
+			ID    string `json:"plan_id"`
+			Save  bool
+			Steps []struct {
+				Step, Action, Requires string
+				Rollback               []string
+			}
+		}
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.ID) != 64 || !doc.Result.Save || len(doc.Result.Steps) != 2 {
+		t.Fatalf("plan: %d %s %s", code, out, diag)
+	}
+	block, kick := doc.Result.Steps[0], doc.Result.Steps[1]
+	if kick.Requires != block.Step || kick.Action != "kick" || len(kick.Rollback) > 0 || len(block.Rollback) == 0 {
+		t.Fatal(doc)
+	}
+	id := doc.Result.ID
+	code, out, diag = run(t, "change", "show", id, "--journal", ledger, "--json", "--offline")
+	if code != cli.ExitOK || !json.Valid([]byte(out)) || !strings.Contains(out, id) {
+		t.Fatalf("show: %d %s %s", code, out, diag)
+	}
+	for _, tc := range []struct{ plan, confirm string }{
+		{id, ""}, {id, id[:12]}, {id, strings.Repeat("0", 64)}, {id, strings.ToUpper(id)}, {id[:12], id[:12]},
+	} {
+		var stdout, stderr bytes.Buffer
+		input := strings.NewReader(id + "\n")
+		args := []string{"change", "apply", tc.plan, "--journal", ledger}
+		if tc.confirm != "" {
+			args = append(args, "--confirm", tc.confirm)
+		}
+		code := cli.Run(t.Context(), args, cli.Env{Stdin: input, Stdout: &stdout, Stderr: &stderr, Home: t.TempDir()})
+		if code != cli.ExitError || !strings.Contains(stderr.String(), "--confirm") || input.Len() != len(id)+1 {
+			t.Errorf("%v: code %d, stderr %q, remaining input %d", args, code, stderr.String(), input.Len())
+		}
+	}
+	if entries, err := os.ReadDir(ledger); err != nil || len(entries) != 1 || entries[0].Name() != "plans" {
+		t.Fatalf("execution store after rejected confirmations: %v, %v", entries, err)
+	}
+	for _, args := range [][]string{{"change", "apply", id, "--save"}, {"change", "plan", "kick", "alice", "--save"}, {"kick", "alice"}, {"block", "rm", "alice"}, {"block", "del", "alice"}, {"block", "remove", "alice"}, {"block", "add", "alice"}} {
+		code, out, diag = run(t, append(args, "--journal", ledger)...)
+		if code == cli.ExitOK {
+			t.Fatalf("accepted %v: %s %s", args, out, diag)
+		}
 	}
 }
 
 func TestLookupMissingJSON(t *testing.T) {
 	t.Parallel()
-	root := snapshotRoot(t)
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
 	for _, args := range [][]string{{"nobody-here"}, {"find", "nobody-here"}, {"client", "nobody-here"}} {
-		code, out, _ := run(t, append(args, "--json", "--snapshot", root)...)
+		code, out, _ := labRun(t, home, append(args, "--json", "--snapshot", id)...)
 		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) {
 			t.Errorf("%v: exit %d, JSON %q", args, code, out)
 		}
@@ -139,7 +192,9 @@ func TestClientSnapshotWithOnlyAuthentication(t *testing.T) {
 	if err := snapshot.WriteDir(t.Context(), filepath.Join(root, host.String()), c); err != nil {
 		t.Fatal(err)
 	}
-	code, out, diag := run(t, "client", "0200-5e10-0001", "--snapshot", root, "--json")
+	home := labHome(t, "  - {id: ac1, platform: h3c_wireless, mgmt: 192.0.2.1}\n")
+	id := importRuntime(t, home, root)
+	code, out, diag := labRun(t, home, "client", "0200-5e10-0001", "--snapshot", id, "--json")
 	var doc struct{ Result wireless.Result }
 	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Sessions) != 1 {
 		t.Fatalf("orphan authentication session: exit %d, sessions %d, stderr %s", code, len(doc.Result.Sessions), diag)
@@ -148,7 +203,9 @@ func TestClientSnapshotWithOnlyAuthentication(t *testing.T) {
 
 func TestRun_findJSON(t *testing.T) {
 	t.Parallel()
-	code, out, _ := run(t, "find", "alice", "--json", "--snapshot", snapshotRoot(t))
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
+	code, out, _ := labRun(t, home, "find", "alice", "--json", "--snapshot", id)
 	if code != cli.ExitOK {
 		t.Fatalf("exit %d", code)
 	}
@@ -181,31 +238,41 @@ func TestRun_findJSON(t *testing.T) {
 // A controller without a capture still belongs to the coverage of a query.
 func TestFindReportsUncachedTarget(t *testing.T) {
 	t.Parallel()
-	cfg := filepath.Join(t.TempDir(), "wireless.yml")
-	if err := os.WriteFile(cfg, []byte("controllers:\n  - {host: 198.51.100.2, name: AC-2}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, diag := run(t, "find", "alice", "--config", cfg, "--snapshot", snapshotRoot(t), "--offline", "--json")
+	home := labHome(t, ac1+ac2)
+	id := importRuntime(t, home, snapshotRoot(t), "--select", "id=ac1")
+	code, out, diag := labRun(t, home, "find", "alice", "--snapshot", id, "--offline", "--json")
 	var doc struct {
 		Freshness struct {
-			Controllers []struct{ Host, Skipped string }
+			Controllers []cache.Freshness
 		}
 	}
-	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil {
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Freshness.Controllers) != 2 {
 		t.Fatalf("exit %d: %s %s", code, diag, out)
 	}
-	for _, c := range doc.Freshness.Controllers {
-		if c.Host == "198.51.100.2" && c.Skipped != "" {
-			return
+	want := map[string]cache.Source{"ac1": cache.SourceStored, "ac2": cache.SourceUnavailable}
+	for _, row := range doc.Freshness.Controllers {
+		rec := row.Receipt
+		source, ok := want[row.Device.ID]
+		if !ok || rec == nil || rec.Device.ID != row.Device.ID || rec.Source != source || rec.Stored != (source == cache.SourceStored) {
+			t.Fatalf("unexpected receipt for %s: %+v", row.Device.ID, rec)
 		}
+		delete(want, row.Device.ID)
 	}
-	t.Errorf("missing uncached controller: %s", out)
+	code, out, diag = labRun(t, home, "summary", "--snapshot", id, "--offline", "--json")
+	var summary struct {
+		Result    struct{ Controllers []json.RawMessage }
+		Freshness struct{ Controllers []cache.Freshness }
+	}
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &summary) != nil ||
+		len(summary.Result.Controllers) != 1 || len(summary.Freshness.Controllers) != 2 {
+		t.Fatalf("partial fleet summary: exit %d, stderr %q", code, diag)
+	}
 }
 
-func TestRun_emptySnapshot(t *testing.T) {
+func TestSnapshotRejectsDirectory(t *testing.T) {
 	t.Parallel()
-	code, _, errOut := run(t, "find", "x", "--snapshot", t.TempDir())
-	if code != cli.ExitIncomplete || !strings.Contains(errOut, "wireless collect") {
+	code, out, errOut := labRun(t, labHome(t, ac1), "find", "alice", "--snapshot", snapshotRoot(t), "--json")
+	if code != cli.ExitError || out != "" || !strings.Contains(errOut, "snapshot ID") {
 		t.Errorf("exit %d stderr %q", code, errOut)
 	}
 }
@@ -222,25 +289,60 @@ func TestRun_roamTimeline(t *testing.T) {
 	if err := sightings.Open(root, 0, nil).Append(t.Context(), obs); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := run(t, "roam", "alice", "--cache", root)
+	code, out, errOut := run(t, "roam", "alice", "--cache-dir", root)
 	if code != cli.ExitOK || !strings.Contains(out, "乒乓漫游：AP-1F-01↔AP-1F-02") || !strings.Contains(out, "漫游") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
-	code, out, _ = run(t, "health", "--cache", root)
+	code, out, _ = run(t, "health", "--cache-dir", root)
 	if code != cli.ExitOK || !strings.Contains(out, "终端乒乓漫游") {
 		t.Errorf("health exit %d:\n%s", code, out)
+	}
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, root)
+	code, out, diag := labRun(t, home, "roam", "alice", "--snapshot", id, "--cache-dir", root)
+	if code != cli.ExitIncomplete || strings.Contains(out, "乒乓漫游：AP-1F-01↔AP-1F-02") || !strings.Contains(out, "没有") {
+		t.Fatalf("fixed roaming history: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	code, out, diag = labRun(t, home, "roam", "alice", "--snapshot", id, "--json")
+	var report struct{ Result []roam.Track }
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &report) != nil || report.Result == nil || len(report.Result) != 0 {
+		t.Fatalf("missing recorded track: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	st, err := snapshot.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join("..", "..", "vendors", "h3c", "testdata", "roamtrack.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Merge(t.Context(), capture.Capture{Host: netip.MustParseAddr("198.51.100.1"), Outputs: []capture.Output{{
+		Command: h3c.RoamTrackCommand(m), Raw: strings.ReplaceAll(string(body), "5250-0012-0411", m.H3C()), RecordedAt: now,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	withTrack := importRuntime(t, home, root)
+	code, out, diag = labRun(t, home, "roam", "alice", "--snapshot", withTrack, "--json")
+	if code != cli.ExitOK || withTrack == id || json.Unmarshal([]byte(out), &report) != nil || len(report.Result) != 1 ||
+		report.Result[0].MAC != m || report.Result[0].Sightings != 2 {
+		t.Fatalf("recorded track: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	code, _, _ = labRun(t, home, "roam", "alice", "--snapshot", id, "--json")
+	if code != cli.ExitIncomplete {
+		t.Fatalf("old snapshot used newer observations: exit %d", code)
 	}
 }
 
 func TestCacheImportOutputFailure(t *testing.T) {
 	t.Parallel()
 	src := snapshotRoot(t)
+	home := labHome(t, ac1)
 	for _, format := range [][]string{nil, {"--json"}} {
 		reader, writer := io.Pipe()
 		_ = reader.Close()
 		var diag bytes.Buffer
-		code := cli.Run(t.Context(), append([]string{"cache", "import", src}, format...), cli.Env{
-			Home: t.TempDir(), Stdout: writer, Stderr: &diag,
+		code := cli.Run(t.Context(), append([]string{"cache", "import", src, "--environment", "lab"}, format...), cli.Env{
+			Home: home, Stdout: writer, Stderr: &diag,
 		})
 		_ = writer.Close()
 		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
@@ -252,25 +354,19 @@ func TestCacheImportOutputFailure(t *testing.T) {
 func TestRun_cacheLifecycle(t *testing.T) {
 	t.Parallel()
 	src := snapshotRoot(t)
-	home := t.TempDir()
+	home := labHome(t, ac1)
 	env := func(args ...string) (int, string, string) {
-		var out, errOut bytes.Buffer
-		code := cli.Run(t.Context(), args, cli.Env{
-			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, Home: home,
-		})
-		return code, out.String(), errOut.String()
+		return labRun(t, home, args...)
 	}
-	if code, _, errOut := env("summary"); code != cli.ExitIncomplete || !strings.Contains(errOut, "--snapshot") {
+	if code, _, errOut := env("summary", "--offline"); code != cli.ExitIncomplete || !strings.Contains(errOut, "cache import") {
 		t.Fatalf("empty cache: %d %s", code, errOut)
 	}
-	code, out, errOut := env("summary", "--snapshot", src)
+	id := importRuntime(t, home, src)
+	code, out, errOut := env("summary", "--snapshot", id)
 	if code != cli.ExitOK || strings.Contains(errOut, "导入 1 台") || !strings.Contains(errOut, "数据：1 台 AC") {
-		t.Fatalf("import: %d\n%s\n%s", code, out, errOut)
+		t.Fatalf("replay: %d\n%s\n%s", code, out, errOut)
 	}
-	if code, _, _ := env("summary", "--offline"); code != cli.ExitIncomplete {
-		t.Fatalf("historical query populated cache: exit %d", code)
-	}
-	if code, _, _ := env("summary", "--snapshot", src, "--live"); code == cli.ExitOK {
+	if code, _, _ := env("summary", "--snapshot", id, "--live"); code != cli.ExitError {
 		t.Fatal("live accepted fixed snapshot")
 	}
 	for _, tc := range []struct {
@@ -278,7 +374,6 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		key  string
 		want int
 	}{
-		{[]string{"cache", "import", src}, "updated", 1},
 		{[]string{"cache", "refresh", "--offline"}, "devices", 1},
 		{[]string{"cache", "prune"}, "removed", 0},
 	} {
@@ -295,8 +390,8 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		t.Errorf("offline forced refresh: exit %d, stdout %q, stderr %q", code, body, diag)
 	}
 	// No flag needed afterwards; nothing is imported again.
-	code, again, errOut := env("summary")
-	if code != cli.ExitOK || again != out || strings.Contains(errOut, "导入") || !strings.Contains(errOut, "仅用缓存") {
+	code, again, errOut := env("summary", "--offline")
+	if code != cli.ExitOK || again != out || strings.Contains(errOut, "导入") {
 		t.Fatalf("cached run: %d\n%s\n%s", code, again, errOut)
 	}
 	if code, out, _ := env("status"); code != cli.ExitOK || !strings.Contains(out, "AC-1") || !strings.Contains(out, "天前") {
@@ -310,10 +405,10 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		t.Fatalf("cached JSON status: exit %d, stdout %q, stderr %q", code, body, diag)
 	}
 
-	if code, _, errOut := env("summary", "-c", "nope"); code != cli.ExitIncomplete || !strings.Contains(errOut, "可选：AC-1") {
+	if code, _, errOut := env("summary", "--select", "id=missing", "--offline"); code != cli.ExitIncomplete {
 		t.Errorf("no match: %d %s", code, errOut)
 	}
-	if code, _, errOut := env("fnd", "192.0.2.10"); code != cli.ExitIncomplete || !strings.Contains(errOut, "find") {
+	if code, _, errOut := env("fnd", "192.0.2.10"); code != cli.ExitError || !strings.Contains(errOut, "find") {
 		t.Errorf("suggestion: %d %s", code, errOut)
 	}
 	if code, _, errOut := env("find", ""); code != cli.ExitError || !strings.Contains(errOut, "查询内容为空") {
@@ -329,15 +424,25 @@ func TestRun_cacheLifecycle(t *testing.T) {
 
 func TestOfflineImportPreview(t *testing.T) {
 	src := snapshotRoot(t)
-	dst := filepath.Join(t.TempDir(), "cache")
-	args := []string{"cache", "import", src, "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--cache-dir", dst, "--json"}
+	home := labHome(t, ac1)
+	dst := (nboot.Env{Home: home}).SharedDir("cache")
+	args := []string{"cache", "import", src, "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--json"}
+	var id string
 	check := func(want int, flags ...string) {
 		t.Helper()
-		code, out, diag := run(t, append(args, flags...)...)
-		var result struct{ Result snapshot.ImportResult }
-		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Result.Devices != 1 || result.Result.Updated != want {
+		code, out, diag := labRun(t, home, append(args, flags...)...)
+		var result struct {
+			Result struct {
+				snapshot.ImportResult
+				Snapshot string
+				DryRun   bool `json:"dry_run"`
+			}
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Result.Devices != 1 || result.Result.Updated != want ||
+			result.Result.DryRun != (len(flags) > 0) || result.Result.Snapshot == "" || (id != "" && result.Result.Snapshot != id) {
 			t.Fatalf("exit %d, stdout %s, stderr %s", code, out, diag)
 		}
+		id = result.Result.Snapshot
 	}
 	check(1, "--dry-run")
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
@@ -349,25 +454,22 @@ func TestOfflineImportPreview(t *testing.T) {
 }
 
 func TestSnapshotSelectorUsesInventoryIdentity(t *testing.T) {
-	root := snapshotRoot(t)
-	cfg := filepath.Join(t.TempDir(), "wireless.yml")
-	if err := os.WriteFile(cfg, []byte("controllers:\n  - {host: 198.51.100.1, name: inventory-alias}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, flag := range []string{"--select", "--controller", "-c"} {
-		code, _, diag := run(t, "summary", "--snapshot", root, "--settings", cfg, flag, "inventory-*", "--json")
+	home := labHome(t, strings.Replace(ac1, "AC-1", "inventory-alias", 1))
+	id := importRuntime(t, home, snapshotRoot(t))
+	for _, selector := range []string{"hostname=inventory-*", "id=ac1", "site=hq"} {
+		code, _, diag := labRun(t, home, "summary", "--snapshot", id, "--select", selector, "--json")
 		if code != cli.ExitOK {
-			t.Fatalf("%s exit %d: %s", flag, code, diag)
+			t.Fatalf("%s exit %d: %s", selector, code, diag)
 		}
 	}
-	code, _, diag := run(t, "summary", "--snapshot", root, "--select", "unknown=x")
+	code, _, diag := labRun(t, home, "summary", "--snapshot", id, "--select", "unknown=x")
 	if code != cli.ExitError {
 		t.Fatalf("invalid selector exit %d: %s", code, diag)
 	}
 }
 
-// An unrelated broken payload must stay unopened, including for legacy
-// prompt names. A fixed query must also work with an unusable active cache.
+// Corrupt a published payload after import. Only selections that include
+// that controller should fail. The local Wireless cache is also unusable.
 func TestFixedSnapshotReadScope(t *testing.T) {
 	t.Parallel()
 	root := snapshotRoot(t)
@@ -378,7 +480,13 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	payloads, err := filepath.Glob(filepath.Join(dir, "*.output"))
+	home := labHome(t, ac1+ac2)
+	id := importRuntime(t, home, root)
+	set, err := snapshot.OpenSet(t.Context(), filepath.Join((nboot.Env{Home: home}).SharedDir("cache"), "lab"), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads, err := filepath.Glob(filepath.Join(set.RuntimeDir(), host.String(), "*.output"))
 	if err != nil || len(payloads) != 1 {
 		t.Fatal("missing synthetic payload")
 	}
@@ -391,11 +499,11 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 	}
 	for _, command := range []string{"summary", "status"} {
 		for _, selector := range [][]string{
-			{"-c", "198.51.100.1/32"}, {"--select", "ip=198.51.100.1-198.51.100.1"},
-			{"--select", "hostname=AC-1"}, {"--exclude", "198.51.100.2"}, {"--exclude", "hostname=other"},
+			{"--select", "198.51.100.1/32"}, {"--select", "ip=198.51.100.1-198.51.100.1"},
+			{"--select", "hostname=AC-1"}, {"--exclude", "198.51.100.2"}, {"--exclude", "hostname=AC-2"},
 		} {
-			args := []string{command, "--snapshot", root, "--cache-dir", active, "--env-file", filepath.Join(active, "absent"), "--json"}
-			code, out, diag := run(t, append(args, selector...)...)
+			args := []string{command, "--snapshot", id, "--cache-dir", active, "--env-file", filepath.Join(active, "absent"), "--json"}
+			code, out, diag := labRun(t, home, append(args, selector...)...)
 			var doc struct {
 				Freshness struct {
 					Mode        string
@@ -408,7 +516,7 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 			}
 		}
 	}
-	if code, _, diag := run(t, "summary", "--snapshot", root, "--select", host.String()); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
+	if code, _, diag := labRun(t, home, "summary", "--snapshot", id, "--select", host.String()); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
 		t.Fatalf("selected corrupt snapshot: exit %d, stderr %s", code, diag)
 	}
 }
@@ -428,15 +536,22 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 		}
 	}
 	src := snapshotRoot(t)
+	var id string
 	importSource := func(want int, flags ...string) {
 		t.Helper()
 		var out, diag bytes.Buffer
 		args := []string{"cache", "import", src, "--environment", "lab", "--offline", "--json"}
 		code := cli.Run(t.Context(), append(args, flags...), cli.Env{Home: home, Stdout: &out, Stderr: &diag})
-		var doc struct{ Result snapshot.ImportResult }
+		var doc struct {
+			Result struct {
+				snapshot.ImportResult
+				Snapshot string
+			}
+		}
 		if code != cli.ExitOK || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Result.Updated != want || doc.Result.Devices != 1 {
 			t.Fatalf("import exit %d: %s %s", code, diag.String(), out.String())
 		}
+		id = doc.Result.Snapshot
 	}
 	importSource(1, "--dry-run")
 	env := nboot.Env{Home: home}
@@ -475,7 +590,7 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 		code int
 	}{{"site=hq", cli.ExitOK}, {"id=sw1", cli.ExitIncomplete}} {
 		var out, diag bytes.Buffer
-		got := cli.Run(t.Context(), []string{"summary", "--environment", "lab", "--snapshot", src, "--select", tc.sel, "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
+		got := cli.Run(t.Context(), []string{"summary", "--environment", "lab", "--snapshot", id, "--select", tc.sel, "--json"}, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
 		if got != tc.code {
 			t.Fatalf("%s exit %d: %s", tc.sel, got, diag.String())
 		}

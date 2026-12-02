@@ -17,7 +17,6 @@ import (
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	"github.com/gatework/netops/term"
 
@@ -47,9 +46,7 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	Environ        []string
 	Home           string
-	// Interactive reports whether stdin is a terminal.
-	Interactive bool
-	Now         func() time.Time
+	Now            func() time.Time
 }
 
 // app holds global flags and lazily built resources for one invocation.
@@ -99,9 +96,14 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return ExitOK
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return ExitInterrupted
+	case errors.Is(err, ncli.ErrNoData):
+		fmt.Fprintln(a.env.Stderr, term.SingleLine(err.Error()))
+		return ExitIncomplete
+	case errors.Is(err, errChangeUndecided):
+		return term.ExitUndecided
 	case errors.Is(err, errFindings):
 		return ExitFindings
-	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, errAborted):
+	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, term.ErrAborted):
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
@@ -114,11 +116,19 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
-		Use: "wireless [IP|MAC|账号|AP名]", Short: shortRoot, Long: longRoot,
+		Use: "wireless [IP|MAC|账号|AP名]", Short: shortRoot, Long: longRoot, Example: rootExamples,
 		SilenceUsage: true, SilenceErrors: true,
 		// Anything that is not a subcommand is a lookup: the most common
 		// question needs no command to remember.
-		Args: cobra.ArbitraryArgs,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.MaximumNArgs(1)(cmd, args); err != nil {
+				if hint := suggestion(cmd, args[0]); hint != "" {
+					return fmt.Errorf("%w；建议使用 wireless %s", err, hint)
+				}
+				return err
+			}
+			return nil
+		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			var err error
 			a.selector, err = ncli.DeviceSelector(cmd)
@@ -132,28 +142,10 @@ func (a *app) root() *cobra.Command {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			err := a.lookup(cmd.Context(), strings.Join(args, " "))
-			if errors.Is(err, errNotFound) && len(args) > 1 {
-				if s := suggestion(cmd, args[0]); s != "" {
-					fmt.Fprintf(a.env.Stderr, msgDidYouMean, args[0], s, strings.Join(args[1:], " "))
-				}
-			}
-			return err
+			return a.lookup(cmd.Context(), args[0])
 		},
 	}
 	root.Version = ncli.Version()
-	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
-		switch name {
-		case "controller":
-			return "select"
-		case "config":
-			return "settings"
-		case "cache":
-			return "cache-dir"
-		default:
-			return pflag.NormalizedName(name)
-		}
-	})
 	f := root.PersistentFlags()
 	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
@@ -167,26 +159,15 @@ func (a *app) root() *cobra.Command {
 	f.StringVar(&a.cacheDir, "cache-dir", "", flagCache)
 	f.IntVar(&a.limit, "limit", defaultLimit, flagLimit)
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
-	f.StringArrayVarP(&a.controllers, "select", "c", nil, flagController)
+	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, bootstrap.ValidateSettings))
+	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, settings.WithSnapshotIDs(bootstrap.ValidateSettings, "snapshot")))
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
-		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.kickCommand(), a.blockCommand(),
-		a.rfCommand(), a.roamCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(),
+		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
+		a.rfCommand(), a.roamCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
 	)
-	groups := map[string]string{
-		"find": groupFind, "client": groupFind, "ap": groupFind, "auth": groupFind, "conflicts": groupFind,
-		"summary": groupAnalyze, "health": groupAnalyze, "rf": groupAnalyze, "roam": groupAnalyze,
-		"collect": groupCache, "watch": groupCache,
-		"kick": groupAction, "block": groupAction,
-	}
-	for _, c := range root.Commands() {
-		if g, ok := groups[c.Name()]; ok {
-			c.GroupID = g
-		}
-	}
-	localize(root)
+	(ncli.Groups{Inspect: []string{"health", "rf", "roam"}, Data: []string{"status"}}).Apply(root)
 	return root
 }
 

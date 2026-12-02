@@ -24,6 +24,9 @@ func (a *app) summaryCommand() *cobra.Command {
 				return err
 			}
 			rows := summaries(ix)
+			if a.partialRead == nil && len(rows) < len(a.fresh.Controllers) {
+				a.partialRead = fmt.Errorf("控制器概览只覆盖所选 %d 台中的 %d 台", len(a.fresh.Controllers), len(rows))
+			}
 			ssids := ssidStats(ix)
 			if a.json {
 				return a.emitJSON(map[string]any{"controllers": rows, "ssids": ssids})

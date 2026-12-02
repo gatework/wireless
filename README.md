@@ -11,7 +11,7 @@
 
 主要能力：
 
-- 按 IP、网段、MAC、MAC 片段、账号或 AP 名跨控制器秒级定位；
+- 按 IP、网段、MAC、MAC 片段、账号或 AP 名跨控制器定位；
 - 展示终端的入网链路与信号质量，并做分层诊断；
 - 全局巡检；
 - 受控地踢下线或加入静态黑名单。
@@ -29,14 +29,18 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 复制 [examples/wireless.yml](examples/wireless.yml) 到 `~/.gatework/wireless.yml`。凭据放在同目录的 `.env` 中（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
 
-YAML 中的相对路径以配置文件所在目录为基准。进程环境变量优先于凭据文件中的同名值；`WIRELESS_CACHE` 和 `WIRELESS_SNAPSHOT` 优先于 YAML，变量中的相对路径以工作目录为基准。可用 `--env-file` 指定凭据文件。没有 YAML 时默认读取 `~/.gatework/.env`，`--no-settings` 跳过自动发现。
+YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` 可覆盖本地缓存路径，环境变量中的相对路径以工作目录为基准。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 跳过自动发现的设置和凭据文件。
 
-默认数据目录为 `~/.local/share/gatework/wireless`；该目录不存在且旧目录 `~/.local/share/wireless` 已存在时，继续使用旧目录。
+默认数据目录为 `~/.local/share/gatework/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
 
 ## 使用
 
 ```sh
-wireless --snapshot ~/Documents/Snapshots/wireless summary   # 直接查询固定历史快照
+wireless cache import ~/Documents/Snapshots/wireless --environment lab --dry-run
+wireless cache import ~/Documents/Snapshots/wireless --environment lab  # 返回快照 ID
+wireless snapshot list --environment lab
+wireless snapshot show "$SNAPSHOT_ID" --environment lab
+wireless summary --environment lab --snapshot "$SNAPSHOT_ID"
 wireless 10.158.8.247                    # 之后：不写子命令，唯一命中直接给终端全景与结论
 wireless status                          # 配置、凭据、缓存各维度数据时间、刷新失败
 wireless collect                         # 并发采集全部控制器，写入本地缓存
@@ -55,23 +59,25 @@ wireless rf --band 5g                    # 信道规划、终端质量最差的 
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam aa32-ed65-d5c7 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless watch --interval 2m             # 积累漫游轨迹
-wireless kick 10.158.8.247 --plan        # 按 IP/MAC/账号踢下线，自动找到所在 AC
-wireless block add 10.158.8.247 --save   # 默认全网所有 AC 封堵，在线处先封再踢
-wireless block add -f incident.txt --yes # 批量
+wireless change plan kick 192.0.2.10 --environment lab
+wireless change plan block --file incident.txt --save --environment lab
+wireless change show "$PLAN_ID" --environment lab
+wireless change apply "$PLAN_ID" --confirm "$PLAN_ID" --environment lab
+wireless change verify "$EXECUTION_ID" --environment lab
 wireless block list                      # 全网黑名单一致性
 ```
 
 通用参数：
 
-- `--settings FILE` 指定运行设置，兼容旧名 `--config`。
-- `--snapshot DIR`：直接读取固定历史快照。需要更新本地缓存时执行 `wireless cache import DIR`；
-- `--cache-dir DIR`：本地缓存目录（默认数据目录下的 `cache`）；
-- `--offline` / `--live`：只用缓存 / 忽略有效期强制刷新；
-- `--limit N`：列表最多 N 条（默认 50，0 为全部）；
-- `--verbose`：终端面板显示全部诊断项；
-- `--controller/-c`：按 IP、网段或名称片段限定控制器，可重复；
-- `--json`：输出机器可读的 JSON；
-
+- `--settings FILE` 指定 Wireless 运行设置。
+- `--environment lab` 选择设备环境。环境文件 `~/.gatework/environments/lab.yml` 的 `inventory` 指向设备清单。无线控制器的平台为 `h3c_wireless`。
+- `--snapshot ID` 回放该环境内已导入的运行回显。上例的 `SNAPSHOT_ID` 和 `PLAN_ID` 分别取自导入和规划输出。
+- `--cache-dir DIR` 覆盖 Wireless 本地缓存和轨迹目录。环境中的控制器回显存入该环境的共享缓存。
+- `--offline` 仅读本地证据。`--live` 联机刷新本次查询所需的数据。
+- `--limit N` 限制文本列表的显示条数，默认 50，0 表示全部。
+- `--verbose` 在终端诊断面板中显示正常项。
+- `--select`、`--exclude` 按清单身份、IP、网段或标签筛选控制器，例如 `--select site=hq`。
+- `--json` 或 `--format json` 输出机器可读的 JSON。
 
 退出码：
 
@@ -81,11 +87,14 @@ wireless block list                      # 全网黑名单一致性
 | 1 | 未找到、数据不完整或已取消 |
 | 2 | 错误 |
 | 3 | 发现达到指定级别 |
+| 4 | 变更执行结论待复核 |
 | 130 | 中断 |
 
 ## 缓存与刷新
 
-所有查询都读取本地缓存。配置了控制器和凭据后，过期的数据会自动刷新；刷新失败时继续使用缓存，并在 stderr 横幅里注明数据时间和失败原因。用 `wireless watch` 作为服务常驻运行（见 `examples/wireless-watch.service`），可以让缓存一直保持新鲜。watch 由 netops 调度器驱动：轮次不重叠，运行历史可在 `wireless status` 中查看；采集失败和作业失败写入事件日志 `events.jsonl`，并可推送到签名 Webhook（见 `examples/wireless.yml` 的 `watch` 段）。
+普通查询按数据维度检查缓存有效期。配置了控制器和凭据后，查询会刷新已过期的数据。刷新失败时可使用已有回显，stderr 横幅会列出数据时间和失败原因。
+
+`wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
 ## 快照格式
 
@@ -96,14 +105,16 @@ wireless block list                      # 全网黑名单一致性
 <cache>/journal/<日期>.jsonl              终端位置记录（漫游分析）
 ```
 
-快照目录由 netops `store/snapshot` 读写，兼容 net-connector 批量采集的目录。读取时逐个校验大小与 sha256。写入时整目录原子替换，并按命令合并，所以部分刷新不会丢掉其他维度。
+`cache import DIR` 按环境清单认领采集目录，生成固定快照并按观测时间合并到环境缓存。`--dry-run` 返回预计更新数和快照 ID。用 `snapshot show ID --json` 检查成员身份、状态、摘要和观测时间。一次导入只有部分命令时，查询的 `freshness.controllers` 提供所需维度的证据，缺测维度仍需补采。
 
 ## 作为库使用
 
 ```go
 v := h3c.New(h3c.Options{})
-st, _ := snapshot.NewStore(root)
-captures, _ := st.ReadAll(ctx)
+captures, err := snapshot.ReadAll(ctx, set.RuntimeDir()) // set 为已打开的运行快照
+if err != nil {
+	return err
+}
 var snaps []*wireless.Snapshot
 for _, c := range captures {
 	snaps = append(snaps, v.Decode(c))
@@ -124,6 +135,8 @@ for _, view := range ix.Find(q).Clients {
 | 私有语料 | `make corpus WIRELESS_CORPUS=~/Documents/Snapshots/wireless` | 真实快照，只输出聚合计数 |
 
 ## 工具运行设置
+
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.18.0/docs/cli-contract.md)。
 
 `wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
 

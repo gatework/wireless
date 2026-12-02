@@ -24,11 +24,19 @@ func Batch(meta change.Meta, kind Kind, mac wireless.MAC, controllers []device.D
 	for _, d := range controllers {
 		m := meta
 		m.ID = fmt.Sprintf("%s-%s", meta.ID, d.Mgmt)
-		p, err := NewPlan(m, Request{Kind: kind, MAC: mac, Device: d, Kick: kind == KindBlock && online != nil && online(d)}, r)
+		p, err := NewPlan(m, Request{Kind: kind, MAC: mac, Device: d}, r)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
+		if kind == KindBlock && online != nil && online(d) {
+			m.ID += "-kick"
+			kick, err := newPlan(m, Request{Kind: KindKick, MAC: mac, Device: d}, r, p.Meta().ID)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, kick)
+		}
 	}
 	return out, nil
 }

@@ -1,0 +1,189 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/vendors/h3c"
+)
+
+const ac1 = "  - {id: ac1, name: AC-1, platform: h3c_wireless, mgmt: 198.51.100.1, site: hq}\n"
+const ac2 = "  - {id: ac2, name: AC-2, platform: h3c_wireless, mgmt: 198.51.100.2, site: branch}\n"
+
+func labHome(t *testing.T, devices string) string {
+	t.Helper()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".gatework", "environments")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lab.yml"), []byte("inventory: devices.yml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "devices.yml"), []byte("devices:\n"+devices), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func labRun(t *testing.T, home string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, diag bytes.Buffer
+	code := cli.Run(t.Context(), append(args, "--environment", "lab"), cli.Env{
+		Home: home, Environ: []string{}, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag,
+	})
+	return code, out.String(), diag.String()
+}
+
+func importRuntime(t *testing.T, home, src string, selection ...string) string {
+	t.Helper()
+	args := append([]string{"cache", "import", src, "--json"}, selection...)
+	code, out, diag := labRun(t, home, args...)
+	var doc struct {
+		Result struct{ Snapshot evidence.Digest }
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || !doc.Result.Snapshot.Valid() {
+		t.Fatalf("import: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	return string(doc.Result.Snapshot)
+}
+
+func TestFindScopeAndSnapshotManifest(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
+	code, out, diag := labRun(t, home, "snapshot", "list", "--json")
+	var list struct{ Result []string }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &list) != nil || len(list.Result) != 1 || list.Result[0] != id {
+		t.Fatalf("list: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	code, out, diag = labRun(t, home, "snapshot", "show", id, "--json")
+	var shown struct{ Result snapshot.Manifest }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &shown) != nil || len(shown.Result.Members) != 1 {
+		t.Fatalf("show: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	member := shown.Result.Members[0]
+	if shown.Result.Kind != "runtime" || shown.Result.Environment != "lab" || member.Device.ID != "ac1" || member.Status != "available" ||
+		!member.Digest.Valid() || member.ObservedAt.IsZero() {
+		t.Fatalf("runtime manifest = %+v", shown.Result)
+	}
+	// Both sources must request the AP evidence that supplies the match.
+	for _, mode := range [][]string{{"--snapshot", id}, {"--offline"}} {
+		code, out, diag := labRun(t, home, append([]string{"find", "AP-1F-01", "--json"}, mode...)...)
+		var doc struct {
+			Result    wireless.Result
+			Freshness struct{ Controllers []cache.Freshness }
+		}
+		if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.APs) != 1 || len(doc.Freshness.Controllers) != 1 {
+			t.Fatalf("find %v: exit %d, stdout %s, stderr %s", mode, code, out, diag)
+		}
+		rec := doc.Freshness.Controllers[0].Receipt
+		coverage := map[evidence.Dimension]evidence.Status{}
+		if rec != nil {
+			for _, d := range rec.Dimensions {
+				coverage[d.Dimension] = d.Status
+			}
+		}
+		for _, dim := range []evidence.Dimension{wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked} {
+			if coverage[dim] != evidence.StatusComplete {
+				t.Errorf("find %v: %s = %s", mode, dim, coverage[dim])
+			}
+		}
+		for _, dim := range []evidence.Dimension{wireless.DimensionBSS, wireless.DimensionConfiguration} {
+			if _, loaded := coverage[dim]; loaded {
+				t.Errorf("find %v requested %s", mode, dim)
+			}
+		}
+	}
+}
+
+func TestPartialImportKeepsMemberAndQueryEvidence(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1+ac2)
+	src := snapshotRoot(t)
+	host := netip.MustParseAddr("198.51.100.2")
+	if err := snapshot.WriteDir(t.Context(), filepath.Join(src, host.String()), capture.Capture{
+		Host: host, Outputs: []capture.Output{{Command: h3c.CommandClients, Failure: failure.CodeTimeout}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diag := labRun(t, home, "cache", "import", src, "--json")
+	var imported struct {
+		Result struct{ Snapshot evidence.Digest }
+	}
+	if code == cli.ExitOK || json.Unmarshal([]byte(out), &imported) != nil || !imported.Result.Snapshot.Valid() {
+		t.Fatalf("partial import: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	id := string(imported.Result.Snapshot)
+	code, out, diag = labRun(t, home, "snapshot", "show", id, "--json")
+	var shown struct{ Result snapshot.Manifest }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &shown) != nil || len(shown.Result.Members) != 2 {
+		t.Fatalf("partial manifest: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	status := map[string]string{}
+	for _, m := range shown.Result.Members {
+		status[m.Device.ID] = m.Status
+	}
+	if status["ac1"] != "available" || status["ac2"] != "partial" {
+		t.Fatalf("manifest members = %v", status)
+	}
+	code, out, diag = labRun(t, home, "find", "alice", "--snapshot", id, "--json")
+	var doc struct {
+		Result    wireless.Result
+		Freshness struct{ Controllers []cache.Freshness }
+	}
+	if json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Clients) != 1 || len(doc.Freshness.Controllers) != 2 {
+		t.Fatalf("partial query: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	for _, row := range doc.Freshness.Controllers {
+		if row.Receipt != nil && row.Receipt.Device.ID == "ac2" {
+			for _, dim := range row.Receipt.Dimensions {
+				if dim.Dimension == wireless.DimensionClients && dim.Status == evidence.StatusFailed &&
+					len(dim.Commands) == 1 && dim.Commands[0].Failure == failure.CodeTimeout {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("query omitted the second controller's client failure")
+}
+
+func TestHelpUsesEnvironmentSnapshotExamples(t *testing.T) {
+	t.Parallel()
+	code, out, diag := run(t, "--help")
+	if code != cli.ExitOK {
+		t.Fatal(diag)
+	}
+	for _, want := range []string{
+		"wireless cache import ./captures --environment lab",
+		"wireless snapshot list --environment lab",
+		"wireless snapshot show ID --environment lab",
+		"wireless summary --environment lab --snapshot ID",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("root help lacks %q", want)
+		}
+	}
+	for command, want := range map[string]string{
+		"health": "--fail-on high",
+		"watch":  "30s",
+		"rf":     "6g",
+	} {
+		code, out, diag := run(t, command, "--help")
+		if code != cli.ExitOK || !strings.Contains(out, "--select site=hq") || !strings.Contains(out, want) || strings.Contains(out, " -c ") {
+			t.Errorf("%s help: exit %d, stdout %s, stderr %s", command, code, out, diag)
+		}
+	}
+}

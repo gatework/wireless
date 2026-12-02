@@ -9,19 +9,17 @@ import (
 
 const (
 	shortRoot = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
-	longRoot  = `wireless 面向无线网络管理员，汇聚多台无线控制器（H3C Comware V7）的
-AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数据，
-按 IP / 网段 / MAC / MAC 片段 / 账号 / AP 名快速定位，并给出分层诊断。
+	longRoot  = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
+普通查询按有效期复用缓存，--live 强制刷新，--offline 仅读本地证据。
+cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
+变更通过 change plan 生成计划，用 change show 查看命令和回读，再用 change apply 执行。`
+	rootExamples = `  wireless find alice --environment lab --offline
+  wireless cache import ./captures --environment lab
+  wireless snapshot list --environment lab
+  wireless snapshot show ID --environment lab
+  wireless summary --environment lab --snapshot ID`
 
-数据来源：本地缓存（~/.local/share/gatework/wireless/cache）。首次用 wireless cache import <离线快照目录>
-导入，之后直接查询；配置了控制器与凭据时，过期数据自动刷新，刷新失败回退缓存并在
-横幅中注明数据时间。--live 强制刷新，--offline 只用缓存。运行 wireless status 查看状态。
-
-最常用：wireless <IP|MAC|账号>  直接给出终端位置、入网链路、质量与诊断。
-
-退出码：0 成功；1 未找到或数据不完整；2 参数、配置或 I/O 错误；3 发现达到指定级别；130 中断。`
-
-	shortCollect      = "并发采集控制器回显并写入快照目录"
+	shortCollect      = "采集所选控制器的运行回显并更新缓存"
 	shortFind         = "跨控制器定位终端/AP（IP、网段、MAC、MAC 片段、账号、AP 名）"
 	shortClient       = "终端全景：位置、入网链路、信号与分层诊断"
 	shortAP           = "AP 列表或详情：状态、射频、BSS 与终端"
@@ -29,51 +27,47 @@ AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单数�
 	shortConflicts    = "IP 冲突历史（按 IP 聚合）"
 	shortSummary      = "控制器概览与 SSID 分布"
 	shortHealth       = "全局巡检：AP、射频、覆盖、License、安全与地址"
-	shortKick         = "将终端踢下线（reset wlan client），自动找到在线所在的控制器"
+	shortKick         = "为终端所在的控制器生成踢下线计划"
 	shortRF           = "射频体检：信道规划、忙碌/噪声射频、AP 终端质量与漫游策略问题"
 	shortRoam         = "漫游分析：全网乒乓与粘滞，或单终端漫游时间线"
 	shortWatch        = "周期采集终端列表，保持缓存常热并积累漫游轨迹"
 	shortStatus       = "运行状态：配置、凭据、缓存各维度数据时间、刷新失败与轨迹"
-	shortCache        = "本地缓存：refresh / import / prune"
 	shortCacheRefresh = "刷新已过有效期的数据（--all 全部刷新）"
-	shortCacheImport  = "把离线快照目录导入本地缓存（只读来源，较新者胜）"
 	shortCachePrune   = "清理中断写入留下的临时目录"
-	shortBlock        = "静态黑名单：add / remove / list"
-	shortBlockAdd     = "加入静态黑名单（MAC/IP/账号，默认全网所有 AC）"
-	shortBlockDel     = "移出静态黑名单（MAC/IP/账号，默认全网所有 AC）"
+	shortBlock        = "查看静态黑名单"
+	shortBlockAdd     = "为所选控制器生成静态黑名单添加计划"
+	shortBlockDel     = "为所选控制器生成静态黑名单移除计划"
 	shortBlockList    = "实时查看控制器静态黑名单"
 
-	flagConfig     = "配置文件（默认 $WIRELESS_CONFIG、./wireless.yml、~/.gatework/wireless.yml）"
-	flagEnvFile    = "凭据文件（默认配置文件同目录 .env，权限须为 0600）"
-	flagSnapshot   = "直接读取指定的离线快照目录"
+	flagConfig     = "工具运行设置 YAML 文件（可用 $WIRELESS_CONFIG 指定）"
+	flagEnvFile    = "联机凭据文件（0600），默认使用环境配置或设置文件旁的 .env"
+	flagSnapshot   = "回放所选环境的运行快照 ID，可用 snapshot list 查看"
 	flagJSON       = "以 JSON 输出"
 	flagLive       = "忽略缓存有效期，实时刷新所需数据"
-	flagVerbose    = "显示全部诊断项（含正常项）"
+	flagVerbose    = "在终端诊断面板中显示正常项"
 	flagOffline    = "只用本地缓存，绝不连接设备"
-	flagCache      = "本地缓存目录（默认 ~/.local/share/gatework/wireless/cache，或 $WIRELESS_CACHE）"
-	flagController = "设备选择器，例如名称、网段、site=hq 或 label:rack=r1，可重复"
+	flagCache      = "Wireless 本地缓存与漫游轨迹目录，环境回显由共享缓存管理"
+	flagController = "选择控制器，可重复，如 id=ac1、site=hq 或 192.0.2.0/24"
 	flagDimension  = "只采集指定维度，可重复：clients dot1x_sessions mac_sessions access_points bss ip_conflicts blocked_macs configuration"
 	flagParallel   = "并发控制器数（默认取配置 parallel）"
 	flagMethod     = "认证方式：dot1x 或 mac"
-	flagUser       = "账号片段"
+	flagUser       = "按账号片段筛选认证会话，忽略大小写"
 	flagSSID       = "SSID（精确匹配）"
-	flagVLAN       = "VLAN 列表，如 3100-3199,3267"
+	flagVLAN       = "按授权 VLAN 筛选认证会话，如 3100-3199,3267"
 	flagIP         = "IP 或网段"
 	flagDays       = "只看最近 N 天（0 表示全部）"
-	flagYes        = "跳过交互确认（仅用于已审批的自动化）"
-	flagPlanOnly   = "只显示计划，不执行"
-	flagSave       = "成功后执行 save force 保存配置"
-	flagWeak       = "只列出弱信号终端（RSSI 低于该值）"
-	flagLimit      = "列表最多显示条数（0 表示全部）"
-	flagSince      = "漫游轨迹的回看时长，如 1h、24h"
-	flagInterval   = "采样间隔（乒乓判定需小于 10 分钟）"
-	flagBand       = "只看某频段：2.4g 或 5g"
+	flagSave       = "将执行成功后保存配置的步骤纳入计划"
+	flagWeak       = "在 AP 详情中列出 RSSI 低于该值的终端，0 表示全部"
+	flagLimit      = "文本列表最多显示的条数，0 表示全部"
+	flagSince      = "本地漫游采样的回看时长，如 1h、24h"
+	flagInterval   = "终端采样间隔，最短 30s，默认取设置中的 watch.interval"
+	flagBand       = "按 2.4g、5g 或 6g 筛选信道规划"
 	flagFile       = "批量目标文件：每行一个 MAC、IP 或账号，# 开头为注释"
-	flagAll        = "目标解析出多个 MAC 时全部执行"
-	flagTop        = "列出前 N 个"
+	flagAll        = "将同一输入命中的所有终端 MAC 纳入计划"
+	flagTop        = "文本排名中每项最多列出 N 条"
 	flagRounds     = "采集轮数（0 表示直到 Ctrl-C）"
 	flagRefreshAll = "忽略有效期，刷新全部维度"
-	flagDetail     = "逐条列出每个发现（默认按规则汇总）"
+	flagDetail     = "在文本报告中逐条列出发现，默认按规则汇总"
 	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"
 )
 
@@ -101,15 +95,14 @@ var (
 	headSticky         = []string{"MAC", "控制器", "AP", "RSSI", "置信度", "依据"}
 	headTimeline       = []string{"时间", "事件", "从", "到", "信道", "RSSI"}
 	headPlan           = []string{"控制器", "MAC", "动作", "命令", "回读"}
-	headOutcome        = []string{"控制器", "MAC", "结果", "日志", "保存"}
 	headBlacklist      = []string{"MAC", "范围", "控制器"}
 )
 
 // Messages.
 const (
 	msgNotFound         = "未找到匹配 %q 的记录\n"
-	msgNoCache          = "本地缓存 %s 中还没有数据：用 --snapshot <离线快照目录> 查询，或配置控制器与凭据后运行 wireless collect\n"
-	msgNoMatch          = "-c %s 没有匹配的控制器；可选：%s\n"
+	msgNoCache          = "查询范围内没有运行回显（本地目录 %s）。可用 wireless cache import DIR --environment NAME 导入，或运行 wireless collect 采集。\n"
+	msgNoMatch          = "--select %s 没有匹配的控制器。可选控制器为 %s\n"
 	msgImported         = "已从 %[2]s 导入 %[1]d 台控制器的数据到本地缓存 %[3]s\n"
 	msgTargetsFailed    = "读取控制器清单失败，本次只用缓存：%v\n"
 	msgRefreshing       = "刷新 %s …\n"
@@ -118,7 +111,6 @@ const (
 	noteForeign         = "非本网常用网段（疑似私设/家用网段）"
 	noteBatch           = "%[2]d 个 MAC 同属 OUI %[1]s（同批设备）"
 	msgTruncated        = "（显示前 %d 条，共 %d 条；--limit 0 显示全部）\n"
-	msgDidYouMean       = "是否想用子命令 %[2]s？例如：wireless %[2]s %[3]s（%[1]q 被当作查询文本）\n"
 	msgImportResult     = "读取 %d 台控制器，更新 %d 台，缓存目录 %s\n"
 	msgPruned           = "已清理 %d 个临时目录\n"
 	msgSectionClients   = "终端（%d）\n"
@@ -143,12 +135,10 @@ const (
 	msgResolveNone      = "%q 没有对应的终端%s\n"
 	msgResolveMany      = "%q 对应 %d 个 MAC：%s；确认全部处理请加 --all，或改用完整 MAC\n"
 	msgConflictHint     = "（IP 冲突记录中出现过：%s，未自动纳入）"
-	msgNotOnline        = "%s 当前不在线（快照中没有关联记录），跳过踢下线；需要禁止接入请用 block add\n"
-	msgSaveFailed       = "保存失败"
-	msgSavedShort       = "已保存"
-	msgBlacklist        = "静态黑名单：%d 个 MAC，读取 %d 台控制器\n"
+	msgNotOnline        = "%s 当前没有在线关联记录，跳过踢下线。可用 wireless change plan block 规划封堵。\n"
+	msgBlacklist        = "静态黑名单：%d 个 MAC，已取得 %d/%d 台控制器的完整回执\n"
 	msgConsistent       = "全网一致"
-	msgPartialBlock     = "仅 %d/%d 台"
+	msgPartialBlock     = "已列入 %d 台，确认缺失 %d 台，未知 %d 台"
 	msgListFailed       = "读取 %s 失败：%v\n"
 	msgLookupHint       = "可输入：IP、网段（10.1.0.0/16）、完整或部分 MAC（d5c7、aa32*、*d5c7，任意分隔符/全角均可）、账号、AP 名\n"
 	msgRFChannels       = "信道规划（按 AP 组）\n"
@@ -156,14 +146,14 @@ const (
 	msgRFPolicy         = "\n射频策略问题（%d）\n"
 	msgRoamPingPong     = "乒乓漫游：%d / %d 个终端（近 %s）\n"
 	msgRoamSticky       = "疑似粘滞终端（%d）\n"
-	msgNoTrack          = "没有 %q 的漫游轨迹；用 wireless watch 积累，或加 --live 读取 AC 漫游记录\n"
+	msgNoTrack          = "当前数据中没有 %q 的漫游轨迹。可回放含该终端漫游记录的快照，或用实时查询读取控制器记录。\n"
 	msgTrackTitle       = "== %s：%d 次采样，跨度 %s，事件 %d ==\n"
 	msgTrackPingPong    = "乒乓漫游：%s 往返 %d 次，最快 %s\n"
 	msgTrackSparse      = "采样间隔过大，可能漏掉乒乓；缩短 watch 间隔\n"
 	msgWatchRound       = "第 %d 轮：%d 台控制器，%d 台完整，耗时 %s\n"
 	msgWatchFailed      = "第 %d 轮失败：%v\n"
 	msgEventUndelivered = "事件未送达：%v\n"
-	msgNoHistory        = "提示：没有漫游轨迹，乒乓漫游未检查；运行 wireless watch 或定时 collect --dimension clients 积累轨迹\n\n"
+	msgNoHistory        = "本次没有本地漫游采样，已跳过乒乓漫游检查。wireless watch 可为后续缓存查询积累轨迹。\n\n"
 	msgFactors          = "评分    %s\n"
 	msgFinding          = "  [%s] %-4s %s\n"
 	msgAPTitle          = "== AP %s @ %s ==\n"
@@ -171,12 +161,9 @@ const (
 	msgAPClientsTitle   = "终端（%d，按 RSSI 升序）\n"
 	msgStatsTitle       = "统计\n"
 	msgSSIDTitle        = "\nSSID 分布\n"
-	msgHealthDetailHint = "\n逐条明细：wireless health --detail（可加 -c 限定控制器）\n"
+	msgHealthDetailHint = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
 	msgHealthNone       = "未发现问题（%d 条规则运行，%d 条跳过）\n"
 	msgHealthSkipped    = "\n跳过的规则（证据不完整）：%s\n"
-	msgConfirmLead      = "即将执行 %d 项变更，确认请输入下面的确认串"
-	msgAborted          = "输入不匹配，已取消\n"
-	msgNeedTTY          = "非交互环境需要 --yes 才能执行变更\n"
 	msgProgressStart    = "采集 %s …\n"
 	msgProgressDone     = "完成 %s：%s（%s）\n"
 )
@@ -283,7 +270,7 @@ const (
 	statusSourceLine  = "离线来源  %s（固定历史快照）\n"
 	statusJournalLine = "漫游轨迹  %s 至 %s（%d 天）\n"
 	statusWatchLine   = "watch %-8s 上次运行 %s，%s %s\n"
-	statusNoJournal   = "漫游轨迹  无（运行 wireless watch 积累）\n"
+	statusNoJournal   = "漫游轨迹  当前数据来源无本地采样记录\n"
 	wordConfigured    = "已配置"
 	wordMissing       = "未配置"
 )
