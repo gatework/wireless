@@ -53,7 +53,7 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	}
 	root := cmp.Or(ledger, cfg.JournalDir)
 	if evidence.Digest(ref).Valid() {
-		review, err := bootstrap.LoadPlans(ctx, root, ref, cfg.Vendor())
+		review, err := a.loadStationReview(ctx, cfg, root, ref)
 		if err != nil {
 			return err
 		}
@@ -63,7 +63,7 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	if err != nil {
 		return err
 	}
-	review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+	review, err := a.loadStationReview(ctx, cfg, root, at.Plan)
 	if err != nil {
 		return err
 	}

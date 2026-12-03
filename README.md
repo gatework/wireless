@@ -35,6 +35,12 @@ YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` �
 
 以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
 
+## 按采集 ID 复核无线终端
+
+Go 调用方可使用 `adapter/associations.Read(ctx, database, collectionID, subject, selector)`。传入 `collect --json` 返回的 `result.collection_id` 和完整 IP 或 MAC。结果的 `controllers` 包含本次选中的控制器、客户端维度状态和采集失败原因。`candidates` 保留每个有证据的 AP、观测 ID 和时间。私有环境库还可按相同控制器与 MAC 对照接入 VLAN 和认证授权 VLAN。无线关联本身无法证明 VRF。
+
+公开导出保留 AP 关联。历史库存元数据无法还原时，`inventory_basis` 为 `identity_only`，带设备筛选的查询会跳过这些成员。固定运行快照的 `roam MAC --since 1h` 以各控制器已保存命令的观测时间为窗口终点，`freshness.roaming` 保留窗口和缺测情况。
+
 ## 使用
 
 ```sh

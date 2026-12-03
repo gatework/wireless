@@ -6,12 +6,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/store/snapshot"
@@ -299,5 +301,79 @@ func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
 		if code != cli.ExitIncomplete || out != "" || !strings.Contains(diag, "corrupt") {
 			t.Fatalf("%v with replacement capture: exit %d, stdout %s, stderr %s", query, code, out, diag)
 		}
+	}
+}
+
+func TestOperatorSnapshotScope(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1+ac2+"  - {id: leaf, platform: cisco_nxos, mgmt: 198.51.100.3}\n")
+	layout := nboot.Env{App: "wireless", Home: home}
+	cacheDir := filepath.Join(layout.EnvironmentDir("lab"), "cache")
+	src := snapshotRoot(t)
+	ac := device.Device{ID: "ac1", Mgmt: netip.MustParseAddr("198.51.100.1"), Platform: h3c.Platform}
+	leaf := device.Device{ID: "leaf", Mgmt: netip.MustParseAddr("198.51.100.3"), Platform: "cisco_nxos"}
+	for _, tc := range []struct{ addr, cmd string }{{"198.51.100.2", h3c.CommandClients}, {"198.51.100.3", "show version"}} {
+		host := netip.MustParseAddr(tc.addr)
+		if err := snapshot.WriteDir(t.Context(), filepath.Join(src, tc.addr), capture.Capture{
+			Host: host, Outputs: []capture.Output{{Command: tc.cmd, Failure: failure.CodeTimeout}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish := func(source, env string, members ...device.Device) string {
+		t.Helper()
+		inv, _ := device.New(members)
+		_, set, err := snapshot.ImportSet(t.Context(), cacheDir, env, inv, source, false)
+		if set == nil {
+			t.Fatalf("import: %v", err)
+		}
+		return set.ID
+	}
+	run := func(name string, args ...string) (code int, out string) {
+		t.Helper()
+		var result, diag bytes.Buffer
+		code = cli.Run(t.Context(), append(args, "--json"), cli.Env{
+			OperatorEnvironment: name, Home: home, Stdin: strings.NewReader(""), Stdout: &result, Stderr: &diag,
+		})
+		return code, result.String()
+	}
+	partial := publish(src, "lab", ac, device.Device{ID: "ac2", Mgmt: netip.MustParseAddr("198.51.100.2"), Platform: h3c.Platform})
+	foreign := publish(src, "lab", leaf)
+	mixed := publish(src, "lab", ac, leaf)
+	other := publish(src, "other", ac)
+	backups := t.TempDir()
+	if err := os.WriteFile(filepath.Join(backups, "ac-198.51.100.1.txt"), []byte("sysname AC-1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := publish(backups, "lab", ac)
+	reassigned := ac
+	reassigned.ID = "former-controller"
+	old := publish(src, "lab", reassigned)
+	code, out := run("lab", "snapshot", "list")
+	var listed struct{ Result []string }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &listed) != nil || !slices.Equal(listed.Result, []string{partial}) {
+		t.Fatalf("snapshot list %d: %s", code, out)
+	}
+	code, out = run("lab", "snapshot", "show", partial)
+	var shown struct{ Result snapshot.Manifest }
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &shown) != nil || len(shown.Result.Members) != 2 {
+		t.Fatalf("snapshot show %d: %s", code, out)
+	}
+	member := shown.Result.Members[0]
+	if member.ObservedAt.IsZero() || member.TimeBasis != "" || shown.Result.Members[1].Status != "partial" || !shown.Result.Members[1].ObservedAt.IsZero() {
+		t.Fatalf("lost mixed completeness or time basis: %+v", shown.Result)
+	}
+	for _, id := range []string{foreign, mixed, other, old, config} {
+		for _, args := range [][]string{{"snapshot", "show", id}, {"find", "alice", "--snapshot", id}} {
+			if code, out := run("lab", args...); code == cli.ExitOK || strings.Contains(out, "alice") {
+				t.Fatalf("used foreign evidence for %v: exit %d, %s", args, code, out)
+			}
+		}
+	}
+	if err := os.WriteFile(layout.ConfigPath(), []byte("environment: lab\nsnapshot: "+foreign+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := run("lab", "find", "alice"); code == cli.ExitOK || strings.Contains(out, "alice") {
+		t.Fatalf("used foreign settings pin: %d %s", code, out)
 	}
 }

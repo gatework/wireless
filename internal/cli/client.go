@@ -35,6 +35,7 @@ func (a *app) clientCommand() *cobra.Command {
 		Use: "client <MAC|IP|账号>", Short: shortClient, Args: cobra.ExactArgs(1),
 		Example: "  wireless client aa32-ed65-d5c7\n  wireless client 10.158.8.247 --live",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			a.trackWindow = cmd.Flags().Changed("since")
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
 				return err

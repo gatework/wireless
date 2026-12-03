@@ -4,6 +4,7 @@ declared:
   - .
   - ./action
   - ./adapter/sightings
+  - ./adapter/associations
   - ./cmd/wireless
   - ./conflict
   - ./diagnose

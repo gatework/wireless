@@ -349,7 +349,3 @@ func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
 	}
 	return a.cacheScope(cmd.Context(), cfg)
 }
-func (a *app) snapshotCommand() *cobra.Command {
-	cmd := cachecmd.Snapshots(a.resolveCacheScope)
-	return cmd
-}

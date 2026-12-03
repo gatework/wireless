@@ -33,11 +33,13 @@ type Options struct {
 	// Query defers environment credentials until a runtime read needs a device.
 	Query bool
 	// Current selects the mutable cache for cache management commands.
-	Current       bool
-	Environment   string
-	Offline, Live bool
-	Snapshot      string
-	NoSettings    bool
+	Current     bool
+	Environment string
+	// OperatorEnvironment pins a linked invocation to its serving environment.
+	OperatorEnvironment string
+	Offline, Live       bool
+	Snapshot            string
+	NoSettings          bool
 	// ConfigPath is an explicit wireless.yml; empty means discovery.
 	ConfigPath string
 	// EnvPath is an explicit credentials file; empty means the .env next
@@ -116,6 +118,7 @@ type sshFile struct {
 // Config is the resolved configuration.
 type Config struct {
 	Environment *nbootstrap.Environment
+	bound       bool
 	members     *device.Inventory
 	queryPort   ops.Dialer
 	transport   transport.Dialer
@@ -155,21 +158,11 @@ type Config struct {
 func Load(ctx context.Context, o Options) (*Config, error) {
 	process := nbootstrap.Environ(o.Environ)
 	settings := nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}
-	document, err := settings.ReadSettings(ctx, o.ConfigPath, o.NoSettings)
+	f, path, profile, err := o.readSettings(ctx, settings)
 	if err != nil {
 		return nil, err
 	}
-	var f file
-	c := &Config{Models: diagnose.DefaultOptions(), Path: document.Path, transport: o.Transport, recorder: o.Recorder}
-	if document.Path != "" {
-		if err := nbootstrap.DecodeYAML(document.Body, &f); err != nil {
-			return nil, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
-		}
-	}
-	profile, err := settings.ReadEnvironment(ctx, o.Environment, f.Environment)
-	if err != nil {
-		return nil, err
-	}
+	c := &Config{Models: diagnose.DefaultOptions(), Path: path, transport: o.Transport, recorder: o.Recorder, bound: o.OperatorEnvironment != ""}
 	c.Environment = profile
 	if profile != nil {
 		profile.SSH.LoginTimeout = durationOr(profile.SSH.LoginTimeout, 30*time.Second)
@@ -196,7 +189,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 			}
 		}
 	}
-	name := ""
+	name := o.OperatorEnvironment
 	if profile != nil {
 		name = profile.Name
 	}
@@ -231,8 +224,8 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	if set.Manifest.Kind != "runtime" {
-		return fmt.Errorf("%w: wireless requires runtime observations", ErrConfig)
+	if !c.AcceptsSnapshot(set) {
+		return fmt.Errorf("%w: wireless requires runtime observations from the selected wireless inventory", ErrConfig)
 	}
 	c.SnapshotSet = set
 	c.Snapshot = set.RuntimeDir()

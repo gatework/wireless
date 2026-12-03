@@ -327,6 +327,25 @@ func TestRun_roamTimeline(t *testing.T) {
 		report.Result[0].MAC != m || report.Result[0].Sightings != 2 {
 		t.Fatalf("recorded track: exit %d, stdout %s, stderr %s", code, out, diag)
 	}
+	code, out, diag = labRun(t, home, "roam", "alice", "--snapshot", withTrack, "--since", "1h", "--json")
+	var bounded struct {
+		Result    []roam.Track
+		Freshness struct {
+			Roaming []struct {
+				Status      string
+				ObservedAt  time.Time `json:"observed_at"`
+				WindowStart time.Time `json:"window_start"`
+				Records     int
+			}
+		}
+	}
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &bounded) != nil || len(bounded.Result) != 0 || len(bounded.Freshness.Roaming) != 1 {
+		t.Fatalf("windowed replay: %d %s %s", code, out, diag)
+	}
+	proof := bounded.Freshness.Roaming[0]
+	if proof.Status != "complete" || !proof.ObservedAt.Equal(now) || !proof.WindowStart.Equal(now.Add(-time.Hour)) || proof.Records != 0 {
+		t.Fatalf("wrong track window: %+v", proof)
+	}
 	code, _, _ = labRun(t, home, "roam", "alice", "--snapshot", id, "--json")
 	if code != cli.ExitIncomplete {
 		t.Fatalf("old snapshot used newer observations: exit %d", code)
@@ -642,4 +661,62 @@ func TestLocalControllerSelectionBeforeReadingEvidence(t *testing.T) {
 	if code == cli.ExitOK || strings.Contains(out, "alice") {
 		t.Fatalf("excluded observed alias returned %d, %s", code, out)
 	}
+}
+
+func TestRoamReplaysEachAssociatedController(t *testing.T) {
+	t.Parallel()
+	root := snapshotRoot(t)
+	st, err := snapshot.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, found, err := st.Load(t.Context(), netip.MustParseAddr("198.51.100.1"))
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	second := first
+	second.Host = netip.MustParseAddr("198.51.100.2")
+	second.Prompt = "<AC-2>"
+	if err = st.Save(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	mac, _ := wireless.ParseMAC("0200-5e10-0001")
+	raw, err := os.ReadFile(filepath.Join("..", "..", "vendors", "h3c", "testdata", "roamtrack.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTrack := func(c capture.Capture, ap string) {
+		t.Helper()
+		c.Outputs = []capture.Output{{Command: h3c.RoamTrackCommand(mac), RecordedAt: time.Date(2016, 6, 14, 11, 13, 0, 0, time.UTC), Raw: strings.NewReplacer("ap1", ap, "5250-0012-0411", mac.H3C()).Replace(string(raw))}}
+		if _, e := st.Merge(t.Context(), c); e != nil {
+			t.Fatal(e)
+		}
+	}
+	home := labHome(t, ac1+ac2)
+	check := func(id string, codeWant, n int) {
+		t.Helper()
+		code, out, diag := labRun(t, home, "roam", "alice", "--snapshot", id, "--since", "24h", "--json")
+		var doc struct {
+			Result    []roam.Track
+			Freshness struct {
+				Roaming []struct{ Controller, Status string }
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || code != codeWant || len(doc.Result) != n || len(doc.Freshness.Roaming) != 2 {
+			t.Fatalf("roam %d %s %s: %v", code, out, diag, err)
+		}
+		got := map[string]bool{}
+		for _, tr := range doc.Result {
+			got[tr.ReportedBy] = true
+		}
+		if !got[first.Host.String()] || got[second.Host.String()] != (n == 2) {
+			t.Fatalf("wrong reporting controllers %v", got)
+		}
+	}
+	writeTrack(first, "AC-A-AP")
+	partial := importRuntime(t, home, root)
+	check(partial, cli.ExitIncomplete, 1)
+	writeTrack(second, "AC-B-AP")
+	check(importRuntime(t, home, root), cli.ExitOK, 2)
+	check(partial, cli.ExitIncomplete, 1)
 }

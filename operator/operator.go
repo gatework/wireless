@@ -2,37 +2,196 @@
 package operator
 
 import (
+	"context"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+
 	op "github.com/gatework/netops/operator"
 	domain "github.com/gatework/wireless/internal/cli"
 )
 
-// Operations returns the executable tasks and human-operated routes.
-func Operations() []op.Operation {
-	return op.Catalog(domain.OperatorCommands(), domain.RunOperation, []op.Route{
-		{Path: "watch", Effect: "watch", Flags: "interval rounds"},
-		{Path: "cache.status", Effect: "read"},
-		{Path: "cache.refresh", Effect: "collect"},
-		{Path: "", Effect: "read", Operands: "target", Action: "lookup"},
-		{Path: "find", Effect: "read", Operands: "target", Flags: "verbose snapshot limit"},
-		{Path: "client", Effect: "read", Operands: "target", Flags: "verbose snapshot"},
-		{Path: "ap", Effect: "read", Flags: "verbose snapshot"},
-		{Path: "roam", Effect: "read", Flags: "verbose snapshot"},
-		{Path: "auth", Effect: "read", Flags: "snapshot limit"},
-		{Path: "rf", Effect: "read", Flags: "snapshot"},
-		{Path: "conflicts", Effect: "read", Flags: "snapshot"},
+// Operations exposes the suite's request-selected Wireless environment.
+func Operations() []op.Operation { return catalog(scope{}) }
+
+// OperationsForEnvironment pins the service catalog to one environment and artifact root.
+func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
+	return catalog(scope{environment: environment, artifacts: artifactRoot, bound: true})
+}
+
+type scope struct {
+	environment, artifacts string
+	bound                  bool
+}
+
+func routes() []op.Route {
+	routes := []op.Route{
+		{Path: "collect", Effect: "collect", Flags: "dimension parallel quiet max-age dry-run"},
+		{Path: "collect", Action: "preview", Effect: "read", Flags: "dimension parallel max-age", Fixed: []string{"--dry-run"}},
 		{Path: "health", Action: "collect", Effect: "collect", Flags: "fail-on detail max-age", Fixed: []string{"--collect"}},
-		{Path: "health", Effect: "read", Flags: "fail-on snapshot detail"},
-		{Path: "block.list", Effect: "read", Flags: "snapshot"},
-		{Path: "summary", Effect: "read", Flags: "snapshot"},
 		{Path: "status", Effect: "read", Flags: "snapshot"},
-		{Path: "collect", Effect: "collect", Flags: "max-age dry-run"},
-		{Path: "change", Effect: "plan", Action: "plan", Operands: "target", Flags: "action snapshot", Required: "action"},
-		{Path: "settings.show", Effect: "read"},
-		{Path: "settings.validate", Effect: "read"},
+		{Path: "watch", Effect: "watch", Flags: "interval rounds"},
+		{Path: "cache.refresh", Effect: "collect", Flags: "all"},
+		{Path: "cache.status", Effect: "read"},
+		{Path: "cache.import", Effect: "collect"},
+		{Path: "cache.import", Action: "preview", Effect: "read", Fixed: []string{"--dry-run"}},
+		{Path: "cache.prune", Effect: "operator_cli"},
 		{Path: "snapshot.list", Effect: "read"},
 		{Path: "snapshot.show", Effect: "read", Operands: "target"},
-		{Path: "change", Effect: "read", Action: "show"},
-		{Path: "change", Effect: "operator_cli", Action: "apply"},
-		{Path: "change", Effect: "verify", Action: "verify"},
-	})
+		{Path: "change", Action: "plan", Effect: "plan", Flags: "snapshot action all save", Required: "action", Fixed: []string{"--offline"}},
+		{Path: "change", Action: "show", Effect: "read"},
+		{Path: "change", Action: "verify", Effect: "verify"},
+		{Path: "change", Action: "apply", Effect: "operator_cli"},
+		{Path: "settings.show", Effect: "read"},
+		{Path: "settings.validate", Effect: "read"},
+		{Path: "settings.import", Action: "preview", Effect: "read", Flags: "replace", Fixed: []string{"--dry-run"}},
+		{Path: "settings.import", Effect: "operator_cli"},
+	}
+	for _, q := range []op.Route{
+		{Action: "lookup", Operands: "target", Flags: "verbose limit"},
+		{Path: "find", Operands: "target", Flags: "verbose limit"},
+		{Path: "client", Operands: "target", Flags: "since verbose limit"},
+		{Path: "ap", Flags: "weak verbose limit"},
+		{Path: "auth", Flags: "method user ssid vlan verbose limit"},
+		{Path: "conflicts", Flags: "ip days verbose limit"},
+		{Path: "rf", Flags: "band top verbose limit"},
+		{Path: "roam", Flags: "since top verbose limit"},
+		{Path: "summary", Flags: "verbose limit"},
+		{Path: "health", Flags: "fail-on detail"},
+		{Path: "block.list", Flags: "verbose limit"},
+	} {
+		read := q
+		read.Effect, read.Flags = "read", q.Flags+" snapshot"
+		live := q
+		live.Action, live.Effect, live.Fixed = strings.TrimPrefix(q.Action+".live", "."), "collect", []string{"--live"}
+		routes = append(routes, read, live)
+	}
+	return routes
+}
+
+type invocationKey struct{}
+
+func catalog(s scope) []op.Operation {
+	declared := routes()
+	items := op.Catalog(domain.OperatorCommands(), func(ctx context.Context, args []string, out, errOut io.Writer) int {
+		call, ok := ctx.Value(invocationKey{}).(*invocation)
+		if !ok {
+			return domain.ExitError
+		}
+		return call.run(ctx, args, out, errOut)
+	}, declared)
+	for i := range items {
+		configure(&items[i], s)
+	}
+	return items
+}
+
+func configure(item *op.Operation, s scope) {
+	id := strings.TrimPrefix(item.ID, "wireless.")
+	item.OutputSchema = domain.OperationSchema(id, item.Effect)
+	fields, _ := item.InputSchema["properties"].(map[string]any)
+	if item.Effect == "operator_cli" {
+		handoff(item, id, s, fields)
+		return
+	}
+	if s.bound {
+		delete(fields, "environment")
+	}
+	if s.bound && (strings.HasPrefix(id, "settings.") || strings.HasPrefix(id, "snapshot.") || id == "change.show" || id == "change.verify") {
+		delete(fields, "select")
+		delete(fields, "exclude")
+	}
+	declare(item, id, fields, s)
+	invoke := item.Invoke
+	item.Invoke = func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		args := maps.Clone(input)
+		if args == nil {
+			args = map[string]any{}
+		}
+		for k := range args {
+			if _, ok := fields[k]; !ok {
+				return invalid(id), nil
+			}
+		}
+		call, err := s.invocation(ctx, args)
+		if err != nil {
+			return invalid(id), ctx.Err()
+		}
+		defer call.files.close()
+		if err := call.prepare(ctx, id, args, s.bound); err != nil {
+			return invalid(id), ctx.Err()
+		}
+		doc, err := invoke(context.WithValue(ctx, invocationKey{}, call), args)
+		if err != nil {
+			return nil, err
+		}
+		return call.finish(ctx, doc)
+	}
+}
+
+func declare(item *op.Operation, id string, fields map[string]any, s scope) {
+	switch id {
+	case "settings.validate", "settings.import.preview", "cache.import", "cache.import.preview", "change.plan":
+		fields["file"] = map[string]any{"type": "string", "minLength": 1, "description": "所选环境工件目录下的相对路径"}
+		if id == "cache.import" || id == "cache.import.preview" || id == "settings.import.preview" {
+			item.InputSchema["required"] = []string{"file"}
+		}
+	}
+	switch id {
+	case "ap", "ap.live", "roam", "roam.live":
+		fields["target"] = map[string]any{"type": "string", "minLength": 1}
+	case "change.plan":
+		fields["target"] = map[string]any{"type": "string", "minLength": 1}
+		fields["targets"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 500, "items": map[string]any{"type": "string", "minLength": 1}}
+		action, _ := fields["action"].(map[string]any)
+		action["enum"] = []string{"kick", "block", "unblock"}
+		item.InputSchema["anyOf"] = []any{map[string]any{"required": []string{"target"}}, map[string]any{"required": []string{"targets"}}, map[string]any{"required": []string{"file"}}}
+	case "change.verify":
+		ref, _ := fields["reference"].(map[string]any)
+		ref["pattern"] = "^[a-f0-9]{32}$"
+	case "collect":
+		fields["export"] = map[string]any{"type": "boolean", "description": "导出可复用作 cache import 输入的运行回显目录"}
+	case "watch":
+		if s.bound {
+			rounds, _ := fields["rounds"].(map[string]any)
+			rounds["minimum"], rounds["default"] = 1, 1
+			item.Description = "在本次请求内完成有限轮次的终端采样，默认一轮，间隔至少 30s。"
+		}
+	}
+	if id == "collect.preview" || id == "settings.import.preview" || id == "cache.import.preview" {
+		item.Description = "仅预览：" + item.Description
+	}
+	if strings.HasSuffix(id, ".live") {
+		item.Description = "在线采集：" + item.Description
+	}
+}
+
+func handoff(item *op.Operation, id string, s scope, fields map[string]any) {
+	switch id {
+	case "change.apply":
+		fields["reference"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "x-gatework-cli-placeholder": "PLAN_ID"}
+		item.Route = []string{"wireless", "change", "--apply", "PLAN_ID", "--confirm", "PLAN_ID"}
+		// Older stdio callers may request a generic CLI handoff.
+		if s.bound {
+			item.InputSchema["required"] = []string{"reference"}
+		}
+	case "settings.import":
+		item.Route = []string{"wireless", "settings", "import", "FILE"}
+	}
+	if s.bound && s.environment != "" {
+		item.Route = append(slices.Clone(item.Route), "--environment", s.environment)
+	}
+	item.Usage = strings.Join(item.Route, " ")
+	if id == "settings.import" {
+		item.Usage += " [--replace]"
+	}
+	route := *item
+	item.Invoke = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		return op.Handoff(route), ctx.Err()
+	}
+}
+
+func invalid(id string) map[string]any {
+	return map[string]any{"schema": "wireless." + id + ".error.v1", "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{map[string]string{"code": "invalid_arguments"}}, "next_actions": []any{}}
 }

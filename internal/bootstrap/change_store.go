@@ -130,6 +130,9 @@ func LoadPlans(ctx context.Context, root, id string, rd action.Renderer) (*Stati
 
 // CheckStationScope binds live operations to the reviewed inventory at the management address.
 func (c *Config) CheckStationScope(review *StationReview) error {
+	if c.bound && c.Environment == nil {
+		return errInventory
+	}
 	name := ""
 	if c.Environment != nil {
 		name = c.Environment.Name
@@ -140,8 +143,7 @@ func (c *Config) CheckStationScope(review *StationReview) error {
 	if c.Environment != nil {
 		for _, p := range review.Plans {
 			d := p.Target()
-			got, ok := c.members.ByAddr(d.Mgmt)
-			if !ok || got.ID != d.ID || got.Platform != d.Platform {
+			if !c.hasController(d) {
 				return fmt.Errorf("%w: controller identity changed at %s", action.ErrInvalid, d.Mgmt)
 			}
 		}

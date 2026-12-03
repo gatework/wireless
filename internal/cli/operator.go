@@ -2,18 +2,121 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v3"
+
+	nboot "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/cli/settings"
+	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/wireless/internal/bootstrap"
 )
 
 // OperatorCommands returns a fresh command tree for operation discovery.
-func OperatorCommands() *cobra.Command { return (&app{}).root() }
+func OperatorCommands() *cobra.Command {
+	root := (&app{}).root()
+	ncli.Configure(root)
+	return root
+}
 
 // RunOperation executes a validated linked invocation with caller-owned output.
 func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int {
+	return RunOperatorEnvironment(ctx, "", args, out, errOut)
+}
+
+// RunOperatorEnvironment pins configuration and inventory for one linked invocation.
+func RunOperatorEnvironment(ctx context.Context, network string, args []string, out, errOut io.Writer) int {
 	home, _ := os.UserHomeDir()
-	return Run(ctx, args, Env{Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
+	return Run(ctx, args, Env{OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
+}
+
+func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root, id string) (*bootstrap.StationReview, error) {
+	review, err := bootstrap.LoadPlans(ctx, root, id, cfg.Vendor())
+	if err == nil && a.env.OperatorEnvironment != "" {
+		err = cfg.CheckStationScope(review)
+	}
+	return review, err
+}
+
+func (a *app) settingsCommand() *cobra.Command {
+	layout := nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}
+	validate := settings.WithSnapshotIDs(bootstrap.ValidateSettings, "snapshot")
+	if a.env.OperatorEnvironment == "" {
+		return settings.Command(layout, validate)
+	}
+	validateDocument := func(ctx context.Context, doc nboot.SettingsFile) error {
+		if err := validate(doc.Body); err != nil {
+			return err
+		}
+		var refs struct {
+			Environment string
+			Snapshot    string
+		}
+		if err := yaml.Unmarshal(doc.Body, &refs); err != nil {
+			return err
+		}
+		if refs.Environment != "" && refs.Environment != a.env.OperatorEnvironment {
+			return fmt.Errorf("%w: settings belong to another environment", bootstrap.ErrConfig)
+		}
+		if refs.Snapshot == "" {
+			return nil
+		}
+		cfg, err := a.loadConfig(ctx, bootstrap.Options{Current: true, Offline: true})
+		if err != nil {
+			return err
+		}
+		if cfg.Environment == nil {
+			return bootstrap.ErrNoTargets
+		}
+		set, err := snapshot.OpenSet(ctx, cfg.Environment.CacheDir, refs.Snapshot)
+		if err != nil {
+			return err
+		}
+		if !cfg.AcceptsSnapshot(set) {
+			return ncli.ErrNoData
+		}
+		return nil
+	}
+	group := settings.DocumentCommand(layout, validateDocument)
+	show, _, _ := group.Find([]string{"show"})
+	show.RunE = a.effectiveSettings(layout, validateDocument, true)
+	check, _, _ := group.Find([]string{"validate"})
+	run := check.RunE
+	check.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return run(cmd, args)
+		}
+		return a.effectiveSettings(layout, validateDocument, false)(cmd, args)
+	}
+	return group
+}
+
+func (a *app) effectiveSettings(layout nboot.Env, validate func(context.Context, nboot.SettingsFile) error, show bool) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true, Offline: true})
+		if err != nil {
+			return err
+		}
+		doc, err := layout.ReadSettings(cmd.Context(), "", false)
+		if err != nil {
+			return err
+		}
+		if doc.Path != cfg.Path {
+			doc = nboot.SettingsFile{}
+		}
+		if show {
+			return ncli.WriteCommandResult(cmd, settings.DescribeResolved(layout, doc, cfg.Environment, ""), nil)
+		}
+		if doc.Path != "" {
+			if err := validate(cmd.Context(), doc); err != nil {
+				return err
+			}
+		}
+		return ncli.WriteCommandResult(cmd, map[string]any{"valid": true, "path": doc.Path}, nil)
+	}
 }

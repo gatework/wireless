@@ -1,0 +1,111 @@
+package associations_test
+
+import (
+	"database/sql"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/associations"
+	"github.com/gatework/wireless/vendors/h3c"
+)
+
+func observed(t *testing.T, run string, dev device.Device, ap string, at time.Time) environment.Member {
+	t.Helper()
+	m := environment.Member{Device: dev, Receipt: cache.Receipt{Device: dev, Source: cache.SourceCollected}}
+	m.Capture.Host = dev.Mgmt
+	for _, item := range []struct{ command, file string }{{h3c.CommandClients, "clients.txt"}, {h3c.CommandDot1X, "dot1x.txt"}} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "vendors", "h3c", "testdata", item.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := capture.Output{Command: item.command, RecordedAt: at, Raw: strings.ReplaceAll(string(raw), "AP-1F-01", ap)}
+		m.Capture.Outputs = append(m.Capture.Outputs, out)
+	}
+	clients := h3c.New(h3c.Options{}).Clients(t.Context(), m.Capture)
+	key := cache.DeviceKey(dev, "")
+	m.Receipt.Dimensions = []cache.DimensionReceipt{{Dimension: wireless.DimensionClients, Status: clients.Status, Source: cache.SourceCollected, ObservedAt: at}}
+	for _, s := range clients.Facts {
+		if s.APName != ap {
+			continue
+		}
+		for _, subject := range []string{s.MAC.String(), s.IPv4.String()} {
+			m.Locations = append(m.Locations, environment.Location{DeviceKey: key, ObservationID: m.SourceObservation(run, clients.Sources), Subject: subject, Kind: "wireless_association", Location: ap, ObservedAt: at})
+		}
+	}
+	return m
+}
+
+func TestReplayPinsAssociationAndInventory(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db.sqlite")
+	db, err := environment.OpenWriter(ctx, path, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	dev := device.Device{ID: "ac-a", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform, Site: "west", Labels: map[string]string{"token": "private"}}
+	b := device.Device{ID: "ac-b", Mgmt: netip.MustParseAddr("192.0.2.2"), Platform: h3c.Platform, Site: "east"}
+	missing := device.Device{ID: "ac-c", Mgmt: netip.MustParseAddr("192.0.2.3"), Platform: h3c.Platform, Site: "west"}
+	first := environment.Collection{ID: "first", Module: "wireless", Started: at, Finished: at, Devices: []environment.Member{
+		observed(t, "first", dev, "AP-A", at), observed(t, "first", b, "AP-B", at),
+		{Device: missing, Receipt: cache.Receipt{Device: missing, Source: cache.SourceUnavailable, Failure: failure.Code("timeout")}},
+	}}
+	if err := db.Save(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	dev.Site = "north"
+	later := at.Add(time.Hour)
+	second := environment.Collection{ID: "second", Module: "wireless", Started: later, Finished: later, Devices: []environment.Member{observed(t, "second", dev, "AP-NEW", later)}}
+	if err := db.Save(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	r, err := associations.Read(ctx, path, "first", "::ffff:192.0.2.10", device.Selector{})
+	if err != nil || len(r.Candidates) != 2 || len(r.Controllers) != 3 {
+		t.Fatalf("controllers=%d candidates=%d err=%v", len(r.Controllers), len(r.Candidates), err)
+	}
+	if r.Controllers[0].Device.Labels["token"] != "" || r.Controllers[2].Failure != "timeout" || r.Controllers[2].Status != evidence.StatusNotRequested {
+		t.Fatal(r.Controllers)
+	}
+	for _, c := range r.Candidates {
+		if c.AP == "AP-NEW" || !c.ObservedAt.Equal(at) || c.ObservationID == "" || len(c.Stations) != 1 {
+			t.Fatal(c)
+		}
+		s := c.Stations[0]
+		if s.IPv4.String() != "192.0.2.10" || s.VLAN != 100 || len(s.Sessions) != 1 || s.Sessions[0].AuthorizedVLAN != 120 || s.Sessions[0].APName != c.AP {
+			t.Fatal(s)
+		}
+	}
+	west, err := device.ParseSelector("site=west")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = associations.Read(ctx, path, "first", "0200-5e10-0001", west)
+	if err != nil || len(r.Candidates) != 1 || r.Candidates[0].AP != "AP-A" || len(r.Controllers) != 2 || r.Controllers[0].InventoryBasis != "collection" {
+		t.Fatalf("wrong pinned selection: %+v %v", r, err)
+	}
+	public := filepath.Join(dir, "public.sqlite")
+	if err := environment.Export(ctx, path, public, false); err != nil {
+		t.Fatal(err)
+	}
+	r, err = associations.Read(ctx, public, "first", "192.0.2.10", device.Selector{})
+	if err != nil || len(r.Candidates) != 2 || len(r.Candidates[0].Stations) != 0 || r.Controllers[0].InventoryBasis != "identity_only" {
+		t.Fatalf("public replay %+v, %v", r, err)
+	}
+	if _, err := associations.Read(ctx, path, "absent", "192.0.2.10", device.Selector{}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+}

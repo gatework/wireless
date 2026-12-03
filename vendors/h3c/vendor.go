@@ -160,29 +160,7 @@ func (v *Vendor) ProbeCommands(_ device.Device, dims []evidence.Dimension) []str
 // the capture leaves its dimension not_requested; a response that did not
 // complete is decoded as far as it goes and marked partial.
 func (v *Vendor) Decode(c capture.Capture) *wireless.Snapshot {
-	ctrl := wireless.Controller{Host: c.Host.String(), Name: sysname(c.Prompt), Platform: Platform}
-	s := wireless.NewSnapshot(ctrl, c.RecordedAt())
-	loc := v.location
-	if o, ok := c.Answer(CommandConfiguration); ok {
-		var cfgLoc *time.Location
-		s.Configuration, cfgLoc = parseConfiguration(o)
-		if cfgLoc != nil {
-			loc = cfgLoc
-		}
-		if cfg, ok := s.Config(); ok {
-			s.Controller.Version = cfg.Version
-			if s.Controller.Name == "" {
-				s.Controller.Name = cfg.Sysname
-			}
-		}
-	}
-	s.Clients = v.Clients(context.Background(), c)
-	if o, ok := c.Answer(v.command(wireless.DimensionDot1X)); ok {
-		s.Dot1X = parseSessions(wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
-	}
-	if o, ok := c.Answer(v.command(wireless.DimensionMAC)); ok {
-		s.MAC = parseSessions(wireless.DimensionMAC, wireless.AuthMAC, o, loc)
-	}
+	s, loc := v.stationSnapshot(context.Background(), c)
 	if o, ok := c.Answer(CommandAccessPoints); ok {
 		s.AccessPoints, s.Capacity = parseAccessPoints(o)
 	}
@@ -197,6 +175,41 @@ func (v *Vendor) Decode(c capture.Capture) *wireless.Snapshot {
 	}
 	v.markFailures(s, c)
 	return s
+}
+
+// Stations decodes client and authentication evidence in the capture's device
+// time zone. Other command bodies in a full controller collection are skipped.
+func (v *Vendor) Stations(ctx context.Context, c capture.Capture) *wireless.Snapshot {
+	s, _ := v.stationSnapshot(ctx, c)
+	v.markFailures(s, c)
+	return s
+}
+
+func (v *Vendor) stationSnapshot(ctx context.Context, c capture.Capture) (*wireless.Snapshot, *time.Location) {
+	ctrl := wireless.Controller{Host: c.Host.String(), Name: sysname(c.Prompt), Platform: Platform}
+	s := wireless.NewSnapshot(ctrl, c.RecordedAt())
+	loc := v.location
+	if o, ok := c.Answer(CommandConfiguration); ok {
+		var cfgLoc *time.Location
+		s.Configuration, cfgLoc = parseConfigurationContext(ctx, o)
+		if cfgLoc != nil {
+			loc = cfgLoc
+		}
+		if cfg, ok := s.Config(); ok {
+			s.Controller.Version = cfg.Version
+			if s.Controller.Name == "" {
+				s.Controller.Name = cfg.Sysname
+			}
+		}
+	}
+	s.Clients = v.Clients(ctx, c)
+	if o, ok := c.Answer(v.command(wireless.DimensionDot1X)); ok {
+		s.Dot1X = parseSessionsContext(ctx, wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
+	}
+	if o, ok := c.Answer(v.command(wireless.DimensionMAC)); ok {
+		s.MAC = parseSessionsContext(ctx, wireless.DimensionMAC, wireless.AuthMAC, o, loc)
+	}
+	return s, loc
 }
 
 func (v *Vendor) command(dim evidence.Dimension) string {

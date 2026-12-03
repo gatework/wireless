@@ -52,11 +52,24 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 	if err != nil {
 		return nil
 	}
-	if a.station != nil {
+	if a.station != nil && a.station.history && v.Controller.Host != "" {
 		host, _ := netip.ParseAddr(v.Controller.Host)
-		if records := a.station.device(host).tracks[v.Client.MAC]; len(records) != 0 {
-			t := cfg.Models.Roaming.Analyze(roam.FromRoamTrack(v.Controller.Host, v.Client.MAC, records))
+		saved, ok := a.station.device(host).tracks[v.Client.MAC]
+		proof := workflow.RoamEvidence{Controller: v.Controller.Host, MAC: v.Client.MAC, Status: "missing"}
+		var observations []roam.Observation
+		if ok {
+			proof, observations = saved.window(proof, a.trackWindow, d)
+		}
+		if a.fresh != nil {
+			a.fresh.Roaming = append(a.fresh.Roaming, proof)
+		}
+		if len(observations) > 0 {
+			t := cfg.Models.Roaming.Analyze(observations)
+			t.ReportedBy = v.Controller.Host
 			return &t
+		}
+		if ok || cfg.Snapshot != "" {
+			return nil
 		}
 	}
 	tracks, err := a.tracks(ctx, d, func(m wireless.MAC) bool { return m == v.Client.MAC })
@@ -79,7 +92,44 @@ type stationRead struct {
 type stationDevice struct {
 	vendor *h3c.Vendor
 	extra  []string
-	tracks map[wireless.MAC][]wireless.RoamRecord
+	tracks map[wireless.MAC]savedTrack
+}
+
+type savedTrack struct {
+	at      time.Time
+	records []wireless.RoamRecord
+	valid   bool
+}
+
+func (d *stationDevice) saveTrack(ctx context.Context, mac wireless.MAC, o capture.Output) {
+	records, err := d.vendor.RoamTrack(ctx, o)
+	d.tracks[mac] = savedTrack{at: o.RecordedAt, records: records, valid: err == nil}
+}
+
+func (s savedTrack) window(p workflow.RoamEvidence, limit bool, d time.Duration) (workflow.RoamEvidence, []roam.Observation) {
+	p.ObservedAt = s.at
+	if !s.valid {
+		p.Status = "unavailable"
+		return p, nil
+	}
+	if limit {
+		if s.at.IsZero() {
+			p.Status = "time_unknown"
+			return p, nil
+		}
+		p.WindowStart = s.at.Add(-d)
+	}
+	p.Status = "complete"
+	obs := roam.FromRoamTrack(p.Controller, p.MAC, s.records)
+	obs = slices.DeleteFunc(obs, func(o roam.Observation) bool {
+		if o.At.IsZero() {
+			p.Status = "time_unknown"
+			return true
+		}
+		return limit && (o.At.Before(p.WindowStart) || o.At.After(p.ObservedAt))
+	})
+	p.Records = len(obs)
+	return p, obs
 }
 
 func (a *app) stationIndex(ctx context.Context, q wireless.Query, history, radioLoad bool, dims ...evidence.Dimension) (*wireless.Index, error) {
@@ -178,13 +228,11 @@ func (r *stationRead) supplementSnapshot(ctx context.Context, set *snapshot.Set,
 	if err != nil {
 		return c, err
 	}
-	d.tracks = make(map[wireless.MAC][]wireless.RoamRecord)
+	d.tracks = make(map[wireless.MAC]savedTrack)
 	for _, o := range extra.Outputs {
 		if mac, ok := tracks[o.Command]; ok {
 			d.extra = append(d.extra, o.Command)
-			if o.OK() {
-				d.tracks[mac], _ = d.vendor.RoamTrack(ctx, o)
-			}
+			d.saveTrack(ctx, mac, o)
 		}
 	}
 	r.remember(c.Host, d)
@@ -250,7 +298,7 @@ func (s stationSession) Collect(ctx context.Context, commands []string) (capture
 	if _, ok := c.Answer(d.vendor.CollectCommands(wireless.DimensionClients)[0]); !ok {
 		return c, nil
 	}
-	d.extra, d.tracks = nil, make(map[wireless.MAC][]wireless.RoamRecord)
+	d.extra, d.tracks = nil, make(map[wireless.MAC]savedTrack)
 	var stations []wireless.MAC
 	for _, client := range d.vendor.Clients(ctx, c).Facts {
 		if !s.read.query.MatchClient(client) {
@@ -271,8 +319,8 @@ func (s stationSession) Collect(ctx context.Context, commands []string) (capture
 	follow, err := ops.RunProbes(ctx, s.Session, s.dev, []ops.ProbeStage{{Dimension: wireless.DimensionClients, Commands: pending}})
 	c.Outputs = append(c.Outputs, follow.Outputs...)
 	for _, mac := range stations {
-		if o, ok := follow.Answer(h3c.RoamTrackCommand(mac)); ok {
-			d.tracks[mac], _ = d.vendor.RoamTrack(ctx, o)
+		if o, ok := c.Output(h3c.RoamTrackCommand(mac)); ok {
+			d.saveTrack(ctx, mac, o)
 		}
 	}
 	s.read.remember(s.dev.Mgmt, d)

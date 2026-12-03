@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/wireless"
@@ -22,6 +24,7 @@ func (a *app) roamCommand() *cobra.Command {
 		Use: "roam [MAC|IP|账号]", Short: shortRoam, Args: cobra.MaximumNArgs(1),
 		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam aa32-ed65-d5c7 --since 2h\n  wireless roam aa32-ed65-d5c7 --live   # 读取 AC 自身的漫游记录",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			a.trackWindow = cmd.Flags().Changed("since")
 			dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration}
 			if len(args) == 1 {
 				q, err := wireless.ParseQuery(args[0])
@@ -112,28 +115,17 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 		}
 		return errNotFound
 	}
-	tracks := []roam.Track{}
-	for _, tg := range targets {
-		v := &wireless.ClientView{Client: &wireless.Client{MAC: tg.MAC}}
-		if len(tg.Online) > 0 {
-			v.Controller = tg.Online[0]
-		}
-		if t := a.trackOf(cmd.Context(), v, since); t != nil {
-			tracks = append(tracks, *t)
-		}
-	}
+	tracks := a.stationTracks(cmd.Context(), targets, since)
+	status := a.trackStatus(tracks)
 	if a.json {
 		if err := a.emitJSON(tracks); err != nil {
 			return err
 		}
-		if len(tracks) == 0 {
-			return errNotFound
-		}
-		return nil
+		return status
 	}
 	if len(tracks) == 0 {
 		a.printf(msgNoTrack, q.String())
-		return errNotFound
+		return status
 	}
 	for _, tr := range tracks {
 		a.printf(msgTrackTitle, tr.MAC.H3C(), tr.Sightings, durationCell(tr.Span), len(tr.Events))
@@ -151,6 +143,53 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 		if err := t.render(a.env.Stdout); err != nil {
 			return err
 		}
+	}
+	return status
+}
+
+func (a *app) stationTracks(ctx context.Context, targets []wireless.Target, since time.Duration) []roam.Track {
+	tracks := []roam.Track{}
+	for _, tg := range targets {
+		controllers := tg.Online
+		if len(controllers) == 0 {
+			controllers = []wireless.Controller{{}}
+		}
+		journalSeen := false
+		for _, controller := range controllers {
+			v := &wireless.ClientView{Client: &wireless.Client{MAC: tg.MAC}, Controller: controller}
+			t := a.trackOf(ctx, v, since)
+			if t == nil {
+				continue
+			}
+			// The sightings journal already spans every controller for this MAC.
+			if t.ReportedBy == "" && journalSeen {
+				continue
+			}
+			journalSeen = journalSeen || t.ReportedBy == ""
+			tracks = append(tracks, *t)
+		}
+	}
+	return tracks
+}
+
+func (a *app) trackStatus(tracks []roam.Track) error {
+	if a.fresh != nil {
+		for _, proof := range a.fresh.Roaming {
+			if proof.Status != "complete" {
+				return errIncomplete
+			}
+		}
+		for _, c := range a.fresh.Controllers {
+			if c.Failure != "" || c.Receipt != nil && c.Receipt.Source == cache.SourceUnavailable {
+				return errIncomplete
+			}
+		}
+		if len(a.fresh.Roaming) > 0 {
+			return nil
+		}
+	}
+	if len(tracks) == 0 {
+		return errNotFound
 	}
 	return nil
 }

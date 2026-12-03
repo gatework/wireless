@@ -132,6 +132,9 @@ func (c *Config) useEnvironmentPort() bool {
 // credentials and SSH settings. Host keys are checked strictly unless
 // configured otherwise.
 func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
+	if c.bound && c.Environment == nil {
+		return nil, errInventory
+	}
 	if c.Cache.Mode == workflow.ModeOffline {
 		return nil, ErrOffline
 	}
@@ -212,6 +215,9 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 			return nil, ErrNoTargets
 		}
 		return controllers, nil
+	}
+	if c.bound {
+		return nil, errInventory
 	}
 	static := make([]device.Device, 0, len(c.Controllers))
 	for _, e := range c.Controllers {

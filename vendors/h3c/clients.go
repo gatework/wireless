@@ -110,9 +110,9 @@ func client(r *record) (wireless.Client, bool) {
 
 // parseSessions decodes "display dot1x connection" and
 // "display mac-authentication connection", which share one layout.
-func parseSessions(dim evidence.Dimension, kind wireless.AuthKind, o capture.Output, loc *time.Location) evidence.Observation[wireless.AuthSession] {
+func parseSessionsContext(ctx context.Context, dim evidence.Dimension, kind wireless.AuthKind, o capture.Output, loc *time.Location) evidence.Observation[wireless.AuthSession] {
 	var sc parse.Scanner
-	res := parseFlat(body(o), flatSpec{start: "mac", labels: sessionLabels}, &sc)
+	res := parseFlat(bodyContext(ctx, o), flatSpec{start: "mac", labels: sessionLabels}, &sc)
 	sessions := make([]wireless.AuthSession, 0, len(res.records))
 	for _, r := range res.records {
 		s := session(kind, r, loc)

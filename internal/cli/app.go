@@ -11,9 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/netops/term"
@@ -40,11 +38,12 @@ var errNotFound = errors.New("cli: not found")
 
 // Env is the process context the command runs in.
 type Env struct {
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	Environ        []string
-	Home           string
-	Now            func() time.Time
+	OperatorEnvironment string
+	Stdin               io.Reader
+	Stdout, Stderr      io.Writer
+	Environ             []string
+	Home                string
+	Now                 func() time.Time
 	// Configure supplies optional controller session overrides.
 	Configure func(*bootstrap.Options)
 }
@@ -70,6 +69,7 @@ type app struct {
 	known       map[netip.Addr]device.Device
 	cfg         *bootstrap.Config
 	station     *stationRead
+	trackWindow bool
 	partialRead error
 	fresh       *workflow.Freshness
 }
@@ -172,7 +172,7 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(settings.Command(nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}, settings.WithSnapshotIDs(bootstrap.ValidateSettings, "snapshot")))
+	root.AddCommand(a.settingsCommand())
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
@@ -191,6 +191,15 @@ func (a *app) root() *cobra.Command {
 // validateCounts runs before any command reads the cache or opens a controller.
 func validateCounts(cmd *cobra.Command, _ []string) error {
 	flags := cmd.Flags()
+	if flags.Changed("since") {
+		d, err := flags.GetDuration("since")
+		if err != nil {
+			return err
+		}
+		if d <= 0 {
+			return fmt.Errorf("%w: --since 必须大于 0", ncli.ErrUsage)
+		}
+	}
 	for _, name := range []string{"limit", "parallel", "rounds", "days", "top"} {
 		if flags.Changed(name) {
 			value, err := flags.GetInt(name)
@@ -236,6 +245,7 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 		return a.cfg, nil
 	}
 	opts.Environment, opts.Offline, opts.Live = a.environment, opts.Offline || a.offline || opts.Query && !a.live, a.live
+	opts.OperatorEnvironment = a.env.OperatorEnvironment
 	opts.Snapshot, opts.NoSettings = a.snapshot, a.noSettings
 	opts.ConfigPath, opts.EnvPath = a.configPath, a.envPath
 	opts.Environ, opts.Home = a.env.Environ, a.env.Home

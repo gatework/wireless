@@ -72,7 +72,7 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 	}}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	every, err := job.ParseSpec(fmt.Sprintf("@every %s", interval), cfg.Location)
+	every, err := job.Every(interval)
 	if err != nil {
 		return err
 	}

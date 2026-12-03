@@ -32,9 +32,9 @@ type section struct {
 // parseConfiguration decodes the admission-related part of
 // "display current-configuration". Only names, addresses and modes are
 // read; key, password and pre-shared-key lines are skipped unread.
-func parseConfiguration(o capture.Output) (evidence.Observation[wireless.Configuration], *time.Location) {
+func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.Observation[wireless.Configuration], *time.Location) {
 	var sc parse.Scanner
-	content, err := parse.New(context.Background(), o.Normalized(), parse.Limits{})
+	content, err := parse.New(ctx, o.Normalized(), parse.Limits{})
 	if err != nil {
 		return failed[wireless.Configuration](wireless.DimensionConfiguration, o.Command, "input_limit"), nil
 	}

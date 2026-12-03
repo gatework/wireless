@@ -50,7 +50,7 @@ func wirelessLocations(id string, m *environment.Member, clients evidence.Observ
 		}
 		for _, ip := range []netip.Addr{client.IPv4, client.IPv6} {
 			if ip.IsValid() {
-				loc.Subject = ip.String()
+				loc.Subject = ip.Unmap().String()
 				m.Locations = append(m.Locations, loc)
 			}
 		}

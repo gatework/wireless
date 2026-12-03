@@ -101,8 +101,20 @@ type RefreshRequest struct {
 
 // Freshness tells how current the data behind a result is.
 type Freshness struct {
+	Roaming     []RoamEvidence        `json:"roaming,omitempty"`
 	Mode        Mode                  `json:"mode"`
 	Controllers []ControllerFreshness `json:"controllers"`
+}
+
+// RoamEvidence records the time basis and completeness of a controller's
+// station-specific history, including missing commands and empty time windows.
+type RoamEvidence struct {
+	Controller  string       `json:"controller"`
+	MAC         wireless.MAC `json:"mac"`
+	Status      string       `json:"status"`
+	ObservedAt  time.Time    `json:"observed_at,omitzero"`
+	WindowStart time.Time    `json:"window_start,omitzero"`
+	Records     int          `json:"records"`
 }
 
 // ControllerFreshness is the freshness of one controller.

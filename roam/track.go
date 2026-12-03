@@ -51,7 +51,11 @@ func FromRoamTrack(host string, mac wireless.MAC, records []wireless.RoamRecord)
 		if ap == "" {
 			ap = r.BSSID.H3C()
 		}
-		out = append(out, Observation{At: r.CreatedAt, Host: host, MAC: mac, AP: ap, Radio: r.RadioID, Online: r.Online, Start: true})
+		owner := host
+		if r.AC.IsValid() && !r.AC.IsLoopback() && !r.AC.IsUnspecified() {
+			owner = r.AC.String()
+		}
+		out = append(out, Observation{At: r.CreatedAt, Host: owner, MAC: mac, AP: ap, Radio: r.RadioID, Online: r.Online, Start: true})
 	}
 	slices.SortStableFunc(out, func(a, b Observation) int { return a.At.Compare(b.At) })
 	return out
@@ -97,7 +101,9 @@ type PingPong struct {
 
 // Track is the analysis of one station's sightings.
 type Track struct {
-	MAC wireless.MAC `json:"mac"`
+	// ReportedBy identifies the controller that supplied its own roaming history.
+	ReportedBy string       `json:"reported_by,omitempty"`
+	MAC        wireless.MAC `json:"mac"`
 	// Host is the controller of the latest sighting.
 	Host      string        `json:"host"`
 	Sightings int           `json:"sightings"`
