@@ -8,8 +8,11 @@ import (
 // Operator-facing text. All Chinese output of the command line lives here.
 
 const (
-	shortRoot = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
-	longRoot  = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
+	flagCollectPreview = "仅显示本地清单中本次采集的控制器"
+	flagCollectOutput  = "导出本次采集快照的根目录"
+	msgCollectPath     = "快照目录 %s\n"
+	shortRoot          = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
+	longRoot           = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
 普通查询按有效期复用缓存，--live 强制刷新，--offline 仅读本地证据。
 cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
 变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`

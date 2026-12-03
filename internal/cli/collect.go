@@ -13,6 +13,7 @@ import (
 
 	"github.com/gatework/netops/batch"
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
@@ -30,9 +31,10 @@ var errIncomplete = errors.New("cli: incomplete")
 
 func (a *app) collectCommand() *cobra.Command {
 	var dims []string
+	var output string
 	var maxAge time.Duration
 	var parallel int
-	var quiet bool
+	var quiet, dryRun bool
 	cmd := &cobra.Command{
 		Use: "collect", Short: shortCollect, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -43,7 +45,10 @@ func (a *app) collectCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := a.collect(cmd.Context(), selected, parallel, quiet, maxAge, ops.Notify{})
+			if dryRun {
+				return a.previewCollect(cmd.Context())
+			}
+			res, err := a.collect(cmd.Context(), selected, parallel, quiet, maxAge, ops.Notify{}, output)
 			if err != nil && len(res.Summary.Devices) == 0 {
 				return err
 			}
@@ -61,6 +66,9 @@ func (a *app) collectCommand() *cobra.Command {
 				if err := renderCollect(a, res); err != nil {
 					return err
 				}
+				if res.Path != "" {
+					a.printf(msgCollectPath, res.Path)
+				}
 			}
 			if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
 				return errIncomplete
@@ -71,16 +79,38 @@ func (a *app) collectCommand() *cobra.Command {
 	ncli.CollectionFlags(cmd.Flags(), nil, &maxAge)
 	cmd.Flags().StringArrayVar(&dims, "dimension", nil, flagDimension)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "隐藏采集进度及成功摘要")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, flagCollectPreview)
+	cmd.Flags().StringVarP(&output, "output", "o", "", flagCollectOutput)
 	cmd.Flags().IntVar(&parallel, "parallel", 0, flagParallel)
 	return cmd
 }
 
-// Watch always collects a new round.
-func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, n ops.Notify) (workflow.Collected, error) {
-	return a.collect(ctx, dims, parallel, quiet, 0, n)
+func (a *app) previewCollect(ctx context.Context) error {
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
+	if err != nil {
+		return err
+	}
+	targets, err := a.targets(ctx, cfg)
+	if errors.Is(err, bootstrap.ErrNoTargets) {
+		targets = []device.Device{}
+	} else if err != nil {
+		return err
+	}
+	if a.json {
+		return a.emitJSON(map[string]any{"targets": targets})
+	}
+	for _, d := range targets {
+		a.printf("%s\n", d.Label())
+	}
+	return nil
 }
 
-func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify) (workflow.Collected, error) {
+// Watch always collects a new round.
+func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, n ops.Notify) (workflow.Collected, error) {
+	return a.collect(ctx, dims, parallel, quiet, 0, n, "")
+}
+
+func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string) (workflow.Collected, error) {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
@@ -117,13 +147,35 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 			progress.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded)
 		}
 	}
-	res, err := workflow.Collect(ctx, workflow.CollectRequest{
+	req := workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
 		MaxAge: maxAge, OnPlan: onPlan, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
-	})
+	}
+	var export *bootstrap.CollectionExport
+	var exportErr error
+	if output != "" {
+		export, err = bootstrap.NewCollectionExport(output, a.env.Now)
+		if err != nil {
+			return workflow.Collected{}, err
+		}
+		req.Export = func(ctx context.Context, c capture.Capture, r cache.Receipt) error {
+			exportErr = export.Write(ctx, c, r)
+			return exportErr
+		}
+	}
+	res, err := workflow.Collect(ctx, req)
 	if progress != nil {
 		progress.Close()
 		err = errors.Join(err, progress.Err())
+	}
+	if export != nil {
+		if exportErr != nil || len(res.Receipts) != len(targets) {
+			return workflow.Collected{}, errors.Join(err, exportErr, errors.New("wireless: incomplete collection export"), export.Discard())
+		}
+		res.Path, exportErr = export.Finish(ctx, res)
+		if exportErr != nil {
+			return workflow.Collected{}, errors.Join(err, exportErr, export.Discard())
+		}
 	}
 	return res, err
 }

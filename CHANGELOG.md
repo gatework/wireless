@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## v0.13.0（2026-12-03）
+
+- 采集支持通过 --dry-run 预览范围，并通过 --output 指定输出位置。
+
 ## v0.12.0（2026-12-03）
 
 - `change --plan --action kick|block|unblock` 生成计划，`--show` 审阅，`--apply` 通过完整摘要确认，`--verify` 按执行编号复核。
