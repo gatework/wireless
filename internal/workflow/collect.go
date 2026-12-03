@@ -69,9 +69,10 @@ type DimensionSummary struct {
 
 // Collected is the outcome of a collection.
 type Collected struct {
-	Path     string          `json:"path,omitempty"`
-	Summary  batch.Summary   `json:"summary"`
-	Receipts []cache.Receipt `json:"receipts"`
+	CollectionID string          `json:"collection_id,omitempty"`
+	Path         string          `json:"path,omitempty"`
+	Summary      batch.Summary   `json:"summary"`
+	Receipts     []cache.Receipt `json:"receipts"`
 	// Dimensions are keyed by device ID, for the devices that returned a
 	// capture.
 	Dimensions map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`

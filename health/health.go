@@ -78,13 +78,30 @@ func Catalog() (*assess.Catalog[Controller], error) {
 
 // Report is the assessment of every controller.
 type Report struct {
-	Controllers []ControllerReport `json:"controllers"`
+	CollectionID string             `json:"collection_id,omitempty"`
+	Controllers  []ControllerReport `json:"controllers"`
 }
 
 // ControllerReport is one controller's assessment.
 type ControllerReport struct {
 	Controller wireless.Controller `json:"controller"`
 	Assessment assess.Assessment   `json:"assessment"`
+}
+
+// ResultStatus preserves missing or skipped rule evidence in a successful command document.
+func (r Report) ResultStatus() string {
+	if len(r.Controllers) == 0 {
+		return "unknown"
+	}
+	for _, c := range r.Controllers {
+		if c.Assessment.Incomplete() {
+			return "partial"
+		}
+	}
+	if len(r.Findings()) > 0 {
+		return "findings"
+	}
+	return "ok"
 }
 
 // Findings returns every finding across controllers, most severe first.

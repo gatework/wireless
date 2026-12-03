@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/gatework/wireless/health"
+	"github.com/gatework/wireless/roam"
 
 	"github.com/spf13/cobra"
 
@@ -12,7 +16,8 @@ import (
 )
 
 func (a *app) healthCommand() *cobra.Command {
-	var detail bool
+	var detail, collect bool
+	var maxAge time.Duration
 	var failOn string
 	cmd := &cobra.Command{
 		Use: "health", Short: shortHealth, Args: cobra.NoArgs,
@@ -22,7 +27,10 @@ func (a *app) healthCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context())
+			if err := ncli.ValidateCollection(collect, maxAge); err != nil {
+				return err
+			}
+			ix, source, err := a.healthIndex(cmd.Context(), collect, maxAge)
 			if err != nil {
 				return err
 			}
@@ -34,35 +42,49 @@ func (a *app) healthCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tracks, err := a.tracks(cmd.Context(), defaultSince, nil)
-			if err != nil {
-				return err
+			var tracks []roam.Track
+			if source == nil {
+				tracks, err = a.tracks(cmd.Context(), defaultSince, nil)
+				if err != nil {
+					return err
+				}
 			}
 			report, err := in.Run(cmd.Context(), ix, tracks)
 			if err != nil {
 				return err
 			}
-			findings := report.Findings()
-			if a.json {
-				if err := a.emitJSON(report); err != nil {
+			if source != nil {
+				report.CollectionID = source.id
+				if err := source.record(cmd.Context(), report); err != nil {
 					return err
 				}
-			} else if err := a.renderHealth(findings, report.Controllers, tracks == nil, detail); err != nil {
-				return err
 			}
-			if threshold != assess.SeverityUnset && len(findings) > 0 && findings[0].Severity >= threshold {
-				return errFindings
-			}
-			_, skipped := ruleCounts(report.Controllers)
-			if len(skipped) > 0 {
-				return errIncomplete
-			}
-			return nil
+			return a.finishHealth(report, threshold, tracks == nil, detail, source != nil && source.partial)
 		},
 	}
+	ncli.CollectionFlags(cmd.Flags(), &collect, &maxAge)
 	cmd.Flags().BoolVar(&detail, "detail", false, flagDetail)
 	cmd.Flags().StringVar(&failOn, "fail-on", "", flagFailOn)
 	return cmd
+}
+
+func (a *app) finishHealth(report health.Report, threshold assess.Severity, noHistory, detail, partial bool) error {
+	findings := report.Findings()
+	if a.json {
+		if err := a.emitJSON(report); err != nil {
+			return err
+		}
+	} else if err := a.renderHealth(findings, report.Controllers, noHistory, detail); err != nil {
+		return err
+	}
+	if threshold != assess.SeverityUnset && len(findings) > 0 && findings[0].Severity >= threshold {
+		return errFindings
+	}
+	_, skipped := ruleCounts(report.Controllers)
+	if len(skipped) > 0 || partial {
+		return errIncomplete
+	}
+	return nil
 }
 
 func (a *app) renderHealth(findings []assess.Finding, reports []healthReport, noHistory, detail bool) error {

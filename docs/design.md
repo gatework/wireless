@@ -227,7 +227,7 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
             ┌──────── collect / --live ────────┐
 controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command（ops.Collect / ops.Refresh）
                                                    ▼
-                    netops store/snapshot <root>/<IP>/NN-<cmd>.output + .json (sha256)
+                    netops store/snapshot <root>/<IP>/NN-<cmd>.txt + .json (sha256)
                                                    │ LoadAll
                                                 ▼
                           vendors/h3c.Decode ─▶ Snapshot × N ─▶ Index

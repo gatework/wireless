@@ -335,7 +335,7 @@ func TestRun_roamTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	damageSnapshotOutput(t, set, "*roam-track*.output")
+	damageSnapshotOutput(t, set, "*roam-track*.txt")
 	if code, _, diag := labRun(t, home, "summary", "--snapshot", withTrack); code != cli.ExitOK {
 		t.Fatalf("summary read a station followup: exit %d, stderr %s", code, diag)
 	}
@@ -497,7 +497,7 @@ func TestFixedSnapshotReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payloads, err := filepath.Glob(filepath.Join(set.RuntimeDir(), host.String(), "*.output"))
+	payloads, err := filepath.Glob(filepath.Join(set.RuntimeDir(), host.String(), "*.txt"))
 	if err != nil || len(payloads) != 1 {
 		t.Fatal("missing synthetic payload")
 	}

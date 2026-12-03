@@ -214,13 +214,13 @@ func TestAuthSnapshotReadsOnlyAuthenticationEvidence(t *testing.T) {
 	if err := json.Unmarshal([]byte(baseline), &want); err != nil {
 		t.Fatal(err)
 	}
-	damageSnapshotOutput(t, set, "*display-wlan-ap-all-verbose.output")
+	damageSnapshotOutput(t, set, "*display-wlan-ap-all-verbose.txt")
 	code, out, diag := labRun(t, home, args...)
 	var got document
 	if code != cli.ExitOK || json.Unmarshal([]byte(out), &got) != nil || !bytes.Equal(got.Result, want.Result) || !bytes.Equal(got.Freshness, want.Freshness) {
 		t.Fatalf("unrelated body affected authentication: %d %s", code, diag)
 	}
-	damageSnapshotOutput(t, set, "*display-dot1x-connection.output")
+	damageSnapshotOutput(t, set, "*display-dot1x-connection.txt")
 	if code, _, diag = labRun(t, home, args...); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
 		t.Fatalf("requested body: %d %s", code, diag)
 	}

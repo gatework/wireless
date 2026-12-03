@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store/environment"
+
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/change"
@@ -102,6 +105,10 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	}
 	at, err := journal.StartAttempt(ctx, root, id)
 	if err != nil {
+		return err
+	}
+	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
+	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, "started"); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
@@ -228,6 +235,10 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 	}
 	id, err := bootstrap.SavePlans(ctx, cmp.Or(root, cfg.JournalDir), plans, save, selection)
 	if err != nil {
+		return err
+	}
+	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
+	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, "", ""); err != nil {
 		return err
 	}
 	return a.renderPlans("plan."+string(kind), id, plans, save, selection)

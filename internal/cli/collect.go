@@ -19,6 +19,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/store/environment"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
@@ -136,17 +137,7 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 	if err := nbootstrap.PrepareFileLimit(ctx, min(parallel, len(targets))); err != nil {
 		return workflow.Collected{}, err
 	}
-	var events batch.Events[capture.Capture]
-	var progress *term.BatchProgress
-	var onPlan func(int)
-	if !quiet {
-		progress = term.NewBatchProgress(ctx, a.env.Stderr, slices.Contains(a.env.Environ, "TERM=dumb"))
-		onPlan = func(count int) { progress.Begin("采集控制器", count) }
-		events.Started = func(d device.Device) { progress.Start(d.Mgmt) }
-		events.Finished = func(r batch.Result[capture.Capture]) {
-			progress.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded)
-		}
-	}
+	events, progress, onPlan := a.collectProgress(ctx, quiet)
 	req := workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
 		MaxAge: maxAge, OnPlan: onPlan, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
@@ -163,6 +154,13 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 			return exportErr
 		}
 	}
+	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
+	collection := environment.NewCollection("wireless", a.env.Now())
+	var spool environment.CaptureSpool
+	defer spool.Close()
+	if layout.DataRoot() != "" {
+		stageCaptures(&req, &spool)
+	}
 	res, err := workflow.Collect(ctx, req)
 	if progress != nil {
 		progress.Close()
@@ -177,7 +175,36 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 			return workflow.Collected{}, errors.Join(err, exportErr, export.Discard())
 		}
 	}
-	return res, err
+	writeErr := a.publishCollection(ctx, layout, cfg, collection, &spool, &res)
+	return res, errors.Join(err, writeErr)
+}
+
+func stageCaptures(req *workflow.CollectRequest, spool *environment.CaptureSpool) {
+	original := req.Export
+	req.Export = func(ctx context.Context, c capture.Capture, r cache.Receipt) error {
+		if err := spool.Put(ctx, c); err != nil {
+			return err
+		}
+		if original != nil {
+			return original(ctx, c, r)
+		}
+		return nil
+	}
+}
+
+func (a *app) collectProgress(ctx context.Context, quiet bool) (batch.Events[capture.Capture], *term.BatchProgress, func(int)) {
+	var events batch.Events[capture.Capture]
+	var progress *term.BatchProgress
+	var onPlan func(int)
+	if !quiet {
+		progress = term.NewBatchProgress(ctx, a.env.Stderr, slices.Contains(a.env.Environ, "TERM=dumb"))
+		onPlan = func(count int) { progress.Begin("采集控制器", count) }
+		events.Started = func(d device.Device) { progress.Start(d.Mgmt) }
+		events.Finished = func(r batch.Result[capture.Capture]) {
+			progress.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded)
+		}
+	}
+	return events, progress, onPlan
 }
 
 func renderCollect(a *app, res workflow.Collected) error {

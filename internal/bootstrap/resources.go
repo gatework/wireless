@@ -56,6 +56,15 @@ func (c *Config) Store() (*snapshot.Store, error) {
 // RuntimeStore opens the capture cache used by a selected set of controllers.
 func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
 	if c.Environment == nil {
+		if c.Cache.Mode == workflow.ModeOffline {
+			st, err := snapshot.OpenExisting(c.CacheDir)
+			if errors.Is(err, os.ErrNotExist) {
+				// The environment has no observations for any selected controller yet.
+				inv, _ := device.New(targets)
+				return snapshot.NewFleet(c.CacheDir, inv), nil
+			}
+			return st, err
+		}
 		return c.Store()
 	}
 	inv, _ := device.New(targets)

@@ -94,6 +94,12 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return nil, workflow.Freshness{}, err
 	}
+	if cfg.Cache.Mode == workflow.ModeOffline && (len(targets) > 0 || cfg.Environment == nil && a.selector.Empty()) {
+		captures, fr, known, readErr := a.storedControllers(ctx, cfg, targets, dims)
+		if known || readErr != nil {
+			return captures, fr, readErr
+		}
+	}
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return nil, workflow.Freshness{}, err

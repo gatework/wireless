@@ -103,7 +103,7 @@ func TestBlacklistCorruptSnapshotMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob(filepath.Join(set.RuntimeDir(), "198.51.100.2", "*.output"))
+	files, err := filepath.Glob(filepath.Join(set.RuntimeDir(), "198.51.100.2", "*.txt"))
 	if err != nil || len(files) != 1 {
 		t.Fatal("missing synthetic configuration output")
 	}

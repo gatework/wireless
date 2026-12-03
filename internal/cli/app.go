@@ -75,12 +75,14 @@ type app struct {
 }
 
 // Run executes the command line and returns the exit code.
-func Run(ctx context.Context, args []string, env Env) int {
+func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
 	out := ncli.CheckedWriter(env.Stdout)
-	env.Stdout = out
+	output := term.NewCommandOutput(out)
+	defer output.Finish(&exitCode)
+	env.Stdout = output
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	a.invocation = ncli.Configure(root)
@@ -233,7 +235,7 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 	if a.cfg != nil {
 		return a.cfg, nil
 	}
-	opts.Environment, opts.Offline, opts.Live = a.environment, opts.Offline || a.offline, a.live
+	opts.Environment, opts.Offline, opts.Live = a.environment, opts.Offline || a.offline || opts.Query && !a.live, a.live
 	opts.Snapshot, opts.NoSettings = a.snapshot, a.noSettings
 	opts.ConfigPath, opts.EnvPath = a.configPath, a.envPath
 	opts.Environ, opts.Home = a.env.Environ, a.env.Home

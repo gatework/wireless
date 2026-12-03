@@ -103,7 +103,7 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 ## 快照格式
 
 ```
-<snapshot>/<控制器IP>/NN-<命令>.output   设备回显原文
+<snapshot>/<控制器IP>/NN-<命令>.txt   设备回显原文
 <snapshot>/<控制器IP>/NN-<命令>.json     command、success、bytes、sha256、prompt、recorded_at
 <cache>/.status/<IP>.json                最近一次刷新的时间与失败码（退避依据）
 <cache>/journal/<日期>.jsonl              终端位置记录（漫游分析）

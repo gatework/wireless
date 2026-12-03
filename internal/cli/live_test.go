@@ -162,7 +162,7 @@ func clientCommandReceipt(t *testing.T, r *cache.Receipt) cache.CommandReceipt {
 	return cache.CommandReceipt{}
 }
 
-func TestLive_collectReuseAndFailedEvidence(t *testing.T) {
+func TestLive_collectThenReadStoredEvidence(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, false)
 	all := session(
@@ -187,7 +187,7 @@ func TestLive_collectReuseAndFailedEvidence(t *testing.T) {
 		}
 		return clientCommandReceipt(t, got)
 	}
-	before := checkAlice(find(cli.ExitOK, nil), cache.SourceReused)
+	before := checkAlice(find(cli.ExitOK, nil), cache.SourceStored)
 	broken := append(login(), connectortest.Hangup(h3c.CommandClients+"\n"))
 	failed := find(cli.ExitIncomplete, [][]step{broken}, "--live")
 	r := receipt(t, failed.Freshness)
