@@ -109,6 +109,9 @@ func configure(item *op.Operation, s scope) {
 		delete(fields, "select")
 		delete(fields, "exclude")
 	}
+	if s.bound && (id == "collect" || id == "watch") {
+		*item = item.WithAddressSelection()
+	}
 	declare(item, id, fields, s)
 	invoke := item.Invoke
 	item.Invoke = func(ctx context.Context, input map[string]any) (map[string]any, error) {

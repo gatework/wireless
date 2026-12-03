@@ -2,6 +2,7 @@ package operator
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,23 @@ import (
 	op "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/artifact"
 )
+
+func TestManagedCollectionBindsControllerAddresses(t *testing.T) {
+	t.Parallel()
+	requested := []netip.Addr{netip.MustParseAddr("192.0.2.20")}
+	for _, tc := range []struct {
+		ops   []op.Operation
+		bound bool
+	}{{OperationsForEnvironment("lab", t.TempDir()), true}, {Operations(), false}} {
+		for _, item := range tc.ops {
+			_, frozen := item.FreezeAddresses(t.Context(), requested)
+			want := tc.bound && (item.ID == "wireless.collect" || item.ID == "wireless.watch")
+			if frozen != want {
+				t.Errorf("%s (bound=%v): frozen=%v, want %v", item.ID, tc.bound, frozen, want)
+			}
+		}
+	}
+}
 
 func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
