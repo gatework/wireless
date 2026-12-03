@@ -283,7 +283,11 @@ func TestLive_reviewApplyAndVerify(t *testing.T) {
 			t.Fatalf("already effective step: %+v", o)
 		}
 	}
-	list := decode[struct{ Entries map[wireless.MAC][]string }](t, l.run(cli.ExitOK, [][]step{session(listed)}, "block", "list")).Result
+	stored := decode[struct{ Unknown []string }](t, l.run(cli.ExitIncomplete, nil, "block", "list"))
+	if !slices.Equal(stored.Result.Unknown, []string{"ac1"}) || stored.Freshness.Mode != workflow.ModeOffline {
+		t.Fatalf("missing stored blacklist: %+v", stored)
+	}
+	list := decode[struct{ Entries map[wireless.MAC][]string }](t, l.run(cli.ExitOK, [][]step{session(listed)}, "block", "list", "--live")).Result
 	mac, err := wireless.ParseMAC(stationMAC)
 	if err != nil || !slices.Equal(list.Entries[mac], []string{"ac1"}) {
 		t.Fatalf("static blacklist: %+v", list)

@@ -236,7 +236,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
                                                                  └─ health.Inspector (assess)
 ```
 
-- 终端查询、控制器概览和巡检默认读取已有证据，按维度报告观测时间。固定快照回放使用导入时的观测。
+- 终端查询、控制器概览和巡检默认读取已有证据，按维度报告观测时间。静态黑名单默认从已保存的配置解析，用 `wireless block list --live` 可向控制器实时核对。固定快照回放使用导入时的观测。
 - `--live` 刷新所需维度，再按命令合并到环境缓存。例如 `auth` 请求 802.1X 和 MAC 认证会话。
 - 采集失败的 AC 也会保存已经收到的回显。
 

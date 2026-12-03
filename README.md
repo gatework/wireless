@@ -67,7 +67,8 @@ wireless change --plan --action block --file incident.txt --save --environment l
 wireless change --show "$PLAN_ID" --environment lab
 wireless change --apply "$PLAN_ID" --confirm "$PLAN_ID" --environment lab
 wireless change --verify "$EXECUTION_ID" --environment lab
-wireless block list                      # 联机核对控制器当前黑名单
+wireless block list                      # 从已保存的配置查看静态黑名单
+wireless block list --live               # 联机核对控制器当前黑名单
 wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的配置核对黑名单
 ```
 

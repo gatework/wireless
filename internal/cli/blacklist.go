@@ -24,7 +24,7 @@ import (
 // and flags entries missing on some of them: a station blocked on one
 // controller can still join through another.
 func (a *app) listBlacklist(ctx context.Context) error {
-	cfg, err := a.config(ctx)
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Query: true})
 	if err != nil {
 		return err
 	}

@@ -80,7 +80,7 @@ func TestBlacklistStoredCoverage(t *testing.T) {
 	}
 
 	// The mutable environment cache contains a newer, malformed answer on ac1.
-	r = readBlacklist(t, home, nil, []string{"--offline", "--exclude", "id=ac3"}, cli.ExitIncomplete).Result
+	r = readBlacklist(t, home, nil, []string{"--exclude", "id=ac3"}, cli.ExitIncomplete).Result
 	if r.Controllers != 2 || !slices.Equal(r.Answered, []string{"ac2"}) || !slices.Equal(r.Unknown, []string{"ac1"}) ||
 		!slices.Equal(r.Entries[blacklistMAC], []string{"ac2"}) || len(r.Absent[blacklistMAC]) != 0 {
 		t.Fatalf("active coverage %+v", r)

@@ -42,7 +42,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	shortBlock        = "查看静态黑名单"
 	shortBlockAdd     = "为所选控制器生成静态黑名单添加计划"
 	shortBlockDel     = "为所选控制器生成静态黑名单移除计划"
-	shortBlockList    = "查看控制器静态黑名单（默认实时回读，离线时解析运行配置）"
+	shortBlockList    = "从已保存的配置查看静态黑名单，--live 向控制器实时核对"
 
 	flagConfig     = "工具运行设置 YAML 文件（可用 $WIRELESS_CONFIG 指定）"
 	flagEnvFile    = "联机凭据文件（0600），默认使用环境配置或设置文件旁的 .env"
