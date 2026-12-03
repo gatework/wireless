@@ -13,10 +13,11 @@ const (
 	msgCollectPath     = "快照目录 %s\n"
 	shortRoot          = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
 	longRoot           = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
-普通查询按有效期复用缓存，--live 强制刷新，--offline 仅读本地证据。
+终端查询默认读取本地证据。需要当前数据时，添加 --live 刷新本次查询，或先运行 wireless collect。
 cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
 变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`
-	rootExamples = `  wireless find alice --environment lab --offline
+	rootExamples = `  wireless find alice --environment lab
+  wireless find alice --environment lab --live
   wireless cache import ./captures --environment lab
   wireless snapshot list --environment lab
   wireless snapshot show ID --environment lab

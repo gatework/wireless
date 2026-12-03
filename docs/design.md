@@ -236,11 +236,11 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
                                                                  └─ health.Inspector (assess)
 ```
 
-- 默认查询按所需维度检查缓存的有效期。固定快照回放使用导入时的观测。
+- 终端查询、控制器概览和巡检默认读取已有证据，按维度报告观测时间。固定快照回放使用导入时的观测。
 - `--live` 刷新所需维度，再按命令合并到环境缓存。例如 `auth` 请求 802.1X 和 MAC 认证会话。
 - 采集失败的 AC 也会保存已经收到的回显。
 
-## 7.1 本地缓存与自动刷新
+## 7.1 本地缓存与刷新
 
 缓存目录默认是 `~/.local/share/gatework/environments/lab/tools/wireless/cache`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
 
@@ -249,7 +249,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | 导入 | `cache import DIR --environment NAME` 认领原始回显、发布快照并将更新的观测合并到环境缓存。`--dry-run` 只预览 |
 | 回放 | `snapshot list` 和 `snapshot show ID` 查看环境中的清单。查询传入 `--snapshot ID`，从这一批已绑定设备身份的运行回显读取 |
 | 有效期 | 按维度设置：终端和会话 5m、黑名单 10m、AP/BSS 30m、冲突 1h、配置 24h。每个命令只检查自己用到的维度 |
-| 刷新 | `auto` 只刷新过期维度；`--live` 强制刷新；`--offline` 绝不连接设备。没有凭据或该控制器不在配置中时，只用缓存 |
+| 刷新 | `wireless cache refresh` 在 `auto` 模式下补采过期维度。终端查询添加 `--live` 可立即刷新本次所需数据。`--offline` 仅读已有证据 |
 | 预算 | 一次查询的刷新最多 45s，超时的控制器视为本次刷新失败 |
 | 回退 | 刷新失败时，旧回显不会被删除（Merge 的规则是失败不覆盖已有回显）；失败码写入 `.status/<ip>.json` |
 | 退避 | 失败后 2m 内不再尝试该控制器，避免每次查询都等待，也避免反复认证失败导致账号被锁 |

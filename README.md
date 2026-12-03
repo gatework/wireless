@@ -96,7 +96,7 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 ## 缓存与刷新
 
-普通查询按数据维度检查缓存有效期。配置了控制器和凭据后，查询会刷新已过期的数据。刷新失败时可使用已有回显，stderr 横幅会列出数据时间和失败原因。
+终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect` 再查询。要按有效期补采，可运行 `wireless cache refresh`。
 
 `wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
