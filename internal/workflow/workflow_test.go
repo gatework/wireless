@@ -339,7 +339,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := bootstrap.ExecuteStations(ctx, st, a, review, v, f, nil)
+			out, err := bootstrap.ExecuteStations(ctx, st, a, review, v, f, nil, nil, "")
 			if err != nil || !out.Finished || len(out.Outcomes) != 3 {
 				t.Fatal(out, err)
 			}

@@ -12,6 +12,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/netops/lease"
+	operation "github.com/gatework/netops/operator"
+	filelease "github.com/gatework/netops/store/lease"
+
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/store/environment"
 
@@ -56,6 +60,20 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 		review, err := a.loadStationReview(ctx, cfg, root, ref)
 		if err != nil {
 			return err
+		}
+		if operation.ReviewingChange(ctx) {
+			var ds []device.Device
+			for _, p := range review.Plans {
+				ds = append(ds, p.Target())
+			}
+			// Discovery can span additional controllers. The approved step
+			// envelopes retain every target, baseline and command to be delivered.
+			return operation.ReviewChange(ctx, ref, ds, "deploy", struct {
+				Environment string            `json:"environment"`
+				Snapshot    string            `json:"snapshot,omitempty"`
+				Save        bool              `json:"save"`
+				Steps       []change.Envelope `json:"steps"`
+			}{review.Selection.Environment, review.Selection.Snapshot, review.Save, review.Steps})
 		}
 		return a.renderPlans("show", ref, review.Plans, review.Save, review.Selection)
 	}
@@ -114,7 +132,11 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
 		return err
 	}
-	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now)
+	locks, err := filelease.Open(layout.SharedDir(nboot.LeaseArea))
+	if err != nil {
+		return err
+	}
+	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now, lease.NewManager(locks, nil), operation.ManagedActor(ctx))
 	if err := a.renderAttempt("apply", rep); err != nil {
 		return err
 	}

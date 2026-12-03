@@ -10,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gatework/netops/lease"
+
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/evidence"
@@ -184,13 +186,13 @@ func attemptFile(a *journal.Attempt, name string) string {
 }
 
 // ExecuteStations records the evidence around every write.
-func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview, rd action.Renderer, d ops.Dialer, now func() time.Time) (AttemptReport, error) {
+func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview, rd action.Renderer, d ops.Dialer, now func() time.Time, locks *lease.Manager, actor string) (AttemptReport, error) {
 	rep := AttemptReport{Execution: a.ID, Plan: a.Plan, Save: review.Save}
 	id, err := review.digest()
 	if err != nil || id != a.Plan {
 		return rep, action.ErrInvalid
 	}
-	req := workflow.ApplyRequest{Plans: review.Plans, Renderer: rd, Dialer: d, Save: review.Save, Now: now}
+	req := workflow.ApplyRequest{Leases: locks, Holder: lease.Holder{Tool: "wireless", Actor: actor, Purpose: a.ID}, Plans: review.Plans, Renderer: rd, Dialer: d, Save: review.Save, Now: now}
 	if _, err := st.WriteJSON(ctx, attemptFile(a, "report.json"), rep); err != nil {
 		return rep, err
 	}

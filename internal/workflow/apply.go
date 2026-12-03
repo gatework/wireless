@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gatework/netops/lease"
+
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/failure"
@@ -17,6 +19,8 @@ import (
 
 // ApplyRequest executes station actions, one plan per controller.
 type ApplyRequest struct {
+	Leases   *lease.Manager
+	Holder   lease.Holder
 	Plans    []*change.Plan[action.State]
 	Renderer action.Renderer
 	Dialer   ops.Dialer
@@ -57,7 +61,7 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 		}
 		first, _ := action.Of(ready[0])
 		rep, err := ops.Deploy(ctx, ops.DeployRequest[action.State]{
-			Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
+			Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
 			Strategy: rollout.Strategy{WaveSize: len(round), MaxFailures: len(round)},
 			Mode:     apply.ModeExecute, Save: r.Save && first.Action != action.KindKick, Now: r.Now,
 		})

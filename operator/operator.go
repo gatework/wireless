@@ -2,6 +2,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"maps"
@@ -17,7 +18,10 @@ func Operations() []op.Operation { return catalog(scope{}) }
 
 // OperationsForEnvironment pins the service catalog to one environment and artifact root.
 func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
-	return catalog(scope{environment: environment, artifacts: artifactRoot, bound: true})
+	items := catalog(scope{environment: environment, artifacts: artifactRoot, bound: true})
+	return op.BindManagedChange(items, "wireless", environment, func(ctx context.Context, argv []string, out, diagnostics io.Writer) int {
+		return domain.RunOperatorEnvironment(ctx, environment, argv, out, diagnostics)
+	})
 }
 
 type scope struct {
@@ -84,6 +88,9 @@ func catalog(s scope) []op.Operation {
 	for i := range items {
 		configure(&items[i], s)
 	}
+	if s.bound {
+		return managedAccess(items)
+	}
 	return items
 }
 
@@ -118,7 +125,7 @@ func configure(item *op.Operation, s scope) {
 		if err != nil {
 			return invalid(id), ctx.Err()
 		}
-		defer call.files.close()
+		defer call.files.Close()
 		if err := call.prepare(ctx, id, args, s.bound); err != nil {
 			return invalid(id), ctx.Err()
 		}
@@ -167,6 +174,8 @@ func declare(item *op.Operation, id string, fields map[string]any, s scope) {
 	}
 }
 
+const fileReferencePattern = `^[^./\\\x00\r\n][^/\\\x00\r\n]*(/[^./\\\x00\r\n][^/\\\x00\r\n]*)*$`
+
 func handoff(item *op.Operation, id string, s scope, fields map[string]any) {
 	switch id {
 	case "change.apply":
@@ -177,18 +186,34 @@ func handoff(item *op.Operation, id string, s scope, fields map[string]any) {
 			item.InputSchema["required"] = []string{"reference"}
 		}
 	case "settings.import":
-		item.Route = []string{"wireless", "settings", "import", "FILE"}
+		fields["file"] = map[string]any{"type": "string", "pattern": fileReferencePattern, "x-gatework-cli-placeholder": "FILE"}
+		fields["replace"] = map[string]any{"type": "boolean", "x-gatework-cli-flag": "replace"}
+		if s.bound {
+			item.InputSchema["required"] = []string{"file"}
+		}
+		item.Route = []string{"wireless", "settings", "import"}
 	}
-	if s.bound && s.environment != "" {
-		item.Route = append(slices.Clone(item.Route), "--environment", s.environment)
+	if !s.bound && id == "settings.import" {
+		fields["environment"] = map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", "x-gatework-cli-flag": "environment"}
+	}
+	if s.bound {
+		item.Route = append(slices.Clone(item.Route), "--environment", cmp.Or(s.environment, "default"))
+	}
+	if id == "settings.import" {
+		item.Route = append(item.Route, "--", "FILE")
 	}
 	item.Usage = strings.Join(item.Route, " ")
-	if id == "settings.import" {
-		item.Usage += " [--replace]"
-	}
-	route := *item
-	item.Invoke = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
-		return op.Handoff(route), ctx.Err()
+	task := *item
+	item.Invoke = func(ctx context.Context, args map[string]any) (map[string]any, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if s.bound || len(args) > 0 {
+			if _, err := task.CommandLine(args); err != nil {
+				return invalid(id), ctx.Err()
+			}
+		}
+		return op.HandoffWithArguments(task, args), nil
 	}
 }
 
