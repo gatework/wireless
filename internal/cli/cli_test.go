@@ -272,7 +272,7 @@ func TestFindReportsUncachedTarget(t *testing.T) {
 func TestSnapshotRejectsDirectory(t *testing.T) {
 	t.Parallel()
 	code, out, errOut := labRun(t, labHome(t, ac1), "find", "alice", "--snapshot", snapshotRoot(t), "--json")
-	if code != cli.ExitError || out != "" || !strings.Contains(errOut, "snapshot ID") {
+	if code != cli.ExitError || !hasFailure(out, "invalid_config") || strings.TrimSpace(errOut) != "invalid_config" {
 		t.Errorf("exit %d stderr %q", code, errOut)
 	}
 }
@@ -375,7 +375,11 @@ func TestCacheImportOutputFailure(t *testing.T) {
 			Home: home, Stdout: writer, Stderr: &diag,
 		})
 		_ = writer.Close()
-		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
+		want := io.ErrClosedPipe.Error()
+		if len(format) > 0 {
+			want = "operation_failed"
+		}
+		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), want) {
 			t.Errorf("flags %v: exit %d, stderr %q", format, code, diag.String())
 		}
 	}
@@ -416,7 +420,7 @@ func TestRun_cacheLifecycle(t *testing.T) {
 			t.Errorf("%v: result = %v", tc.args, doc.Result)
 		}
 	}
-	if code, body, diag := env("cache", "refresh", "--offline", "--all", "--json"); code != cli.ExitError || body != "" || !strings.Contains(diag, "离线") {
+	if code, body, diag := env("cache", "refresh", "--offline", "--all", "--json"); code != cli.ExitError || !hasFailure(body, "invalid_arguments") || strings.TrimSpace(diag) != "invalid_arguments" {
 		t.Errorf("offline forced refresh: exit %d, stdout %q, stderr %q", code, body, diag)
 	}
 	// No flag needed afterwards; nothing is imported again.
@@ -719,4 +723,29 @@ func TestRoamReplaysEachAssociatedController(t *testing.T) {
 	writeTrack(second, "AC-B-AP")
 	check(importRuntime(t, home, root), cli.ExitOK, 2)
 	check(partial, cli.ExitIncomplete, 1)
+}
+
+func TestAPLimitMatchesMachineAndHumanOutput(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1)
+	id := importRuntime(t, home, snapshotRoot(t))
+	for _, format := range [][]string{nil, {"--json"}} {
+		args := append([]string{"ap", "--offline", "--snapshot", id, "--limit", "1"}, format...)
+		code, out, diag := labRun(t, home, args...)
+		if code != cli.ExitOK || !strings.Contains(out, "AP-2F-01") || strings.Contains(out, "AP-1F-01") {
+			t.Fatalf("format %v: exit %d, out %s, diagnostics %s", format, code, out, diag)
+		}
+	}
+	code, all, diag := labRun(t, home, "ap", "--offline", "--snapshot", id, "--json", "--limit", "0")
+	if code != cli.ExitOK || !strings.Contains(all, "AP-1F-01") || strings.Index(all, "AP-2F-01") > strings.Index(all, "AP-1F-01") {
+		t.Fatalf("all rows: %s %s", all, diag)
+	}
+}
+
+func hasFailure(body, reason string) bool {
+	var doc struct {
+		Result json.RawMessage
+		Issues []struct{ Code string }
+	}
+	return json.Unmarshal([]byte(body), &doc) == nil && string(doc.Result) == "null" && len(doc.Issues) > 0 && doc.Issues[0].Code == reason
 }

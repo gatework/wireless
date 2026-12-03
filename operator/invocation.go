@@ -14,22 +14,21 @@ import (
 	"strconv"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store/artifact"
 	"github.com/gatework/wireless/internal/cli"
 )
 
 type invocation struct {
 	environment     string
-	files           artifacts
+	files           *artifact.Workspace
 	flags, operands []string
 }
 
 func (s scope) invocation(ctx context.Context, args map[string]any) (*invocation, error) {
 
 	if s.bound {
-		return &invocation{environment: cmp.Or(s.environment, "default"), files: artifacts{root: s.artifacts}}, nil
+		return &invocation{environment: cmp.Or(s.environment, "default"), files: artifact.New(s.artifacts, "wireless", artifact.Options{PreserveTimes: true})}, nil
 	}
 	// A stdio connection retains the native CLI's standalone settings and --environment.
 	if args["file"] == nil && args["export"] != true {
@@ -44,21 +43,11 @@ func (s scope) invocation(ctx context.Context, args map[string]any) (*invocation
 		return nil, err
 	}
 	layout := bootstrap.Env{Home: home, Environ: bootstrap.Environ(os.Environ()), App: "wireless"}
-	var selected struct{ Environment string }
-	if request == "" {
-		doc, err := layout.ReadSettings(ctx, "", false)
-		if err != nil {
-			return nil, err
-		}
-		if err := yaml.Unmarshal(doc.Body, &selected); err != nil {
-			return nil, err
-		}
-	}
-	name, _, _, err := layout.SuiteProfile(ctx, request, selected.Environment)
+	name, _, _, err := layout.ApplicationEnvironment(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	return &invocation{files: artifacts{root: filepath.Join(layout.EnvironmentDir(name), "artifacts")}}, nil
+	return &invocation{files: artifact.New(filepath.Join(layout.EnvironmentDir(name), "artifacts"), "wireless", artifact.Options{PreserveTimes: true})}, nil
 }
 
 func (c *invocation) prepare(ctx context.Context, id string, args map[string]any, bound bool) error {
@@ -97,8 +86,11 @@ func (c *invocation) artifactOptions(ctx context.Context, id string, args map[st
 		if !ok {
 			return errors.New("invalid artifact reference")
 		}
-		dir := strings.HasPrefix(id, "cache.import")
-		local, err := c.files.input(ctx, name, dir)
+		kind := artifact.FileOnly
+		if strings.HasPrefix(id, "cache.import") {
+			kind = artifact.DirectoryOnly
+		}
+		local, err := c.files.Stage(ctx, name, kind)
 		if err != nil {
 			return err
 		}
@@ -119,7 +111,7 @@ func (c *invocation) artifactOptions(ctx context.Context, id string, args map[st
 			if dry, _ := args["dry-run"].(bool); dry {
 				return errors.New("preview cannot export")
 			}
-			dir, err := c.files.output()
+			dir, err := c.files.CreateOutputDir()
 			if err != nil {
 				return err
 			}
@@ -186,12 +178,12 @@ func (c *invocation) run(ctx context.Context, args []string, out, errOut io.Writ
 }
 
 func (c *invocation) finish(ctx context.Context, doc map[string]any) (map[string]any, error) {
-	if c.files.work == "" {
+	if c.files.WorkDir() == "" {
 		return doc, nil
 	}
 	ref := ""
-	if c.files.export && (doc["status"] == "ok" || doc["status"] == "incomplete") && completedExport(doc["result"], c.files.work) {
-		name, files, err := c.files.publish(ctx)
+	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "incomplete") && completedExport(doc["result"], c.files.WorkDir()) {
+		name, files, err := c.files.PublishDirectory(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -201,7 +193,7 @@ func (c *invocation) finish(ctx context.Context, doc map[string]any) (map[string
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range [][2]string{{filepath.Join(c.files.work, "out"), ref}, {filepath.Join(c.files.work, "in") + string(filepath.Separator), ""}} {
+	for _, p := range [][2]string{{filepath.Join(c.files.WorkDir(), "out"), ref}, {filepath.Join(c.files.WorkDir(), "in") + string(filepath.Separator), ""}} {
 		from, to := strconv.Quote(p[0]), strconv.Quote(p[1])
 		body = bytes.ReplaceAll(body, []byte(from[1:len(from)-1]), []byte(to[1:len(to)-1]))
 	}

@@ -223,7 +223,7 @@ func TestAuthSnapshotReadsOnlyAuthenticationEvidence(t *testing.T) {
 		t.Fatalf("unrelated body affected authentication: %d %s", code, diag)
 	}
 	damageSnapshotOutput(t, set, "*display-dot1x-connection.txt")
-	if code, _, diag = labRun(t, home, args...); code != cli.ExitIncomplete || !strings.Contains(diag, "corrupt") {
+	if code, out, diag = labRun(t, home, args...); code != cli.ExitIncomplete || !hasFailure(out, "operation_failed") || strings.TrimSpace(diag) != "operation_failed" {
 		t.Fatalf("requested body: %d %s", code, diag)
 	}
 }
@@ -298,7 +298,7 @@ func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
 	}
 	for _, query := range [][]string{{"auth"}, {"summary"}, {"client", "0200-5e10-0001"}} {
 		code, out, diag := labRun(t, home, append(query, "--snapshot", id, "--select", "id=ac1", "--json")...)
-		if code != cli.ExitIncomplete || out != "" || !strings.Contains(diag, "corrupt") {
+		if code != cli.ExitIncomplete || !hasFailure(out, "operation_failed") || strings.TrimSpace(diag) != "operation_failed" {
 			t.Fatalf("%v with replacement capture: exit %d, stdout %s, stderr %s", query, code, out, diag)
 		}
 	}

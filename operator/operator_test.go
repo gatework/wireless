@@ -10,6 +10,7 @@ import (
 	"time"
 
 	op "github.com/gatework/netops/operator"
+	"github.com/gatework/netops/store/artifact"
 )
 
 func TestCatalogCapabilities(t *testing.T) {
@@ -73,9 +74,9 @@ func TestImportConfinementAndTimes(t *testing.T) {
 	if err := os.Chtimes(file, at, at); err != nil {
 		t.Fatal(err)
 	}
-	a := artifacts{root: root}
-	defer a.close()
-	copied, err := a.input(t.Context(), "captures", true)
+	a := artifact.New(root, "wireless", artifact.Options{PreserveTimes: true})
+	defer a.Close()
+	copied, err := a.Stage(t.Context(), "captures", artifact.DirectoryOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,23 +88,24 @@ func TestImportConfinementAndTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{file, "../AC.cfg", "alias/AC.cfg", "captures"} {
-		if _, err := a.input(t.Context(), name, false); err == nil {
+		if _, err := a.Stage(t.Context(), name, artifact.FileOnly); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
 	if err := os.Symlink(file, filepath.Join(root, "captures", "linked")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.input(t.Context(), "captures", true); err == nil {
+	if _, err := a.Stage(t.Context(), "captures", artifact.DirectoryOnly); err == nil {
 		t.Fatal("accepted a linked capture")
 	}
 }
 
 func TestPartialCollectionPublishesReplayDirectory(t *testing.T) {
 	t.Parallel()
-	c := invocation{files: artifacts{root: t.TempDir()}}
-	defer c.files.close()
-	out, err := c.files.output()
+	root := t.TempDir()
+	c := invocation{files: artifact.New(root, "wireless", artifact.Options{PreserveTimes: true})}
+	defer c.files.Close()
+	out, err := c.files.CreateOutputDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestPartialCollectionPublishesReplayDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := map[string]any{"result": json.RawMessage(result), "status": "incomplete"}
-	if completedExport(doc["result"], c.files.work) {
+	if completedExport(doc["result"], c.files.WorkDir()) {
 		t.Fatal("unfinished collection marked publishable")
 	}
 	write("collection.json")
@@ -133,12 +135,35 @@ func TestPartialCollectionPublishesReplayDirectory(t *testing.T) {
 	}
 	rep, _ := got["result"].(map[string]any)
 	dir, _ := rep["path"].(string)
-	if !validRef(dir) || got["status"] != "incomplete" {
+	if !artifact.ValidRef(dir) || got["status"] != "incomplete" {
 		t.Fatal(got)
 	}
 	for _, f := range []string{"collection.json", "capture.txt"} {
-		if _, err := os.Stat(filepath.Join(c.files.root, dir, f)); err != nil {
+		if _, err := os.Stat(filepath.Join(root, dir, f)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSettingsImportHandoffIncludesInputs(t *testing.T) {
+	t.Parallel()
+	items := OperationsForEnvironment("lab", t.TempDir())
+	registry, err := op.NewRegistry(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"file": "drafts/radio plan.yml", "replace": true}
+	doc, err := registry.Call(t.Context(), "wireless.settings.import", args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, ok := doc["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected handoff, got %v", doc)
+	}
+	argv, _ := result["cli"].([]string)
+	want := []string{"wireless", "settings", "import", "--environment", "lab", "--replace=true", "--", "drafts/radio plan.yml"}
+	if !slices.Equal(argv, want) {
+		t.Fatalf("argv=%v, expected %v", argv, want)
 	}
 }

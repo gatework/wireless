@@ -63,7 +63,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagDays       = "只看最近 N 天（0 表示全部）"
 	flagSave       = "将执行成功后保存配置的步骤纳入计划"
 	flagWeak       = "在 AP 详情中列出 RSSI 低于该值的终端，0 表示全部"
-	flagLimit      = "文本列表最多显示的条数，0 表示全部"
+	flagLimit      = "文本列表最多显示的条数，0 表示全部；ap 列表显式指定时也限制 JSON 结果"
 	flagSince      = "本地漫游采样的回看时长，如 1h、24h"
 	flagInterval   = "终端采样间隔，最短 30s，默认取设置中的 watch.interval"
 	flagBand       = "按 2.4g、5g 或 6g 筛选信道规划"

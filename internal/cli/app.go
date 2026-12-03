@@ -13,6 +13,7 @@ import (
 
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
+	native "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/netops/term"
 
@@ -90,13 +91,15 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
-	_, err := ncli.Execute(ctx, root)
+	cmd, err := ncli.Execute(ctx, root)
+	ncli.ConfigureFailure(output, cmd, args, err)
 	if writeErr := out.Err(); writeErr != nil {
-		fmt.Fprintln(env.Stderr, writeErr)
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ncli.ExitCode(writeErr), writeErr.Error()))
 		return ncli.ExitCode(writeErr)
 	}
 	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
-		fmt.Fprintln(env.Stderr, errText(a.partialRead))
+		ncli.ConfigureFailure(output, cmd, args, a.partialRead)
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ExitIncomplete, errText(a.partialRead)))
 		err = errIncomplete
 	}
 	switch {
@@ -105,7 +108,7 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return ncli.ExitCode(context.Canceled)
 	case errors.Is(err, ncli.ErrNoData):
-		fmt.Fprintln(a.env.Stderr, term.SingleLine(err.Error()))
+		fmt.Fprintln(a.env.Stderr, output.Diagnostic(ExitIncomplete, term.SingleLine(err.Error())))
 		return ExitIncomplete
 	case errors.Is(err, errChangeUndecided):
 		return term.ExitUndecided
@@ -114,14 +117,15 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, term.ErrAborted):
 		return ExitIncomplete
 	default:
-		fmt.Fprintln(env.Stderr, errText(err))
-		if errors.Is(err, snapshot.ErrCorrupt) {
-			return ExitIncomplete
+		code := ncli.ExitCode(err)
+		switch {
+		case errors.Is(err, snapshot.ErrCorrupt):
+			code = ExitIncomplete
+		case errors.Is(err, wireless.ErrEmptyQuery), errors.Is(err, bootstrap.ErrOffline):
+			code = ncli.ExitCode(ncli.ErrUsage)
 		}
-		if errors.Is(err, wireless.ErrEmptyQuery) || errors.Is(err, bootstrap.ErrOffline) {
-			return ncli.ExitCode(ncli.ErrUsage)
-		}
-		return ncli.ExitCode(err)
+		fmt.Fprintln(env.Stderr, output.Diagnostic(code, errText(err)))
+		return code
 	}
 }
 
@@ -277,7 +281,11 @@ func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Devi
 	}
 	a.known = make(map[netip.Addr]device.Device, len(ds))
 	selected := make([]device.Device, 0, len(ds))
+	allow := native.DeviceAuthorization(ctx)
 	for _, d := range ds {
+		if allow != nil && !allow("wireless", d) {
+			continue
+		}
 		a.known[d.Mgmt] = d
 		if a.selector.Match(d) {
 			selected = append(selected, d)

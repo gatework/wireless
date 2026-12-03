@@ -21,19 +21,7 @@ func (a *app) apCommand() *cobra.Command {
 				return err
 			}
 			if len(args) == 0 {
-				var views []wireless.APView
-				for v := range ix.AccessPoints() {
-					views = append(views, v)
-				}
-				if a.json {
-					return a.emitJSON(views)
-				}
-				a.printf(msgSectionAPs, len(views))
-				// Problems first: APs that are not running, then by load.
-				slices.SortStableFunc(views, func(x, y wireless.APView) int {
-					return cmp.Or(cmp.Compare(boolRank(x.AP.Running()), boolRank(y.AP.Running())), cmp.Compare(y.Clients, x.Clients))
-				})
-				return a.list(apsTable(views))
+				return a.listAccessPoints(cmd, ix)
 			}
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
@@ -64,6 +52,26 @@ func (a *app) apCommand() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&weak, "weak", 0, flagWeak)
 	return cmd
+}
+
+func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index) error {
+	var views []wireless.APView
+	for v := range ix.AccessPoints() {
+		views = append(views, v)
+	}
+	// Problems first: APs that are not running, then by load.
+	slices.SortStableFunc(views, func(x, y wireless.APView) int {
+		return cmp.Or(cmp.Compare(boolRank(x.AP.Running()), boolRank(y.AP.Running())), cmp.Compare(y.Clients, x.Clients))
+	})
+	if a.json {
+		// Preserve complete historical exports unless the caller asks for a limit.
+		if cmd.Flags().Changed("limit") && a.limit > 0 {
+			views = views[:min(len(views), a.limit)]
+		}
+		return a.emitJSON(views)
+	}
+	a.printf(msgSectionAPs, len(views))
+	return a.list(apsTable(views))
 }
 
 // apDetail is one AP with its BSSs and stations.
