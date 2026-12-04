@@ -59,10 +59,14 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	targetCount := len(targets)
 	if a.fresh != nil {
-		targetCount = len(a.fresh.Controllers)
+		targets = nil
+		for _, row := range a.fresh.Controllers {
+			targets = append(targets, row.Device)
+		}
 	}
+	captures = a.statusMembers(captures, targets)
+	targetCount := len(targets)
 	var days []string
 	if cfg.Snapshot == "" {
 		days, err = cfg.Sightings().Days()
@@ -124,6 +128,24 @@ func (a *app) statusTable(ctx context.Context, cfg *bootstrap.Config, status rea
 	return t.render(a.env.Stdout)
 }
 
+// statusMembers includes selected controllers whose only evidence is an attempt,
+// or whose first observation is still missing. It runs only in the status view.
+func (a *app) statusMembers(captures []capture.Capture, targets []device.Device) []capture.Capture {
+	seen := map[netip.Addr]bool{}
+	for _, c := range captures {
+		seen[c.Host] = true
+	}
+	for _, d := range targets {
+		if !seen[d.Mgmt] && a.selects(d.Mgmt.String(), d.Name) {
+			captures = append(captures, capture.Capture{Host: d.Mgmt})
+			a.partialRead = errIncomplete
+			seen[d.Mgmt] = true
+		}
+	}
+	slices.SortFunc(captures, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
+	return captures
+}
+
 type readStatus func(context.Context, netip.Addr) (cache.Status, bool, error)
 
 func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets []device.Device) ([]capture.Capture, readStatus, error) {
@@ -139,30 +161,85 @@ func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets
 			return cache.Status{}, false, ctx.Err()
 		}, nil
 	}
+	if len(targets) > 0 || cfg.Environment == nil && a.selector.Empty() {
+		captures, f, known, err := a.storedControllers(ctx, cfg, targets, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if known {
+			a.fresh = &f
+			byHost := map[netip.Addr]cache.Status{}
+			for _, row := range f.Controllers {
+				byHost[row.Device.Mgmt] = cache.Status{Failure: row.Failure, Receipt: row.Receipt}
+			}
+			return captures, func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
+				st, ok := byHost[host]
+				return st, ok, ctx.Err()
+			}, nil
+		}
+	}
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return nil, nil, err
 	}
-	if flat, ok := st.(*snapshot.Store); ok && !a.selector.Empty() {
-		extra, err := a.cacheOnly(ctx, cfg, flat)
-		if err != nil {
-			return nil, nil, err
-		}
-		var captures []capture.Capture
-		for _, d := range slices.Concat(targets, extra) {
-			c, found, err := flat.Load(ctx, d.Mgmt)
-			if err != nil {
-				return nil, nil, err
-			}
-			if found {
-				captures = append(captures, c)
-			}
-		}
-		slices.SortFunc(captures, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
-		return captures, flat.Status, nil
+	if flat, ok := st.(*snapshot.Store); ok {
+		return a.flatStatus(ctx, cfg, flat, targets)
 	}
 	captures, err := st.LoadAll(ctx)
 	return captures, st.Status, err
+}
+
+func (a *app) flatStatus(ctx context.Context, cfg *bootstrap.Config, flat *snapshot.Store, targets []device.Device) ([]capture.Capture, readStatus, error) {
+	devices, err := a.statusTargets(ctx, cfg, flat, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	var captures []capture.Capture
+	for _, d := range devices {
+		c, found, err := flat.Load(ctx, d.Mgmt)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			captures = append(captures, c)
+		} else {
+			captures = append(captures, capture.Capture{Host: d.Mgmt})
+			a.partialRead = errIncomplete
+		}
+	}
+	slices.SortFunc(captures, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
+	return captures, flat.Status, nil
+}
+
+func (a *app) statusTargets(ctx context.Context, cfg *bootstrap.Config, flat *snapshot.Store, targets []device.Device) ([]device.Device, error) {
+	extra, err := a.cacheOnly(ctx, cfg, flat)
+	if err != nil {
+		return nil, err
+	}
+	hosts, err := flat.StatusHosts()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[netip.Addr]bool{}
+	for _, d := range slices.Concat(targets, extra) {
+		seen[d.Mgmt] = true
+	}
+	for _, host := range hosts {
+		_, configured := a.known[host]
+		if configured || cfg.Environment != nil || seen[host] || !a.selector.MayMatchAddress(host) {
+			continue
+		}
+		d, err := a.cachedIdentity(ctx, flat, host)
+		if err != nil {
+			return nil, err
+		}
+		if a.selector.MayMatchKnown(d) {
+			a.known[host] = d
+			extra = append(extra, d)
+		}
+	}
+
+	return slices.Concat(targets, extra), nil
 }
 
 func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
@@ -279,7 +280,7 @@ func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
 		}
 		Freshness struct{ Controllers []cache.Freshness }
 	}
-	if code != cli.ExitOK || json.Unmarshal([]byte(out), &status) != nil || len(status.Result.Controllers) != 1 ||
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &status) != nil || len(status.Result.Controllers) != 2 || status.Result.Controllers[1].Host != "198.51.100.2" ||
 		status.Result.Controllers[0].Host != host.String() || status.Result.Controllers[0].Refresh != nil || len(status.Freshness.Controllers) != 2 {
 		t.Fatalf("published scope: exit %d, stdout %s, stderr %s", code, out, diag)
 	}
@@ -375,5 +376,58 @@ func TestOperatorSnapshotScope(t *testing.T) {
 	}
 	if code, out := run("lab", "find", "alice"); code == cli.ExitOK || strings.Contains(out, "alice") {
 		t.Fatalf("used foreign settings pin: %d %s", code, out)
+	}
+}
+
+func TestSavedSummaryAndStatusOfUnobservedController(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1)
+	for _, op := range []string{"summary", "status"} {
+		code, out, diag := labRun(t, home, op, "--select", "id=ac1", "--json")
+		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) || !strings.Contains(out, "198.51.100.1") {
+			t.Errorf("missing controller in %s: %d %s%s", op, code, out, diag)
+		}
+	}
+}
+
+func TestStatusIncludesLastFailedAttemptWithoutCapture(t *testing.T) {
+	t.Parallel()
+	dir := snapshotRoot(t)
+	st, err := snapshot.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := netip.MustParseAddr("198.51.100.2")
+	at := time.Now().UTC().Truncate(time.Second)
+	if err := st.SetStatus(t.Context(), host, cache.Status{LastAttempt: at, Failure: failure.CodeAuth}); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json"} {
+		var out, diag bytes.Buffer
+		args := []string{"status", "--no-settings"}
+		if format == "json" {
+			args = append(args, "--json")
+		}
+		code := cli.Run(t.Context(), args, cli.Env{Home: t.TempDir(), Environ: []string{"WIRELESS_CACHE=" + dir}, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag})
+		if code != cli.ExitIncomplete || !strings.Contains(out.String(), host.String()) {
+			t.Fatalf("%s status %d %s %s", format, code, &out, &diag)
+		}
+		if format == "json" {
+			var doc struct {
+				Result struct {
+					Controllers []struct {
+						Host    string
+						Refresh *cache.Status
+					}
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Result.Controllers) != 2 {
+				t.Fatalf("status JSON %v %s", err, &out)
+			}
+			row := doc.Result.Controllers[1]
+			if row.Host != host.String() || row.Refresh == nil || row.Refresh.Failure != failure.CodeAuth || !row.Refresh.LastAttempt.Equal(at) {
+				t.Fatalf("status row = %+v", row)
+			}
+		}
 	}
 }

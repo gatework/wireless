@@ -462,3 +462,28 @@ func TestCollectionDescribesThisAttempt(t *testing.T) {
 		t.Fatalf("partial: %+v, %v", res, err)
 	}
 }
+
+func TestPartialReceiptKeepsItsDimension(t *testing.T) {
+	t.Parallel()
+	for _, maxAge := range []time.Duration{0, time.Minute} {
+		targets := acs(1)
+		d := targets[0]
+		ctrl := newController(t)
+		ctrl.answers[h3c.CommandDot1X] = "unrecognized output"
+		st, err := snapshot.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dims := []evidence.Dimension{wireless.DimensionDot1X, wireless.DimensionClients}
+		res, err := workflow.Collect(t.Context(), workflow.CollectRequest{Targets: targets, Dimensions: dims, Vendor: h3c.New(h3c.Options{}), Store: st, MaxAge: maxAge, Dialer: &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ctrl}}, Now: func() time.Time { return t0 }})
+		if err != nil || len(res.Receipts) != 1 || res.Summary.Counts[batch.StateFailed] != 1 {
+			t.Fatalf("max age %s: %v %v", maxAge, res, err)
+		}
+		for _, dr := range res.Receipts[0].Dimensions {
+			want := res.Dimensions[d.ID][dr.Dimension].Status
+			if dr.Status != want || dr.Status.Complete() != (dr.Dimension == wireless.DimensionClients) {
+				t.Errorf("max age %s: %s parsed as %s, receipt says %s", maxAge, dr.Dimension, want, dr.Status)
+			}
+		}
+	}
+}
