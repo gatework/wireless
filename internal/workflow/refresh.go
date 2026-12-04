@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
@@ -191,6 +192,10 @@ func SnapshotFreshness(v Vendor, policy Policy, targets []device.Device, capture
 		}
 		receipt := ops.Receipt(d, v, dims, c, source, nil)
 		receipt.Stored = !c.Empty()
+		if c.Empty() {
+			receipt.Failure = failure.CodeIncomplete
+			f.Failure = receipt.Failure
+		}
 		f.Receipt = &receipt
 		result.Controllers = append(result.Controllers, ControllerFreshness{Host: host.String(), Freshness: f})
 	}

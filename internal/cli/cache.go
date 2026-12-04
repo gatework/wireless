@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
@@ -55,6 +57,15 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 		fresh.Controllers = slices.DeleteFunc(fresh.Controllers, func(c workflow.ControllerFreshness) bool {
 			return excluded[c.Host]
 		})
+	}
+	for i := range fresh.Controllers {
+		row := &fresh.Controllers[i]
+		if row.Receipt != nil && row.Receipt.Source == cache.SourceUnavailable {
+			if row.Receipt.Failure == "" {
+				row.Receipt.Failure = failure.CodeIncomplete
+			}
+			row.Failure = row.Receipt.Failure
+		}
 	}
 	a.fresh = &fresh
 	switch {

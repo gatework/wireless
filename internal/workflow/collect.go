@@ -115,7 +115,10 @@ func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store,
 		Workers: r.Workers, Timeout: r.Timeout, Events: r.Events, Now: r.Now, Notify: r.Notify,
 		OnCapture: observe,
-		OnReceipt: func(receipt cache.Receipt) { out.Receipts = append(out.Receipts, receipt) },
+		OnReceipt: func(receipt cache.Receipt) {
+			reconcileDecodedDimensions(&receipt, out.Dimensions[receipt.Device.ID])
+			out.Receipts = append(out.Receipts, receipt)
+		},
 	})
 	out.Summary = rep.Summary()
 	if err != nil {
@@ -275,6 +278,7 @@ func (out *Collected) recordController(v Vendor, dims []evidence.Dimension, fr c
 	if !c.Empty() {
 		out.Dimensions[fr.Device.ID] = summarize(v.Decode(c), dims)
 	}
+	reconcileDecodedDimensions(&receipt, out.Dimensions[fr.Device.ID])
 	for _, dim := range dims {
 		if receipt.Failure == "" && !out.Dimensions[fr.Device.ID][dim].Status.Complete() {
 			receipt.Failure = failure.CodeIncomplete
@@ -292,6 +296,17 @@ func (out *Collected) recordController(v Vendor, dims []evidence.Dimension, fr c
 	out.Summary.Counts[row.State]++
 	out.Summary.Devices = append(out.Summary.Devices, row)
 	return receipt
+}
+
+// reconcileDecodedDimensions retains transport failures and lowers a successful
+// probe to the coverage established by its domain decoder.
+func reconcileDecodedDimensions(receipt *cache.Receipt, decoded map[evidence.Dimension]DimensionSummary) {
+	for i := range receipt.Dimensions {
+		dim := &receipt.Dimensions[i]
+		if summary, ok := decoded[dim.Dimension]; ok && dim.Status.Complete() {
+			dim.Status = summary.Status
+		}
+	}
 }
 
 // sightings returns the hook that records a fresh client listing.
