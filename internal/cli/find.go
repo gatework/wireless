@@ -303,7 +303,7 @@ func (a *app) authCommand() *cobra.Command {
 // sessionFilter selects authentication sessions; zero fields match all.
 type sessionFilter struct {
 	method, user, ssid string
-	vlans              *set.Set[uint16]
+	vlans              set.Set[uint16]
 }
 
 func (f sessionFilter) match(s *wireless.AuthSession) bool {

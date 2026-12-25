@@ -689,9 +689,12 @@ func TestRoamReplaysEachAssociatedController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This lab has no configured timezone. Match the local wall clock
+	// used to parse the timezone-free device timestamps in roamtrack.txt.
+	recordedAt := time.Date(2016, 6, 14, 11, 13, 0, 0, time.Local)
 	writeTrack := func(c capture.Capture, ap string) {
 		t.Helper()
-		c.Outputs = []capture.Output{{Command: h3c.RoamTrackCommand(mac), RecordedAt: time.Date(2016, 6, 14, 11, 13, 0, 0, time.UTC), Raw: strings.NewReplacer("ap1", ap, "5250-0012-0411", mac.H3C()).Replace(string(raw))}}
+		c.Outputs = []capture.Output{{Command: h3c.RoamTrackCommand(mac), RecordedAt: recordedAt, Raw: strings.NewReplacer("ap1", ap, "5250-0012-0411", mac.H3C()).Replace(string(raw))}}
 		if _, e := st.Merge(t.Context(), c); e != nil {
 			t.Fatal(e)
 		}
