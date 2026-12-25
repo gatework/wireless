@@ -295,5 +295,7 @@ change --plan → change --show PLAN_ID → change --apply PLAN_ID --confirm PLA
 | SSH 会话、精确提示符、平台 `h3c_wireless`、原子写入 | net-connector |
 | 证据、规则引擎、采集与缓存、快照、变更计划与执行、日志与审计、凭据、清单、CLI 表格与确认 | netops |
 | 配置分段游标、字段标签表 | netops `parse` |
-| VLAN 列表过滤 | gatework/netops/set |
+| VLAN 列表过滤 | `github.com/gatework/netops/set` |
 | 东亚宽字符对齐 | netops `term` |
+
+`auth --vlan` 使用 `set.Set[uint16]`。过滤集合为空时保留全部会话，包括未上报授权 VLAN 的会话。集合非空时，先检查授权 VLAN 位于 1–4094，再判断集合成员关系。
