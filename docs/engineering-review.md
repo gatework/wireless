@@ -37,7 +37,7 @@
 - 根包的 `snapshotJoins` 在建索引时建立冲突行号、BSS 与模板索引。冲突记录按原采集顺序合并。巡检复用按控制器的终端视图，避免每个规则反复遍历全网。
 - `internal/workflow` 保留采集、处置和趋势用例，依赖最小读取接口。`adapter/observations` 使用 NetOps 版本化视图选取批次，再由 SDK 验证回显。`trend` 不依赖文件、数据库、连接器和厂商包。依赖方向由 `architecture.yaml` 检查。
 - 设置校验和加载共用默认值、模型覆盖与范围校验。未知字段和非法值在触发设备会话前失败。CLI 查询保留现有命令，认证和冲突的空结果统一为退出 1 和空数组。新增的字段应通过字段名读取。
-- `make scripted` 运行带标签的命令入口、bootstrap 和 CLI 测试包，覆盖健康规则持久化及模拟设备对话。独立门禁由 `make check` 关闭工作区解析。相邻 SDK 过渡验证见[开发说明](../development/README.md)。
+- `make scripted` 运行带标签的命令入口、bootstrap 和 CLI 测试包，覆盖健康规则持久化及模拟设备对话。独立门禁由 `make check` 关闭工作区解析。联调和独立构建使用同一套 SDK 适配代码。
 
 ### 基准与限制
 

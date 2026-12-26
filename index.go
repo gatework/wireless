@@ -172,7 +172,12 @@ func (ix *Index) add(s *Snapshot) {
 	}
 	for j := range s.AccessPoints.Facts {
 		ap := &s.AccessPoints.Facts[j]
-		ix.aps[apKey{i, ap.Name}] = ap
+		k := apKey{i, ap.Name}
+		if _, seen := ix.aps[k]; seen || ap.Name == "" {
+			ix.aps[k] = nil
+			continue
+		}
+		ix.aps[k] = ap
 	}
 	for j := range s.Clients.Facts {
 		c := &s.Clients.Facts[j]
@@ -201,7 +206,7 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 		Blocked:    slices.Clone(ix.blocked[stationKey{i, c.MAC}]),
 		Access:     c.Access(),
 	}
-	if ap, ok := ix.aps[apKey{i, c.APName}]; ok {
+	if ap := ix.aps[apKey{i, c.APName}]; ap != nil && (ap.ID == 0 || c.APID == 0 || ap.ID == c.APID) {
 		v.AP = ap
 		v.Radio, _ = ap.Radio(c.RadioID)
 	}

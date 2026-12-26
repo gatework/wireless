@@ -227,6 +227,20 @@ func TestLive_scopedClient(t *testing.T) {
 		len(doc.Result) != 1 || doc.Result[0].View.Client == nil || doc.Result[0].View.Client.Username != "alice" || doc.Result[0].View.RadioLoad.Clients != 1 {
 		t.Fatalf("station result: %+v %+v", r, doc.Result)
 	}
+	if !slices.ContainsFunc(r.Dimensions, func(d cache.DimensionReceipt) bool {
+		if d.Dimension != wireless.DimensionClients || !d.Status.Complete() || len(d.Commands) != 3 {
+			return false
+		}
+		for i, cmd := range []string{readStation, peers, track} {
+			c := d.Commands[i]
+			if c.Command != cmd || c.Failure != "" || !c.Digest.Valid() || c.ObservedAt.IsZero() || c.Source != cache.SourceCollected {
+				return false
+			}
+		}
+		return true
+	}) || len(doc.Freshness.Roaming) != 1 || doc.Freshness.Roaming[0].Records != 2 {
+		t.Fatalf("unverified supplemental observations: %+v", doc.Freshness)
+	}
 	saved := decode[[]panel](t, l.run(cli.ExitOK, nil, "client", stationMAC, "--offline"))
 	if receipt(t, saved.Freshness).Source != cache.SourceStored || len(saved.Result) != 1 ||
 		saved.Result[0].View.Client == nil || saved.Result[0].View.Client.MAC.H3C() != stationMAC {

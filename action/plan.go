@@ -1,5 +1,3 @@
-//go:build !netops_next
-
 package action
 
 import (
@@ -8,5 +6,9 @@ import (
 )
 
 func planForDevice(meta change.Meta, target device.Device, assumed State, c Change) (*change.Plan[State], error) {
-	return change.NewPlan(meta, target, assumed, change.Change[State](c), Fingerprint)
+	codec, err := Codec()
+	if err != nil {
+		return nil, err
+	}
+	return codec.NewPlan(meta, target, assumed, c)
 }

@@ -48,6 +48,8 @@ func OperationSchema(id, effect string) map[string]any {
 			APs      []apQualityRow `json:"aps"`
 			Policies []policyRow    `json:"policies"`
 		}]()
+	case "timeline":
+		return op.ResultSchemaFor[workflow.StationTimeline]()
 	case "trend":
 		return op.ResultSchemaFor[trend.Report]()
 	case "roam":

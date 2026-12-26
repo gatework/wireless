@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	op "github.com/gatework/netops/operator"
+	"github.com/gatework/netops/operator/replay"
 	domain "github.com/gatework/wireless/internal/cli"
 )
 
@@ -34,6 +35,7 @@ func routes() []op.Route {
 		{Path: "collect", Effect: "collect", Flags: "dimension parallel quiet max-age dry-run"},
 		{Path: "collect", Action: "preview", Effect: "read", Flags: "dimension parallel max-age", Fixed: []string{"--dry-run"}},
 		{Path: "health", Action: "collect", Effect: "collect", Flags: "fail-on detail max-age", Fixed: []string{"--collect"}},
+		{Path: "timeline", Operands: "target", Effect: "read", Flags: "since"},
 		{Path: "trend", Effect: "read", Flags: "group-by since top"},
 		{Path: "status", Effect: "read", Flags: "snapshot"},
 		{Path: "watch", Effect: "watch", Flags: "interval rounds"},
@@ -89,6 +91,8 @@ func catalog(s scope) []op.Operation {
 	for i := range items {
 		configure(&items[i], s)
 	}
+	items = append(items, replay.Operations(items, "wireless", s.environment, s.bound)...)
+	items = append(items, modelOperation(s))
 	if s.bound {
 		return managedAccess(items)
 	}

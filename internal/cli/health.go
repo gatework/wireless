@@ -43,19 +43,22 @@ func (a *app) healthCommand() *cobra.Command {
 				return err
 			}
 			var tracks []roam.Track
+			var report health.Report
 			if source == nil {
 				tracks, err = a.tracks(cmd.Context(), defaultSince, nil)
 				if err != nil {
 					return err
 				}
+				report, err = in.Run(cmd.Context(), ix, tracks)
+			} else {
+				report, err = in.RunCollected(cmd.Context(), ix)
 			}
-			report, err := in.Run(cmd.Context(), ix, tracks)
 			if err != nil {
 				return err
 			}
 			if source != nil {
 				report.CollectionID = source.id
-				if err := source.record(cmd.Context(), report); err != nil {
+				if err := source.record(cmd.Context(), report, in); err != nil {
 					return err
 				}
 			}

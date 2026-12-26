@@ -75,7 +75,7 @@ type app struct {
 	trackWindow   bool
 	journalTracks map[wireless.MAC]roam.Track
 	partialRead   error
-	changeSent    bool
+	delivery      *ncli.Delivery
 	fresh         *workflow.Freshness
 }
 
@@ -84,18 +84,11 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
-	out := ncli.CheckedWriter(env.Stdout)
-	output := term.NewCommandOutput(out)
+	delivery := ncli.NewDelivery(env.Stdout, env.Stderr)
+	output := delivery.Output
+	defer delivery.Finish(&exitCode)
 	env.Stdout = output
-	a := &app{env: env}
-	defer func() {
-		// Failure to deliver an execution receipt must not invite a retry.
-		undecided := exitCode == term.ExitUndecided
-		output.Finish(&exitCode)
-		if undecided || a.changeSent && out.Err() != nil {
-			exitCode = term.ExitUndecided
-		}
-	}()
+	a := &app{env: env, delivery: delivery}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	a.invocation = ncli.Configure(root)
 	root.SetArgs(args)
@@ -107,7 +100,7 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if errors.Is(err, errChangeUndecided) {
 		return term.ExitUndecided
 	}
-	if writeErr := out.Err(); writeErr != nil {
+	if writeErr := delivery.Err(); writeErr != nil {
 		fmt.Fprintln(env.Stderr, output.Diagnostic(ncli.ExitCode(writeErr), writeErr.Error()))
 		return ncli.ExitCode(writeErr)
 	}
@@ -192,10 +185,10 @@ func (a *app) root() *cobra.Command {
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
-		a.rfCommand(), a.roamCommand(), a.trendCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
+		a.rfCommand(), a.roamCommand(), a.trendCommand(), a.timelineCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
 	)
 	ncli.ApplySections(root,
-		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts"}},
+		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts", "timeline"}},
 		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam", "trend"}},
 		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status"}},
 		ncli.Section{ID: "changes", Title: "终端处置与黑名单：", Commands: []string{"change", "block"}},

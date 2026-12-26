@@ -3,7 +3,6 @@ package workflow_test
 import (
 	"context"
 	"errors"
-	"io"
 	"net/netip"
 	"path/filepath"
 	"sync/atomic"
@@ -115,9 +114,7 @@ func executeStationFault(t *testing.T, fault string, save bool) stationExecution
 	if err != nil {
 		t.Fatal(err)
 	}
-	if closer, ok := any(at).(io.Closer); ok {
-		t.Cleanup(func() { _ = closer.Close() })
-	}
+	t.Cleanup(func() { _ = at.Close() })
 	ac := newController(t)
 	port := &stationFaultPort{dialer: &dialer{acs: map[netip.Addr]*controller{ds[0].Mgmt: ac}}, fault: fault}
 	ctx = operator.Operation{}.WithDeviceAuthorization(ctx, func(string, device.Device) bool { return !port.revoked.Load() })
@@ -213,9 +210,7 @@ func TestStationReplayWithLostReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if closer, ok := any(next).(io.Closer); ok {
-		t.Cleanup(func() { _ = closer.Close() })
-	}
+	t.Cleanup(func() { _ = next.Close() })
 	sessions := x.port.opens
 	repeat, err := bootstrap.ExecuteStations(t.Context(), x.st, next, x.review, h3c.New(h3c.Options{}), x.port, nil, nil, "ops")
 	if !errors.Is(err, bootstrap.ErrStationPending) || x.port.opens != sessions || repeat.Previous != x.attempt.ID {

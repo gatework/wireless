@@ -1,6 +1,8 @@
 # Package layering (STANDARD.md ARC-1), checked by archcheck.
 declared:
   - ./operator
+  - ./observation
+  - ./controller
   - .
   - ./action
   - ./trend
@@ -23,11 +25,11 @@ rules:
     packages: [.]
     deny: [./...]
   - name: domain packages do not depend on application or transport
-    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./vendors/...]
+    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./controller/..., ./observation/..., ./vendors/...]
     deny: [./adapter/..., ./internal/..., github.com/gatework/net-connector/..., github.com/gatework/expect/..., github.com/spf13/..., golang.org/x/term/...]
     transitive: true
   - name: domain packages do no direct file or network IO
-    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./vendors/...]
+    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./controller/..., ./observation/..., ./vendors/...]
     deny: [os, io/fs, net, net/http/..., database/sql/..., path/filepath, syscall, golang.org/x/sys/...]
   - name: link quality and roaming models depend only on the root model
     packages: [./quality/..., ./roam/..., ./conflict/...]

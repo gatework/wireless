@@ -7,16 +7,18 @@ import (
 
 	"github.com/gatework/netops/assess"
 	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/environment"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/health"
 )
 
 type inspectedCollection struct {
 	id, root, name string
-	keys           map[string]string
+	members        map[string]inspectedMember
 	partial        bool
 }
 
@@ -43,7 +45,7 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 		return nil, nil, errors.Join(collectErr, errors.New("缺少本次采集记录"))
 	}
 	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
-	c := &inspectedCollection{id: result.CollectionID, root: layout.DataRoot(), name: layout.EnvironmentName(cfg.Environment), keys: map[string]string{}, partial: collectErr != nil}
+	c := &inspectedCollection{id: result.CollectionID, root: layout.DataRoot(), name: layout.EnvironmentName(cfg.Environment), members: map[string]inspectedMember{}, partial: collectErr != nil}
 	path, err := environment.Path(c.root, c.name)
 	if err != nil {
 		return nil, nil, err
@@ -56,7 +58,17 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 		if err != nil {
 			return nil, nil, err
 		}
-		c.keys[r.Device.Mgmt.String()] = key
+		host := r.Device.Mgmt.String()
+		if _, exists := c.members[host]; exists {
+			return nil, nil, errors.New("wireless: ambiguous assessment controller")
+		}
+		member := inspectedMember{key: key, dimensions: map[evidence.Dimension]witness{}}
+		for _, dim := range m.Receipt.Dimensions {
+			if id := observations.Source(&m, c.id, dim.Dimension); id != "" {
+				member.dimensions[dim.Dimension] = witness{id, dim.ObservedAt}
+			}
+		}
+		c.members[host] = member
 		capture := m.Capture
 		capture.Host = r.Device.Mgmt
 		c.partial = c.partial || r.Failure != ""
@@ -69,18 +81,47 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 	return wireless.NewIndex(snapshots...), c, nil
 }
 
-func (c *inspectedCollection) record(ctx context.Context, report health.Report) error {
+type witness struct {
+	id string
+	at time.Time
+}
+type inspectedMember struct {
+	key        string
+	dimensions map[evidence.Dimension]witness
+}
+
+// A multi-command rule is only as fresh as its oldest necessary witness.
+func (m inspectedMember) source(required []evidence.Dimension) witness {
+	var oldest witness
+	for _, dim := range required {
+		w, ok := m.dimensions[dim]
+		if !ok {
+			return witness{}
+		}
+		if oldest.id == "" || w.at.Before(oldest.at) {
+			oldest = w
+		}
+	}
+	return oldest
+}
+
+func (c *inspectedCollection) record(ctx context.Context, report health.Report, in *health.Inspector) error {
 	catalog, err := health.Catalog()
 	if err != nil {
 		return err
 	}
-	severities := map[assess.RuleID]assess.Severity{}
+	metas := map[assess.RuleID]assess.Meta{}
 	for _, rule := range catalog.Metas() {
-		severities[rule.ID] = rule.Severity
+		metas[rule.ID] = rule
 	}
 	var findings []environment.Finding
+	var objects []assess.Observation
 	for _, r := range report.Controllers {
-		key := c.keys[r.Controller.Host]
+		m := c.members[r.Controller.Host]
+		key := m.key
+		if key == "" {
+			return errors.New("wireless: missing assessment member")
+		}
 		observed := map[assess.RuleID]assess.Severity{}
 		for _, finding := range r.Assessment.Findings {
 			observed[finding.Rule] = max(observed[finding.Rule], finding.Severity)
@@ -95,10 +136,16 @@ func (c *inspectedCollection) record(ctx context.Context, report health.Report) 
 			}
 			severity := observed[outcome.Rule]
 			if severity == assess.SeverityUnset {
-				severity = severities[outcome.Rule]
+				severity = metas[outcome.Rule].Severity
 			}
+			src := m.source(metas[outcome.Rule].Requires)
+			base := assess.Observation{DeviceKey: key, Rule: string(outcome.Rule), Status: status, Severity: severity.String(), ObservationID: src.id, ObservedAt: src.at}
+			if outcome.State == assess.RuleRan && src.id == "" {
+				base.Status = "incomplete"
+			}
+			objects = append(objects, in.Outcomes(r, base)...)
 			findings = append(findings, environment.Finding{DeviceKey: key, Rule: string(outcome.Rule), Severity: severity.String(), Status: status})
 		}
 	}
-	return environment.PublishAssessment(ctx, c.root, c.name, c.id, findings)
+	return environment.PublishEvaluation(ctx, c.root, c.name, c.id, findings, objects)
 }

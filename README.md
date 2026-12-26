@@ -18,6 +18,8 @@
 
 模块路径 `github.com/gatework/wireless`，要求 Go 1.26+。[设计说明](docs/design.md)介绍领域模型和诊断依据。[工程审查](docs/engineering-review.md)列出风险、修正和回归验证。部署前请核对[上线、监控与回退说明](docs/production.md)。
 
+通过 MCP 按固定采集批次关联终端、AP 和认证会话，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
+
 ## 构建
 
 ```sh
@@ -69,6 +71,7 @@ wireless health                          # 全局巡检（按规则汇总；--de
 wireless rf --band 5g                    # 信道规划、终端质量最差的 AP、射频策略问题
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
+wireless timeline 0200-5e10-0001 --since 24h --json  # 跨批次关联、认证与冲突记录
 wireless watch --interval 2m             # 积累漫游轨迹
 wireless trend                           # 站点容量与体验，近 24 小时对比前 24 小时
 wireless trend --group-by ssid --since 6h --top 10 --json
@@ -113,6 +116,12 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 `wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
 ## 历史趋势和处置边界
+
+`timeline MAC` 仅读取已选环境的历史批次。终端关联与认证表有各自的采样时间和来源摘要。认证事件保留初始 VLAN 和授权 VLAN。采样中断、同批多个关联或 SSID 改变时不推断漫游。缺测或多处关联返回已知事件和退出码 1。
+
+`health --collect` 将规则汇总和对象证据原子写入本批次。私有环境库保留对象、策略摘要、观测时间及来源。未达到采样门槛、被替换或未再次观测到的对象不能据此认定恢复。
+
+`change --plan` 的 `selection.impact` 与每一步绑定，记录关联状态、已知静态黑名单、可逆性与预计影响。`change --show` 复现当时证据。评估不触发额外查询，缺少完整配置时会标为待回读。执行时仍要重新授权和核对控制器状态。
 
 `trend` 只读环境中已有的 collect/watch 记录。可按站点、SSID 或 AP 比较终端峰值、P95、弱覆盖、质量、忙碌、拥塞及漫游率。默认 watch 只有终端采样，缺少射频或对照窗口时返回已知指标、缺测原因和退出码 1。无分母时比率为 null。详见[指标口径与功能路线图](docs/operations-roadmap.md)。
 

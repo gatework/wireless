@@ -50,14 +50,15 @@ func SavePlans(ctx context.Context, root string, plans []*change.Plan[action.Sta
 
 // StationSelection preserves the exact lookup and the records that identified each station.
 type StationSelection struct {
-	Environment   string               `json:"environment,omitempty"`
-	Snapshot      string               `json:"snapshot,omitempty"`
-	Static        bool                 `json:"static_inventory,omitempty"`
-	Dynamic       []string             `json:"netdisco_controllers,omitempty"`
-	Inputs        []string             `json:"inputs"`
-	Targets       []wireless.Target    `json:"targets"`
-	Sources       []evidence.SourceRef `json:"sources,omitempty"`
-	UnknownOnline []string             `json:"unknown_online,omitempty"`
+	Environment   string                   `json:"environment,omitempty"`
+	Snapshot      string                   `json:"snapshot,omitempty"`
+	Static        bool                     `json:"static_inventory,omitempty"`
+	Dynamic       []string                 `json:"netdisco_controllers,omitempty"`
+	Inputs        []string                 `json:"inputs"`
+	Targets       []wireless.Target        `json:"targets"`
+	Sources       []evidence.SourceRef     `json:"sources,omitempty"`
+	UnknownOnline []string                 `json:"unknown_online,omitempty"`
+	Impact        []workflow.StationImpact `json:"impact,omitempty"`
 }
 
 // StationSelection binds the reviewed evidence to the inventory that supplied
@@ -236,9 +237,6 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 		Authorize: stationAuthorization(ctx), Recheck: rep.Previous != "",
 		Leases: locks, Holder: lease.Holder{Tool: "wireless", Actor: actor, Purpose: a.ID},
 		Plans: review.Plans, Renderer: rd, Dialer: d, Save: review.Save, Now: now,
-	}
-	if d != nil && !req.Recheck && req.Authorize != nil {
-		req.Dialer = stationWriteDialer{Dialer: d, authorize: req.Authorize}
 	}
 	if _, err := st.WriteJSON(ctx, attemptFile(a, "report.json"), rep); err != nil {
 		return rep, err

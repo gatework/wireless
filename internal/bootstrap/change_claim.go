@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"io"
 	"path/filepath"
 
 	"github.com/gatework/netops/store"
@@ -102,9 +101,7 @@ func claimStation(ctx context.Context, st *store.Store, a *journal.Attempt, revi
 	if err != nil {
 		return claim.Execution, errors.Join(ErrStationPending, err)
 	}
-	if closer, ok := any(prior).(io.Closer); ok {
-		defer closer.Close()
-	}
+	defer prior.Close()
 	report, err := ReadAttempt(ctx, st, prior, review)
 	if err != nil || !report.Finished || len(report.Outcomes) != len(review.Plans) {
 		return claim.Execution, errors.Join(ErrStationPending, err)

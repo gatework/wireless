@@ -93,12 +93,22 @@ func (s *Snapshot) Config() (*Configuration, bool) {
 
 // AccessPoint returns the AP with the given name.
 func (s *Snapshot) AccessPoint(name string) (*AccessPoint, bool) {
-	for i := range s.AccessPoints.Facts {
-		if s.AccessPoints.Facts[i].Name == name {
-			return &s.AccessPoints.Facts[i], true
+	return uniqueBy(s.AccessPoints.Facts, name, func(a *AccessPoint) string { return a.Name })
+}
+
+func uniqueBy[T any, K comparable](rows []T, key K, id func(*T) K) (*T, bool) {
+	var zero K
+	var match *T
+	for i := range rows {
+		if id(&rows[i]) != key {
+			continue
 		}
+		if match != nil || key == zero {
+			return nil, false
+		}
+		match = &rows[i]
 	}
-	return nil, false
+	return match, match != nil
 }
 
 // Sessions returns both authenticators' sessions.
@@ -147,4 +157,40 @@ func (s *Snapshot) ConflictTime() time.Time {
 		return s.Conflicts.ObservedAt
 	}
 	return s.CollectedAt
+}
+
+// AmbiguousIdentity reports a missing or repeated join key in a table.
+// Do not turn an ambiguous join key into a unique station or AP location.
+func (s *Snapshot) AmbiguousIdentity(dim evidence.Dimension) bool {
+	switch dim {
+	case DimensionAccessPoints:
+		for _, ap := range s.AccessPoints.Facts {
+			if ambiguous(ap.Radios, func(r Radio) int { return r.ID }) {
+				return true
+			}
+		}
+		return ambiguous(s.AccessPoints.Facts, func(a AccessPoint) string { return a.Name })
+	case DimensionClients:
+		return ambiguous(s.Clients.Facts, func(c Client) MAC { return c.MAC })
+	case DimensionDot1X, DimensionMAC:
+		sessions := s.Dot1X.Facts
+		if dim == DimensionMAC {
+			sessions = s.MAC.Facts
+		}
+		return ambiguous(sessions, func(a AuthSession) MAC { return a.MAC })
+	}
+	return true
+}
+
+func ambiguous[T any, K comparable](rows []T, key func(T) K) bool {
+	var zero K
+	seen := make(map[K]bool, len(rows))
+	for _, r := range rows {
+		k := key(r)
+		if k == zero || seen[k] {
+			return true
+		}
+		seen[k] = true
+	}
+	return false
 }

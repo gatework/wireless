@@ -317,3 +317,26 @@ var trendWords = map[string]string{
 	"missing_controller": "部分 AC 未采到", "collection_failed": "采集失败", "incomplete_dimension": "维度不完整",
 	"missing_command": "回显缺失", "incomplete_aps": "AP 表不完整", "incomplete_clients": "终端表不完整", "ambiguous_station": "多处关联",
 }
+
+const (
+	shortTimeline        = "回看单个 MAC 的关联、认证、漫游和地址冲突记录"
+	exampleTimeline      = "  wireless timeline 0200-5e10-0001 --since 24h --json"
+	flagTimelineSince    = "从现在向前回看的时长，如 1h、24h"
+	errTimelineSource    = "终端时间线仅读取采集历史，不能使用 --live 或 --snapshot"
+	msgTimelineEmpty     = "所选时段与控制器中没有该 MAC 的观测记录。\n"
+	msgTimelineAmbiguous = "多条关联，无法判定漫游"
+)
+
+var headStationTimeline = []string{"采样时间", "AC", "事件", "数据表", "AP", "SSID", "地址", "IPv6", "VLAN", "授权 VLAN", "说明"}
+var timelineWords = map[string]string{
+	"association": "关联", "authentication": "认证", "ip_conflict": "地址冲突", "gap": "缺测",
+	"roam": "漫游", "inter_ac_roam": "跨 AC 漫游", "reassoc": "重新关联",
+}
+
+const headImpact = "采样状态与预计影响（执行前复核）"
+
+var impactWords = map[string]string{
+	"associated": "已关联", "not_seen": "未见关联", "unknown": "关联未知",
+	"recheck": "待回读", "disconnect": "断开连接", "already_satisfied": "已满足",
+	"add_static_entry": "加入静态黑名单", "remove_static_entry": "移出静态黑名单",
+}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/trend"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -38,5 +39,32 @@ func TestLive_historyOnlyTrend(t *testing.T) {
 	empty := decode[trend.Report](t, l.run(cli.ExitIncomplete, nil, "trend", "--select", "site=elsewhere"))
 	if empty.Result.Total != 0 {
 		t.Fatal("empty selection widened to all devices")
+	}
+}
+
+func TestTimelineReplaysOneMACWithoutDialing(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")
+	raw := l.run(cli.ExitOK, nil, "timeline", stationMAC, "--since", "24h")
+	r := decode[workflow.StationTimeline](t, raw).Result
+	var association, auth bool
+	for _, event := range r.Events {
+		if event.Collection == "" || event.DeviceKey == "" || event.ObservedAt.IsZero() {
+			t.Fatalf("missing evidence: %+v", event)
+		}
+		switch event.Kind {
+		case "association":
+			association = event.AP == "AP-1F-01" && event.VLAN == 100
+		case "authentication":
+			auth = auth || event.AuthorizedVLAN == 120
+		}
+	}
+	if !association || !auth || r.Incomplete {
+		t.Fatalf("expected association and authorized VLAN: %s", raw)
+	}
+	empty := decode[workflow.StationTimeline](t, l.run(cli.ExitIncomplete, nil, "timeline", stationMAC, "--select", "site=elsewhere"))
+	if len(empty.Result.Events) != 0 {
+		t.Fatal("empty selection widened to all controllers")
 	}
 }

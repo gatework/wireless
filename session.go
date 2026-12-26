@@ -28,6 +28,11 @@ type AuthSession struct {
 	ACL            string `json:"acl,omitempty"`
 	UserProfile    string `json:"user_profile,omitempty"`
 
+	// A saved association may bind this session to its own command receipt.
+	// This sample time is independent of the client table and OnlineSince.
+	ObservedAt    time.Time `json:"observed_at,omitzero"`
+	ObservationID string    `json:"observation_id,omitempty"`
+
 	// OnlineSince is the authentication time in the controller's clock.
 	OnlineSince time.Time     `json:"online_since,omitzero"`
 	Online      time.Duration `json:"online_ns,omitempty"`

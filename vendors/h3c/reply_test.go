@@ -171,3 +171,21 @@ return`
 		t.Fatal("configuration crossed a section boundary")
 	}
 }
+
+func TestConflictingAPAndBindingEvidence(t *testing.T) {
+	t.Parallel()
+	s := reply(h3c.CommandAccessPoints, "Total number of APs: 2\nAP name : lab\nAP ID : 1\nAP name : lab\nAP ID : 2\n", "")
+	if s.AccessPoints.Status != evidence.StatusPartial || !s.AmbiguousIdentity(wireless.DimensionAccessPoints) {
+		t.Fatal("duplicate AP names were accepted")
+	}
+	for _, text := range []string{
+		"wlan ap lab model A\n radio 1\n  service-template staff vlan 4095",
+		"wlan ap lab model A\n#\nwlan ap lab model B",
+		"wlan ap-group west\n ap lab\n#\nwlan ap-group east\n ap lab",
+	} {
+		got := reply(h3c.CommandConfiguration, "#\n"+text+"\n#\nreturn", "")
+		if got.Configuration.Status.Complete() {
+			t.Fatal("unverified configuration accepted")
+		}
+	}
+}

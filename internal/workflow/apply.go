@@ -72,7 +72,7 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 		first, _ := action.Of(ready[0])
 		save := !r.Recheck && r.Save && first.Action != action.KindKick
 		rep, err := ops.Deploy(ctx, ops.DeployRequest[action.State]{
-			Authorize: r.Authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
+			Authorize: r.Authorize, Reauthorize: r.Authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
 			Strategy: rollout.Strategy{WaveSize: min(len(round), batch.MaxWorkers), MaxFailures: len(round)},
 			Mode:     mode, Save: save, Now: r.Now,
 		})

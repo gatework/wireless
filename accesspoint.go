@@ -57,12 +57,7 @@ func (a *AccessPoint) EchoLoss() float64 {
 
 // Radio returns the radio with the given ID.
 func (a *AccessPoint) Radio(id int) (*Radio, bool) {
-	for i := range a.Radios {
-		if a.Radios[i].ID == id {
-			return &a.Radios[i], true
-		}
-	}
-	return nil, false
+	return uniqueBy(a.Radios, id, func(r *Radio) int { return r.ID })
 }
 
 // Radio is one AP radio.

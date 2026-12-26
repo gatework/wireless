@@ -40,37 +40,10 @@ func (a *app) trendCommand() *cobra.Command {
 }
 
 func (a *app) runTrend(ctx context.Context, opts trend.Options) error {
-	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
+	cfg, h, expected, err := a.history(ctx)
 	if err != nil {
 		return err
 	}
-	targets, err := a.targets(ctx, cfg)
-	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-		return err
-	}
-	if a.selected != nil && len(targets) == 0 {
-		targets = []device.Device{}
-	}
-	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
-	var path string
-	if layout.DataRoot() != "" {
-		path, err = environment.Path(layout.DataRoot(), layout.EnvironmentName(cfg.Environment))
-		if err != nil {
-			return err
-		}
-	}
-	expected := make(map[string]bool, len(targets))
-	for _, d := range targets {
-		expected[d.ID] = true
-	}
-	h := observations.History{Path: path, Targets: targets, Accept: func(d device.Device, prompt string) bool {
-		name := sysnameOf(prompt)
-		if a.selector.Excludes(d, name) {
-			delete(expected, d.ID)
-			return false
-		}
-		return targets != nil || a.selector.MatchNames(d, name)
-	}}
 	opts.Sites, opts.Quality, opts.Roaming = cfg.Sites, cfg.Models.Quality, cfg.Models.Roaming
 	report, err := workflow.Trend(ctx, h, cfg.Vendor(), opts, expected)
 	if err != nil {
@@ -138,4 +111,40 @@ func (a *app) renderTrend(r trend.Report) error {
 	}
 	a.printf(msgTrendFoot, len(r.Groups), r.Total)
 	return nil
+}
+
+// history applies the same offline selection to all cross-batch reads.
+func (a *app) history(ctx context.Context) (*bootstrap.Config, observations.History, map[string]bool, error) {
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
+	if err != nil {
+		return nil, observations.History{}, nil, err
+	}
+	targets, err := a.targets(ctx, cfg)
+	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+		return nil, observations.History{}, nil, err
+	}
+	if a.selected != nil && len(targets) == 0 {
+		targets = []device.Device{}
+	}
+	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
+	var path string
+	if layout.DataRoot() != "" {
+		path, err = environment.Path(layout.DataRoot(), layout.EnvironmentName(cfg.Environment))
+		if err != nil {
+			return nil, observations.History{}, nil, err
+		}
+	}
+	expected := make(map[string]bool, len(targets))
+	for _, d := range targets {
+		expected[d.ID] = true
+	}
+	h := observations.History{Path: path, Targets: targets, Accept: func(d device.Device, prompt string) bool {
+		name := sysnameOf(prompt)
+		if a.selector.Excludes(d, name) {
+			delete(expected, d.ID)
+			return false
+		}
+		return targets != nil || a.selector.MatchNames(d, name)
+	}}
+	return cfg, h, expected, nil
 }

@@ -62,7 +62,13 @@ func parseAccessPoints(ctx context.Context, o capture.Output) (evidence.Observat
 		aps = append(aps, ap)
 	}
 	p.declared.check(p.sc, len(p.aps))
-	return observe(wireless.DimensionAccessPoints, reply, aps), p.capacity()
+	table := observe(wireless.DimensionAccessPoints, reply, aps)
+	snap := wireless.Snapshot{AccessPoints: table}
+	if snap.AmbiguousIdentity(wireless.DimensionAccessPoints) {
+		p.sc.Issue("ambiguous_identity", 0)
+		table = observe(wireless.DimensionAccessPoints, reply, aps)
+	}
+	return table, p.capacity()
 }
 
 func (p *apParser) line(e entry) {

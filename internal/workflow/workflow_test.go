@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -337,9 +336,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if closer, ok := any(a).(io.Closer); ok {
-				t.Cleanup(func() { _ = closer.Close() })
-			}
+			t.Cleanup(func() { _ = a.Close() })
 			st, err := store.OpenExisting(root)
 			if err != nil {
 				t.Fatal(err)
@@ -352,9 +349,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if closer, ok := any(at).(io.Closer); ok {
-				t.Cleanup(func() { _ = closer.Close() })
-			}
+			t.Cleanup(func() { _ = at.Close() })
 			shown, err := bootstrap.ReadAttempt(ctx, st, at, review)
 			if err != nil {
 				t.Fatal(err)
@@ -383,9 +378,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil || second.ID == at.ID {
 				t.Fatal(second, err)
 			}
-			if closer, ok := any(second).(io.Closer); ok {
-				t.Cleanup(func() { _ = closer.Close() })
-			}
+			t.Cleanup(func() { _ = second.Close() })
 			if _, ok, err := bootstrap.VerifyAttempt(ctx, st, second, review, v, f); err != nil || ok {
 				t.Fatal("empty attempt inherited prior evidence", err)
 			}
