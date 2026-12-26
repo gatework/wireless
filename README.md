@@ -176,3 +176,9 @@ for _, view := range ix.Find(q).Clients {
 `wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
 
 用 `wireless settings import FILE --dry-run` 预览默认位置，去掉 `--dry-run` 即可导入。默认位置的符号链接引用源文件，配置中的相对路径和相邻凭据继续从源目录读取。重复导入同一文件可直接成功，替换其他已有设置需加 `--replace`。
+
+## 在固定批次中重建观测
+
+使用统一 CLI 的 `netops evidence wireless.reproject --environment lab --collection-id ID --device-key KEY --json`，或调用完整 MCP 目录的 `wireless_reproject`。从同一领域的成员页取得设备键。可查询 `bindings`（默认）、`aps`。通过 `table` 选择表，使用 `limit` 和 `offset` 分页。
+
+本次查询在内存中从逐命令证明重新解析，不覆盖已保存的私有投影。结果包含解析契约 `wireless.observation/1` 及可核对的原观测引用。请同时查看缺口。证据不足时，空行集不能证明设备没有对应对象。新采集必须另行调用 `wireless.refresh` 并给出 `select`。

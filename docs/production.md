@@ -22,7 +22,7 @@ python3 scripts/package.py v0.18.0-rc.1 --ref HEAD
 (cd dist/v0.18.0-rc.1 && shasum -a 256 -c SHA256SUMS)
 ```
 
-工具在 `dist/<版本>` 生成 Linux 和 macOS 的 amd64、arm64 包及校验清单。核对构建输出中的提交 ID。解压后以 `./wireless --version` 确认实际版本。构建不会自动推送、发布或安装。保留上一版二进制及校验清单。
+工具在 `dist/<版本>` 生成 macOS arm64、Linux amd64 和 Linux arm64 包及校验清单。核对构建输出中的提交 ID。解压后以 `./wireless --version` 确认实际版本。构建不会自动推送、发布或安装。保留上一版二进制及校验清单。
 
 ## 服务与存储
 

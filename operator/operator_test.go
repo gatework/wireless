@@ -36,7 +36,7 @@ func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
 	bound := OperationsForEnvironment("lab", t.TempDir())
 	open := Operations()
-	replaytest.Catalog(t, open, bound, 48)
+	replaytest.Catalog(t, open, bound, 49)
 	for _, item := range bound {
 		fields, _ := item.InputSchema["properties"].(map[string]any)
 		for _, name := range []string{"environment", "settings", "env-file", "cache-dir", "journal", "live", "output", "offline", "confirm"} {

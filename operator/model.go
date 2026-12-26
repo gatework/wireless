@@ -205,6 +205,14 @@ func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, 
 	return ctx.Err()
 }
 
+// Controller extensions are free text. Only established AP states are public.
+func publicAPState(state wireless.APState) string {
+	if state == wireless.APRun || state == wireless.APIdle {
+		return string(state)
+	}
+	return "unknown"
+}
+
 func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
 	for _, ap := range s.AccessPoints.Facts {
 		if err := ctx.Err(); err != nil {
@@ -217,10 +225,7 @@ func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, b
 		}
 		if req.Table == "aps" {
 			row.IPv4, row.IPv6 = wireless.AssociationAddress(ap.IP, 32), wireless.AssociationAddress(ap.IP, 128)
-			row.APState = "unknown"
-			if ap.State == wireless.APRun || ap.State == wireless.APIdle {
-				row.APState = string(ap.State)
-			}
+			row.APState = publicAPState(ap.State)
 			page.Add(req, row)
 			continue
 		}

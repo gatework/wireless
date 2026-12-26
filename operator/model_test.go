@@ -217,3 +217,35 @@ func TestModelRejectsAmbiguousRadio(t *testing.T) {
 		t.Fatalf("duplicate radio returned: %+v, %v", page, err)
 	}
 }
+
+func TestReproject(t *testing.T) {
+	replaytest.Reproject(t, radioRequest(t), OperationsForEnvironment("lab", t.TempDir()), "should-not-leak")
+}
+
+func TestReprojectAPStateDoesNotDiscloseControllerText(t *testing.T) {
+	req := radioRequest(t)
+	out := &req.Member.Capture.Outputs[1]
+	out.Raw = strings.Replace(out.Raw, ": Run", ": PRIVATE_STATE", 1)
+	for i := range req.Member.Receipt.Dimensions {
+		d := &req.Member.Receipt.Dimensions[i]
+		if d.Dimension == wireless.DimensionAccessPoints {
+			d.Commands[0].Digest = out.Digest()
+		}
+	}
+	replaytest.Publish(t, req)
+	registry, err := op.NewRegistry(OperationsForEnvironment(req.Ref.Environment, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"collection_id": req.Ref.ID, "device_key": req.DeviceKey, "table": "aps"}
+	for _, tc := range []struct{ id, field string }{{"wireless.model", "ap_state"}, {"wireless.reproject", "state"}} {
+		doc, err := registry.Call(t.Context(), tc.id, args, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(doc)
+		if err != nil || strings.Contains(string(body), "PRIVATE_STATE") || !strings.Contains(string(body), `"`+tc.field+`":"unknown"`) || !strings.Contains(string(body), `"`+tc.field+`":"Idle"`) {
+			t.Fatalf("%s exposed an unverified state or dropped a valid AP", tc.id)
+		}
+	}
+}

@@ -92,7 +92,7 @@ func catalog(s scope) []op.Operation {
 		configure(&items[i], s)
 	}
 	items = append(items, replay.Operations(items, "wireless", s.environment, s.bound)...)
-	items = append(items, modelOperation(s))
+	items = append(items, modelOperation(s), reprojectOperation(s))
 	if s.bound {
 		return managedAccess(items)
 	}

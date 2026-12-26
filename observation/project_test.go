@@ -32,12 +32,12 @@ func TestWirelessObservationProjection(t *testing.T) {
 		{At: at, Successful: true, Dimensions: map[evidence.Dimension]evidence.Status{"clients": evidence.StatusComplete}},
 		{At: at.Add(-time.Hour), Successful: true, Dimensions: map[evidence.Dimension]evidence.Status{"access_points": evidence.StatusComplete}},
 	}
-	if err := p.Validate(c.Host, steps); err != nil {
+	if err := p.ValidateContext(t.Context(), c.Host, steps); err != nil {
 		t.Fatal(err)
 	}
 	c.Outputs = append(c.Outputs, c.Outputs[0])
 	p, err = Project(t.Context(), c)
-	if err != nil || p.Steps["clients"] != 3 || p.Validate(c.Host, steps) == nil {
+	if err != nil || p.Steps["clients"] != 3 || p.ValidateContext(t.Context(), c.Host, steps) == nil {
 		t.Fatal("duplicate command lost receipt position")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
