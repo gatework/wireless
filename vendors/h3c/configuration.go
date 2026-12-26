@@ -50,7 +50,11 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 	if r.rejected || r.sc.Status(true) == evidence.StatusFailed {
 		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
 	}
-	admission := comware.DecodeWLAN(content)
+	admission, err := comware.DecodeWLAN(ctx, content)
+	if err != nil {
+		r.inputError(err)
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
+	}
 	if !admission.Complete {
 		complete = false
 		if admission.IssueLine > 0 {

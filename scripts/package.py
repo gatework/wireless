@@ -64,17 +64,16 @@ def main():
         sums = []
         binary = work / "wireless"
         flags = "-s -w -X github.com/gatework/netops/cli.releaseVersion=" + args.version
-        for system in ("darwin", "linux"):
-            for arch in ("amd64", "arm64"):
-                env = dict(os.environ, GOWORK="off", GOFLAGS="-mod=readonly", GOTOOLCHAIN="local",
-                           CGO_ENABLED="0", GOOS=system, GOARCH=arch, GOAMD64="v1", GOARM64="v8.0")
-                subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", flags,
-                                "-o", str(binary), "./cmd/wireless"], cwd=source, env=env, check=True)
-                name = f"wireless_{args.version}_{system}_{arch}.tar.gz"
-                archive(source, binary, assets / name, timestamp)
-                digest = hashlib.sha256((assets / name).read_bytes()).hexdigest()
-                sums.append(f"{digest}  {name}\n")
-                print(name, flush=True)
+        for system, arch in (("darwin", "arm64"), ("linux", "amd64"), ("linux", "arm64")):
+            env = dict(os.environ, GOWORK="off", GOFLAGS="-mod=readonly", GOTOOLCHAIN="local",
+                       CGO_ENABLED="0", GOOS=system, GOARCH=arch, GOAMD64="v1", GOARM64="v8.0")
+            subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", flags,
+                            "-o", str(binary), "./cmd/wireless"], cwd=source, env=env, check=True)
+            name = f"wireless_{args.version}_{system}_{arch}.tar.gz"
+            archive(source, binary, assets / name, timestamp)
+            digest = hashlib.sha256((assets / name).read_bytes()).hexdigest()
+            sums.append(f"{digest}  {name}\n")
+            print(name, flush=True)
         (assets / "SHA256SUMS").write_text("".join(sums), encoding="ascii")
         assets.rename(dest)
 

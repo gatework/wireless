@@ -280,3 +280,18 @@ func TestRepeatedTemplateInvalidatesConfigurationCoverage(t *testing.T) {
 		t.Fatalf("repeated template established complete evidence: %+v", s.Configuration)
 	}
 }
+
+func TestIncompletePortalDirectiveBlocksNegativeEvidence(t *testing.T) {
+	t.Parallel()
+	for _, directive := range []string{"portal domain", "portal apply web-server"} {
+		o := capture.Output{Command: h3c.CommandConfiguration, RecordedAt: recordedAt, Raw: "#\nwlan service-template staff\n portal enable\n " + directive + "\n#\nreturn\n"}
+		s, err := h3c.New(h3c.Options{}).DecodeContext(t.Context(), capture.Capture{Outputs: []capture.Output{o}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, ok := s.Config()
+		if !ok || s.Configuration.Status != evidence.StatusPartial || cfg.StaticBlacklist != nil {
+			t.Fatalf("%s produced complete or negative evidence", directive)
+		}
+	}
+}
