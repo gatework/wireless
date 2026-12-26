@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/expect/record"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
@@ -121,15 +120,15 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 	}
 	o := bootstrap.Options{ConfigPath: cfg}
 	c := load(o)
-	if c.CacheDir != filepath.Join(dir, "captures") || c.PolicyPath != filepath.Join(dir, "policy.yml") || c.JournalDir != filepath.Join(dir, "actions") || c.SSH.KnownHosts != filepath.Join(dir, "hosts") {
+	if c.CacheDir != bootstrap.DataPath(filepath.Join(dir, "captures")) || c.PolicyPath != filepath.Join(dir, "policy.yml") || c.JournalDir != bootstrap.DataPath(filepath.Join(dir, "actions")) || c.SSH.KnownHosts != filepath.Join(dir, "hosts") {
 		t.Fatal("YAML paths did not resolve beside settings")
 	}
 	write(t, filepath.Join(dir, ".env"), "WIRELESS_CACHE=from-dotenv\n", 0600)
-	if got := load(o).CacheDir; got != "from-dotenv" {
+	if got := load(o).CacheDir; got != bootstrap.DataPath("from-dotenv") {
 		t.Fatal(got)
 	}
 	o.Environ = []string{"WIRELESS_CACHE=from-process"}
-	if got := load(o).CacheDir; got != "from-process" {
+	if got := load(o).CacheDir; got != bootstrap.DataPath("from-process") {
 		t.Fatal(got)
 	}
 	legacy := filepath.Join(home, ".local", "share", "wireless")
@@ -145,7 +144,7 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(home, ".gatework", ".env"), "WIRELESS_CACHE=home-dotenv\n", 0600)
-	if got := load(bootstrap.Options{}).CacheDir; got != "home-dotenv" {
+	if got := load(bootstrap.Options{}).CacheDir; got != bootstrap.DataPath("home-dotenv") {
 		t.Fatal(got)
 	}
 	if got := load(o).CacheDir; got != filepath.Join(current, "cache") {
@@ -219,14 +218,14 @@ func TestLiveRecorderUsesMergedEnvironment(t *testing.T) {
 		_, err = cfg.Dialer(t.Context())
 		return err
 	}
-	if err := dial(); !errors.Is(err, record.ErrConfig) {
+	if err := dial(); !errors.Is(err, errRecordingConfig) {
 		t.Fatalf("dialer error = %v", err)
 	}
-	options.Recorder = record.Disabled()
+	options.DisableRecording = true
 	if err := dial(); err != nil {
 		t.Fatal(err)
 	}
-	options.Recorder = nil
+	options.DisableRecording = false
 	options.Environ = []string{"EXPECT_RECORD=off"}
 	if err := dial(); err != nil {
 		t.Fatal(err)

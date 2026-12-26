@@ -49,6 +49,7 @@ type Cause string
 const (
 	CauseNone         Cause = ""
 	CauseWeakSignal   Cause = "weak_signal"
+	CauseBusy         Cause = "busy_airtime"
 	CauseCongestion   Cause = "congestion"
 	CauseInterference Cause = "interference"
 	CauseNoise        Cause = "noise"
@@ -113,39 +114,63 @@ type Score struct {
 
 // Assess scores a link. A link whose RSSI is unknown is not scored.
 func (p Profile) Assess(in Input) Score {
-	if in.RSSI <= 0 {
+	factors := make(map[Factor]float64)
+	total, grade := p.rate(in, factors)
+	if grade == GradeUnknown {
 		return Score{Factors: map[Factor]int{}}
 	}
-	factors := map[Factor]float64{FactorSignal: p.Signal.Score(float64(in.RSSI))}
-	if in.Rate > 0 && in.MaxRate > 0 {
-		factors[FactorEfficiency] = p.Efficiency.Score(in.Rate / in.MaxRate)
+	out := Score{Total: total, Grade: grade, Factors: make(map[Factor]int, len(factors))}
+	for f, s := range factors {
+		out.Factors[f] = int(math.Round(s))
 	}
-	if in.UsageKnown {
-		factors[FactorAirtime] = p.Airtime.Score(float64(in.Usage))
+	if grade != GradeExcellent {
+		out.Cause = p.cause(in, factors)
 	}
-	if in.NoiseFloor != 0 {
-		factors[FactorNoise] = p.Noise.Score(float64(in.NoiseFloor))
-	}
-	if in.Clients > 0 {
-		factors[FactorLoad] = p.Load.Score(float64(in.Clients))
+	return out
+}
+
+// Rating returns the same total and grade as Assess without constructing
+// a diagnostic breakdown for each observation in an aggregate.
+func (p Profile) Rating(in Input) (int, Grade) {
+	return p.rate(in, nil)
+}
+
+func (p Profile) rate(in Input, factors map[Factor]float64) (int, Grade) {
+	if in.RSSI <= 0 {
+		return 0, GradeUnknown
 	}
 	var sum, weights float64
 	limit := 100.0
-	for f, s := range factors {
+	add := func(f Factor, s float64) {
+		if factors != nil {
+			factors[f] = s
+		}
 		sum += s * p.Weights[f]
 		weights += p.Weights[f]
 		limit = min(limit, s+p.Slack[f])
 	}
+	// Accumulate in report order so rounding is independent of map order.
+	add(FactorSignal, p.Signal.Score(float64(in.RSSI)))
+	if in.Rate > 0 && in.MaxRate > 0 {
+		add(FactorEfficiency, p.Efficiency.Score(in.Rate/in.MaxRate))
+	}
+	if in.UsageKnown && in.Usage >= 0 && in.Usage <= 100 {
+		add(FactorAirtime, p.Airtime.Score(float64(in.Usage)))
+	}
+	if in.NoiseFloor >= -110 && in.NoiseFloor <= -60 {
+		add(FactorNoise, p.Noise.Score(float64(in.NoiseFloor)))
+	}
+	if in.Clients > 0 {
+		add(FactorLoad, p.Load.Score(float64(in.Clients)))
+	}
+	// Decimal calibration weights can place exact half-points one ULP below the boundary.
 	total := min(sum/weights, limit)
-	out := Score{Total: int(math.Round(total)), Factors: make(map[Factor]int, len(factors))}
-	for f, s := range factors {
-		out.Factors[f] = int(math.Round(s))
+	if !finite(total) {
+		return 0, GradeUnknown
 	}
-	out.Grade = p.grade(out.Total)
-	if out.Grade != GradeExcellent {
-		out.Cause = p.cause(in, factors)
-	}
-	return out
+	total = math.Round(total*1e10) / 1e10
+	value := int(math.Round(total))
+	return value, p.grade(value)
 }
 
 func (p Profile) grade(total int) Grade {
@@ -177,6 +202,9 @@ func (p Profile) cause(in Input, factors map[Factor]float64) Cause {
 	case FactorSignal:
 		return CauseWeakSignal
 	case FactorAirtime:
+		if in.Clients <= 0 {
+			return CauseBusy
+		}
 		if in.Clients >= p.BusyClients {
 			return CauseCongestion
 		}

@@ -9,7 +9,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 		{Effect: "collect", Permission: "online_read", Scope: "inventory", Names: "lookup.live ap.live auth.live block.list.live client.live conflicts.live find.live health.live rf.live roam.live summary.live"},
 		{Effect: "operator_cli", Permission: "operator_cli", Scope: "environment", Names: "cache.prune change.apply settings.import"},
 		{Effect: "plan", Permission: "plan", Scope: "environment", Names: "change.plan"},
-		{Effect: "read", Permission: "read", Scope: "environment", Names: "lookup ap auth block.list cache.status client collect.preview conflicts find health rf roam snapshot.list status summary"},
+		{Effect: "read", Permission: "read", Scope: "environment", Names: "lookup ap auth block.list cache.status client collect.preview conflicts find health rf roam snapshot.list status summary trend"},
 		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "cache.import.preview change.show settings.import.preview settings.show settings.validate snapshot.show"},
 		{Effect: "verify", Permission: "verify", Scope: "receipt", Names: "change.verify"},
 		{Effect: "watch", Permission: "watch+collect", Scope: "environment", Names: "watch"},

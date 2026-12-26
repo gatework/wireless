@@ -3,6 +3,7 @@ package h3c
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,21 +24,52 @@ var timezone = regexp.MustCompile(`^clock timezone (\S+) (add|minus) (\d{1,2}):(
 // section is one top-level configuration block: its header line and the
 // indented lines below it, up to the next "#" or top-level line.
 type section struct {
+	line   int
 	header string
 	lines  []string
 	// indents holds the leading spaces of each line, for nested blocks.
 	indents []int
 }
 
-// parseConfiguration decodes the admission-related part of
+// parseConfigurationContext decodes the admission-related part of
 // "display current-configuration". Only names, addresses and modes are
 // read; key, password and pre-shared-key lines are skipped unread.
 func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.Observation[wireless.Configuration], *time.Location) {
-	var sc parse.Scanner
+	r := newReply(o)
+	if r.sc.Status(true) == evidence.StatusFailed || r.cancelled(ctx) {
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
+	}
+	if !utf8.ValidString(o.Raw) || strings.TrimSpace(o.Raw) == "" {
+		r.sc.Fail("invalid_configuration")
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
+	}
 	content, err := parse.New(ctx, o.Normalized(), parse.Limits{})
 	if err != nil {
-		return failed[wireless.Configuration](wireless.DimensionConfiguration, o.Command, "input_limit"), nil
+		r.inputError(err)
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
 	}
+	complete := r.completeConfiguration(ctx, content)
+	if r.rejected || r.sc.Status(true) == evidence.StatusFailed {
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
+	}
+	cfg, loc := configuration(ctx, content, r.sc)
+	if r.cancelled(ctx) {
+		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
+	}
+	if !o.OK() || !complete {
+		cfg.StaticBlacklist = nil
+		r.sc.Issue("incomplete_configuration", 0)
+		loc = nil
+	} else if cfg.StaticBlacklist == nil {
+		r.sc.Issue("invalid_static_blacklist", 0)
+	} else {
+		slices.SortFunc(cfg.StaticBlacklist, func(a, b wireless.MAC) int { return bytes.Compare(a[:], b[:]) })
+		cfg.StaticBlacklist = slices.Compact(cfg.StaticBlacklist)
+	}
+	return observe(wireless.DimensionConfiguration, r, []wireless.Configuration{cfg}), loc
+}
+
+func configuration(ctx context.Context, content *parse.Content, sc *parse.Scanner) (wireless.Configuration, *time.Location) {
 	cfg := wireless.Configuration{
 		StaticBlacklist: []wireless.MAC{},
 		Templates:       map[string]wireless.ServiceTemplate{},
@@ -48,10 +80,13 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 		APs:             map[string]wireless.APConfig{},
 	}
 	var loc *time.Location
-	for s := range sections(content.Cursor()) {
-		if s.header == "" || configuredBlacklist(&cfg, s.header) {
-			for _, line := range s.lines {
-				configuredBlacklist(&cfg, line)
+	for s := range sections(ctx, content.Cursor()) {
+		global := s.header == "" || configuredBlacklist(&cfg, s.header)
+		for _, line := range s.lines {
+			if configuredBlacklist(&cfg, line) && !global {
+				// A system-view directive nested below another section
+				// indicates an ambiguous or missing section boundary.
+				cfg.StaticBlacklist = nil
 			}
 		}
 		switch kind, name := sectionName(s.header); kind {
@@ -62,68 +97,79 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 		case "radius scheme":
 			cfg.Radius[name] = radiusScheme(name, s.lines)
 		case "portal web-server":
-			cfg.PortalServers[name] = firstValue(s.lines, "url ")
+			cfg.PortalServers[name] = portalURL(firstValue(s.lines, "url "))
 		case "wlan ap-group":
 			cfg.Groups[name] = apGroup(name, s)
 		case "wlan ap":
+			if name == "" {
+				sc.Issue("missing_ap_name", s.line)
+				continue
+			}
 			ap := apConfig(name, s)
 			cfg.APs[ap.Name] = ap
 		case "wlan global-configuration":
 			rrm(&cfg.RRM, s.lines)
+		case "other":
+			globals(&cfg, []string{s.header}, &loc)
+			rrm(&cfg.RRM, []string{s.header})
 		case "":
 			globals(&cfg, s.lines, &loc)
 			rrm(&cfg.RRM, s.lines)
 		}
 	}
-	if !o.OK() || !utf8.ValidString(o.Raw) || !completeConfiguration(content) {
-		cfg.StaticBlacklist = nil
-		sc.Issue("incomplete_configuration", 0)
-	} else if cfg.StaticBlacklist == nil {
-		sc.Issue("invalid_static_blacklist", 0)
-	} else {
-		slices.SortFunc(cfg.StaticBlacklist, func(a, b wireless.MAC) int { return bytes.Compare(a[:], b[:]) })
-		cfg.StaticBlacklist = slices.Compact(cfg.StaticBlacklist)
-	}
-	return observe(wireless.DimensionConfiguration, o, []wireless.Configuration{cfg}, &sc), loc
+	return cfg, loc
 }
 
 // A successful transport can still carry an error, a page or a truncated
 // transcript. Comware delimits the configuration with '#' and ends it with
 // a top-level 'return'. Exports may strip the echo and closing prompt.
-func completeConfiguration(content *parse.Content) bool {
-	var started, separator, hasStatement, returned bool
+func (r *reply) completeConfiguration(ctx context.Context, content *parse.Content) bool {
+	var started, echoed, separator, hasStatement, returned, closed bool
 	for l := range content.All() {
+		if r.cancelled(ctx) {
+			return false
+		}
 		line := strings.TrimSpace(l.Text)
 		if line == "" {
 			continue
 		}
+		if rejected(line) {
+			r.reject(l.Number)
+			return false
+		}
 		if !started {
 			started = true
 			if line == CommandConfiguration {
+				echoed = true
 				continue
 			}
 			if line != "#" {
+				r.sc.Fail("invalid_frame")
 				return false
 			}
 		}
 		switch {
 		case returned:
-			if !promptLine.MatchString(line) {
+			if closed || !promptLine.MatchString(line) {
+				r.sc.Fail("mixed_response")
 				return false
 			}
+			closed = true
 		case line == "#":
 			separator = true
 		case strings.TrimRight(l.Text, " \t") == "return":
 			returned = true
-		case strings.HasPrefix(line, "%"), strings.HasPrefix(line, "Error:"), strings.HasPrefix(line, "display "),
-			strings.ContainsAny(line, "\b\x1b"), promptLine.MatchString(line),
-			strings.EqualFold(strings.Trim(line, "- "), "more"):
+		case paged(line):
+			r.sc.Issue("paged", l.Number)
+			return false
+		case strings.HasPrefix(line, "display "), promptLine.MatchString(line):
+			r.sc.Fail("mixed_response")
 			return false
 		default:
 			hasStatement = true
 		}
 	}
-	return separator && hasStatement && returned
+	return separator && hasStatement && returned && (!echoed || closed)
 }
 
 // Only inspect system-view commands. A malformed directive invalidates the
@@ -156,7 +202,7 @@ func configuredBlacklist(cfg *wireless.Configuration, line string) bool {
 
 // sections yields configuration blocks. Lines before the first header and
 // indented lines between "#" markers form header-less blocks of globals.
-func sections(c *parse.Cursor) func(yield func(section) bool) {
+func sections(ctx context.Context, c *parse.Cursor) func(yield func(section) bool) {
 	return func(yield func(section) bool) {
 		var cur section
 		flush := func() bool {
@@ -168,7 +214,13 @@ func sections(c *parse.Cursor) func(yield func(section) bool) {
 			return ok
 		}
 		for line, ok := c.Next(); ok; line, ok = c.Next() {
+			if ctx.Err() != nil {
+				return
+			}
 			text := strings.TrimRight(line.Text, " \t")
+			if text == "return" || paged(strings.TrimSpace(text)) {
+				break
+			}
 			switch {
 			case text == CommandConfiguration || strings.TrimSpace(text) == "" || strings.HasPrefix(text, "#"):
 				if !flush() {
@@ -178,9 +230,12 @@ func sections(c *parse.Cursor) func(yield func(section) bool) {
 				if !flush() {
 					return
 				}
-				cur.header = text
+				cur.header, cur.line = text, line.Number
 			default:
 				trimmed := strings.TrimSpace(text)
+				if sensitiveSetting(trimmed) {
+					continue
+				}
 				cur.lines = append(cur.lines, trimmed)
 				cur.indents = append(cur.indents, len(text)-len(strings.TrimLeft(text, " \t")))
 			}
@@ -189,11 +244,28 @@ func sections(c *parse.Cursor) func(yield func(section) bool) {
 	}
 }
 
+func sensitiveSetting(text string) bool {
+	for first := range strings.FieldsSeq(text) {
+		switch strings.ToLower(first) {
+		case "key", "password", "preshared-key", "pre-shared-key", "passphrase", "pass-phrase", "secret", "token", "psk":
+			return true
+		}
+		break
+	}
+	return false
+}
+
 // sectionName splits a header into its kind and name for the blocks this
 // package reads, or returns empty kind for others.
 func sectionName(header string) (kind, name string) {
 	if header == "" {
 		return "", ""
+	}
+	if strings.HasPrefix(header, "domain default enable ") {
+		return "other", ""
+	}
+	if header == "wlan ap" {
+		return "wlan ap", ""
 	}
 	if strings.TrimSpace(header) == "wlan global-configuration" {
 		return "wlan global-configuration", ""
@@ -262,11 +334,20 @@ func domain(name string, lines []string) wireless.Domain {
 func radiusScheme(name string, lines []string) wireless.RadiusScheme {
 	r := wireless.RadiusScheme{Name: name}
 	for _, l := range lines {
-		f := strings.Fields(l)
-		if len(f) < 3 || f[0] != "primary" && f[0] != "secondary" {
-			if len(f) == 2 && f[0] == "nas-ip" {
-				r.NASIP = f[1]
+		// Stop before any inline key material, including on secondary servers.
+		var f [3]string
+		i := 0
+		for field := range strings.FieldsSeq(l) {
+			f[i] = field
+			i++
+			if i == len(f) {
+				break
 			}
+		}
+		if f[0] == "nas-ip" && i == 2 {
+			r.NASIP = f[1]
+		}
+		if i < 3 || f[0] != "primary" && f[0] != "secondary" {
 			continue
 		}
 		switch f[1] {
@@ -305,6 +386,9 @@ func zone(line string) (*time.Location, bool) {
 	h, _ := strconv.Atoi(m[3])
 	mi, _ := strconv.Atoi(m[4])
 	s, _ := strconv.Atoi(m[5])
+	if h >= 24 || mi >= 60 || s >= 60 {
+		return nil, false
+	}
 	offset := h*3600 + mi*60 + s
 	if m[2] == "minus" {
 		offset = -offset
@@ -319,4 +403,18 @@ func firstValue(lines []string, prefix string) string {
 		}
 	}
 	return ""
+}
+
+// Portal URLs are copied into diagnoses and terminal reports. Keep the
+// endpoint but never relay embedded credentials, parameters or fragments.
+func portalURL(text string) string {
+	if strings.ContainsAny(text, " \t") {
+		return ""
+	}
+	u, err := url.Parse(text)
+	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
 }

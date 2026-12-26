@@ -34,7 +34,7 @@ func TestManagedCollectionBindsControllerAddresses(t *testing.T) {
 func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
 	bound := OperationsForEnvironment("lab", t.TempDir())
-	if len(bound) != 42 {
+	if len(bound) != 43 {
 		t.Fatalf("got %d tools", len(bound))
 	}
 	for _, item := range bound {
@@ -183,5 +183,28 @@ func TestSettingsImportHandoffIncludesInputs(t *testing.T) {
 	want := []string{"wireless", "settings", "import", "--environment", "lab", "--replace=true", "--", "drafts/radio plan.yml"}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("argv=%v, expected %v", argv, want)
+	}
+}
+
+func TestTrendIsHistoryOnly(t *testing.T) {
+	t.Parallel()
+	for _, catalog := range [][]op.Operation{Operations(), OperationsForEnvironment("lab", t.TempDir())} {
+		found := false
+		for _, item := range catalog {
+			if item.ID == "wireless.trend.live" {
+				t.Error("live trend grant")
+			}
+			if item.ID != "wireless.trend" {
+				continue
+			}
+			found = true
+			props, _ := item.InputSchema["properties"].(map[string]any)
+			if item.Effect != "read" || props["since"] == nil || props["top"] == nil || props["snapshot"] != nil || props["live"] != nil || props["group-by"] == nil && props["group_by"] == nil {
+				t.Errorf("unexpected trend contract %q: %v", item.Effect, props)
+			}
+		}
+		if !found {
+			t.Fatal("missing trend operation")
+		}
 	}
 }

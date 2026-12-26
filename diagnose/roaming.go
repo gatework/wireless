@@ -35,6 +35,9 @@ func checkTrack(_ *Diagnoser, s *subject) []Finding {
 	if t == nil {
 		return nil
 	}
+	if t.Insufficient {
+		return []Finding{newFinding(LayerAssociation, LevelInfo, CodeTrackSparse)}
+	}
 	var out []Finding
 	if pp := t.PingPong; pp != nil {
 		var hints []string
@@ -50,9 +53,7 @@ func checkTrack(_ *Diagnoser, s *subject) []Finding {
 	if moves := len(t.Events); moves > 0 && t.PingPong == nil {
 		out = append(out, newFinding(LayerAssociation, LevelInfo, CodeRoamHistory, t.Span.Round(time.Minute), moves))
 	}
-	if t.Insufficient {
-		out = append(out, newFinding(LayerAssociation, LevelInfo, CodeTrackSparse))
-	}
+
 	return out
 }
 

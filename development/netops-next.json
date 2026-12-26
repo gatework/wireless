@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "internal/bootstrap/recorder_next.go": "development/recorder_next.go.overlay",
+    "internal/bootstrap/recorder_next_test.go": "development/recorder_next_test.go.overlay"
+  }
+}

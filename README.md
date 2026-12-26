@@ -13,10 +13,10 @@
 
 - 按 IP、网段、MAC、MAC 片段、账号或 AP 名跨控制器定位；
 - 展示终端的入网链路与信号质量，并做分层诊断；
-- 全局巡检；
+- 全局巡检，按站点、SSID 或 AP 对比容量与体验趋势；
 - 受控地踢下线或加入静态黑名单。
 
-模块路径 `github.com/gatework/wireless`，要求 Go 1.26+。设计与方法论见 [docs/design.md](docs/design.md)。
+模块路径 `github.com/gatework/wireless`，要求 Go 1.26+。[设计说明](docs/design.md)介绍领域模型和诊断依据。[工程审查](docs/engineering-review.md)列出风险、修正和回归验证。部署前请核对[上线、监控与回退说明](docs/production.md)。
 
 ## 构建
 
@@ -51,25 +51,28 @@ wireless cache import ~/Documents/Snapshots/wireless --environment lab  # 返回
 wireless snapshot list --environment lab
 wireless snapshot show "$SNAPSHOT_ID" --environment lab
 wireless summary --environment lab --snapshot "$SNAPSHOT_ID"
-wireless 10.158.8.247                    # 之后：不写子命令，唯一命中直接给终端全景与结论
+wireless 192.0.2.10                    # 之后：不写子命令，唯一命中直接给终端全景与结论
 wireless status                          # 配置、凭据、缓存各维度数据时间、刷新失败
 wireless collect                         # 并发采集全部控制器，写入本地缓存
 wireless collect --select site=hq --max-age 5m  # 复用五分钟内身份和完整性已核对的观测
-wireless find 10.158.152.184             # IP
+wireless find 192.0.2.10             # IP
 wireless find d5c7                       # MAC 片段
-wireless find 10.158.8.0/24              # 网段
-wireless find 18620346                   # 账号（同时按 MAC 片段匹配）
-wireless client aa32-ed65-d5c7           # 终端全景 + 分层诊断
-wireless client 10.158.8.247 --live      # 先实时刷新终端与会话再诊断
-wireless ap 6FAP06 --weak 20             # AP 详情、射频、BSS 与弱信号终端
+wireless find 192.0.2.0/24              # 网段
+wireless find 10002001                   # 账号（同时按 MAC 片段匹配）
+wireless client 0200-5e10-0001           # 终端全景 + 分层诊断
+wireless client 192.0.2.10 --live      # 先实时刷新终端与会话再诊断
+wireless ap AP-1F-01 --weak 20             # AP 详情、射频、BSS 与弱信号终端
 wireless auth --method dot1x --vlan 3100-3199
 wireless conflicts --days 7              # 按模式归类：多 MAC 抢 IP / 两 MAC 互抢 / 偶发
 wireless summary                         # 控制器概览与 SSID 分布
 wireless health                          # 全局巡检（按规则汇总；--detail 明细；--fail-on high 用于监控）
 wireless rf --band 5g                    # 信道规划、终端质量最差的 AP、射频策略问题
 wireless roam                            # 全网乒乓与粘滞 Top N
-wireless roam aa32-ed65-d5c7 --live      # 单终端漫游时间线（含 AC roam-track）
+wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless watch --interval 2m             # 积累漫游轨迹
+wireless trend                           # 站点容量与体验，近 24 小时对比前 24 小时
+wireless trend --group-by ssid --since 6h --top 10 --json
+wireless trend --group-by ap --select id=ac1
 wireless change --plan --action kick 192.0.2.10 --environment lab
 wireless change --plan --action block --file incident.txt --save --environment lab
 wireless change --show "$PLAN_ID" --environment lab
@@ -107,7 +110,15 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect` 再查询。要按有效期补采，可运行 `wireless cache refresh`。
 
-`wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
+`wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
+
+## 历史趋势和处置边界
+
+`trend` 只读环境中已有的 collect/watch 记录。可按站点、SSID 或 AP 比较终端峰值、P95、弱覆盖、质量、忙碌、拥塞及漫游率。默认 watch 只有终端采样，缺少射频或对照窗口时返回已知指标、缺测原因和退出码 1。无分母时比率为 null。详见[指标口径与功能路线图](docs/operations-roadmap.md)。
+
+`change --plan` 根据 IP、账号或 MAC 片段定位时要求终端和两类认证证据完整。同一 MAC 出现在多台 AC 的终端或认证表中，即使账号和 IP 一致，也会列出候选与来源并停止推断。其他身份矛盾或缺测同样会阻止推断，`--all` 仅允许明确的多目标。先用 `--select` 缩小范围，或核对后指定完整单播 MAC。单个输入文件最多 1 MiB，展开后最多 500 个不同 MAC。未知在线状态不会生成踢线步骤。执行结论不明时用原执行 ID 复核，避免重复执行。
+
+同一份计划首次执行时绑定执行 ID。并发申请或重复提交不能再次写设备。原执行成功后重复提交只读核对。升级前缺少一次性执行记录的计划需重新生成并确认。由 Netdisco 提供的目标必须在线核对当前清单，缓存不可代替。
 
 ## 快照格式
 
@@ -133,7 +144,7 @@ for _, c := range captures {
 	snaps = append(snaps, v.Decode(c))
 }
 ix := wireless.NewIndex(snaps...)
-q, _ := wireless.ParseQuery("aa32-ed65-d5c7")
+q, _ := wireless.ParseQuery("0200-5e10-0001")
 for _, view := range ix.Find(q).Clients {
 	fmt.Println(view.Controller.Label(), view.Client.APName, view.Access)
 }
@@ -145,12 +156,13 @@ for _, view := range ix.Find(q).Clients {
 | --- | --- | --- |
 | 单元 | `go test ./...` | 合成样例，不访问网络或设备 |
 | 控制器脚本集成 | `make scripted`（包含在 `make check` 中） | 内存中模拟 H3C 会话，验证采集、缓存复用、终端变更与 watch 记录 |
+| 稳定性 | `make stability` | 重复竞态、故障恢复、进程退出和规模基准，全部使用合成数据 |
 | 模糊 | `make fuzz` | 全部 H3C 解析器 |
-| 私有语料 | `make corpus WIRELESS_CORPUS=~/Documents/Snapshots/wireless` | 真实快照，只输出聚合计数 |
+| 私有语料 | `make corpus WIRELESS_CORPUS=~/Documents/Snapshots/wireless` | 逐台解码、诊断和巡检真实快照，只输出聚合计数 |
 
 ## 工具运行设置
 
-设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.18.0/docs/cli-contract.md)。
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.26.0/docs/cli-contract.md)。
 
 `wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
 

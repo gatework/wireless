@@ -13,6 +13,7 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
+	operation "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
@@ -35,10 +36,11 @@ func RunOperatorEnvironment(ctx context.Context, network string, args []string, 
 	return Run(ctx, args, Env{OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
 }
 
-func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root, id string) (*bootstrap.StationReview, error) {
+func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root, id string, live bool) (*bootstrap.StationReview, error) {
 	review, err := bootstrap.LoadPlans(ctx, root, id, cfg.Vendor())
-	if err == nil && a.env.OperatorEnvironment != "" {
-		err = cfg.CheckStationScope(review)
+	allow := operation.DeviceAuthorization(ctx)
+	if err == nil && (live || a.env.OperatorEnvironment != "" || allow != nil) {
+		err = cfg.CheckStationScope(ctx, review, allow)
 	}
 	return review, err
 }

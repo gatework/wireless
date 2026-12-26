@@ -57,7 +57,7 @@ func rules() []assess.Rule[Controller] {
 			Params: []assess.Param{assess.Integer("busy_percent", 70)},
 		}, radioBusy),
 		assess.Check(assess.Meta{
-			ID: RuleCoverageHole, Title: "覆盖空洞：弱信号终端多且同组无其他 AP", Severity: assess.SeverityMedium,
+			ID: RuleCoverageHole, Title: "覆盖空洞：弱信号终端多且附近无其他在线 AP", Severity: assess.SeverityMedium,
 			Category: assess.CategoryCapacity, Requires: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints},
 			Verify: clientRequired, Params: []assess.Param{assess.Integer("weak_rssi", 20), assess.Number("weak_percent", 30), assess.Integer("min_clients", 5)},
 		}, coverageHole),
@@ -170,7 +170,7 @@ func radioBusy(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
 		for _, r := range ap.Radios {
-			if r.Up && r.Usage >= busy {
+			if r.Measured() && r.Usage >= busy {
 				out = append(out, assess.Finding{Subject: in.Model.ap(ap.Name).Child("radio", fmt.Sprint(r.ID)),
 					Actual: fmt.Sprintf("%d%%", r.Usage), Detail: fmt.Sprintf(detailRadioBusy, r.Band(), r.Channel)})
 			}
@@ -186,18 +186,13 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 	weak := in.Params.Integer("weak_rssi")
 	share := in.Params.Number("weak_percent")
 	minClients := in.Params.Integer("min_clients")
-	running := map[string]int{}
-	groupOf := map[string]string{}
-	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		groupOf[ap.Name] = ap.Group
-		if ap.Running() {
-			running[ap.Group]++
-		}
-	}
 	type tally struct{ total, weak int }
 	per := map[string]*tally{}
 	var order []string
 	for _, c := range in.Model.Snapshot.Clients.Facts {
+		if c.RSSI <= 0 {
+			continue
+		}
 		t, ok := per[c.APName]
 		if !ok {
 			t = &tally{}
@@ -205,20 +200,23 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 			order = append(order, c.APName)
 		}
 		t.total++
-		if c.RSSI > 0 && c.RSSI < weak {
+		if c.RSSI < weak {
 			t.weak++
 		}
 	}
 	var out []assess.Finding
 	for _, name := range order {
 		t := per[name]
-		if running[groupOf[name]] > 1 {
+		pct := float64(t.weak) * 100 / float64(t.total)
+		if t.total < minClients || pct < share {
 			continue
 		}
-		if pct := float64(t.weak) * 100 / float64(t.total); t.total >= minClients && pct >= share {
-			out = append(out, assess.Finding{Subject: in.Model.ap(name), Actual: fmt.Sprintf("%.0f%%", pct),
-				Detail: fmt.Sprintf(detailCoverageHole, t.weak, t.total, weak)})
+		ap, _ := in.Model.Snapshot.AccessPoint(name)
+		if n, _, known := in.Model.Roaming.Alternatives(in.Model.Snapshot, ap); !known || n > 0 {
+			continue
 		}
+		out = append(out, assess.Finding{Subject: in.Model.ap(name), Actual: fmt.Sprintf("%.0f%%", pct),
+			Detail: fmt.Sprintf(detailCoverageHole, t.weak, t.total, weak)})
 	}
 	return out
 }
@@ -277,7 +275,7 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 // recently and which conflicted most.
 func recentConflicts(in assess.Input[Controller]) []assess.Finding {
 	s := in.Model.Snapshot
-	since := s.CollectedAt.AddDate(0, 0, -in.Params.Integer("days"))
+	since := s.ConflictTime().AddDate(0, 0, -in.Params.Integer("days"))
 	count := map[string]int{}
 	for _, c := range s.Conflicts.Facts {
 		if !c.At.Before(since) {
@@ -317,15 +315,14 @@ func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
 
 func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
-	for v := range in.Model.Index.Clients() {
-		if v.Controller.Host != in.Model.Snapshot.Controller.Host || len(v.Sessions) > 0 {
+	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		if len(v.MatchingSessions()) > 0 {
 			continue
 		}
-		switch v.Access {
-		case wireless.AccessDot1X, wireless.AccessPSKMAC, wireless.AccessMAC, wireless.AccessMACPortal:
+		if _, ok := v.Access.Authenticator(); ok {
 			out = append(out, assess.Finding{Subject: in.Model.client(v.Client.MAC), Actual: v.Access.String(),
 				Detail: fmt.Sprintf(detailNoSession, v.Client.SSID, v.Client.APName)})
-		case wireless.AccessUnknown, wireless.AccessPSK, wireless.AccessPortal, wireless.AccessOpen:
+
 		}
 	}
 	return out

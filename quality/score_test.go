@@ -54,6 +54,45 @@ func TestProfile_Assess(t *testing.T) {
 			if s.Grade != tc.grade || s.Cause != tc.cause {
 				t.Errorf("score %+v, want grade %s cause %q", s, tc.grade, tc.cause)
 			}
+			if total, grade := p.Rating(in); total != s.Total || grade != s.Grade {
+				t.Errorf("rating = %d %v, detailed score = %+v", total, grade, s)
+			}
+		})
+	}
+}
+
+func TestRatingUsesProfileCalibration(t *testing.T) {
+	t.Parallel()
+	p := quality.DefaultProfile()
+	p.Signal = quality.Curve{{0, 0}, {100, 100}}
+	p.Weights[quality.FactorSignal] = 0.75
+	p.Weights[quality.FactorAirtime] = 0.25
+	p.Slack[quality.FactorSignal] = 8
+	p.Fair, p.Good, p.Excellent = 35, 55, 75
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		in    quality.Input
+		want  int
+		grade quality.Grade
+	}{
+		{"unknown", quality.Input{UsageKnown: true}, 0, quality.GradeUnknown},
+		{"below fair", quality.Input{RSSI: 34}, 34, quality.GradePoor},
+		{"fair", quality.Input{RSSI: 35}, 35, quality.GradeFair},
+		{"good", quality.Input{RSSI: 55}, 55, quality.GradeGood},
+		{"excellent", quality.Input{RSSI: 75}, 75, quality.GradeExcellent},
+		{"signal cap", quality.Input{RSSI: 35, UsageKnown: true}, 43, quality.GradeFair},
+		{"weighted half point", quality.Input{RSSI: 70, UsageKnown: true}, 78, quality.GradeExcellent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			total, grade := p.Rating(tc.in)
+			score := p.Assess(tc.in)
+			if total != tc.want || grade != tc.grade || total != score.Total || grade != score.Grade {
+				t.Fatalf("rating = %d %v, detailed score = %+v", total, grade, score)
+			}
 		})
 	}
 }

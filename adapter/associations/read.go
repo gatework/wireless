@@ -96,11 +96,13 @@ func normalize(subject string) (string, error) {
 // Public exports retain the newest inventory metadata for each identity. For a
 // historical member with a later collection, only the device-key fields can be
 // attributed to this run. A private database has the exact member inventory.
+// Compare UTC times without the trailing Z to retain full fractional precision.
+// Exact ties still cannot prove which run supplied the public inventory.
 const controllerSQL = `SELECT m.device_key,m.failure,coalesce(c.status,'not_requested'),
  d.device_id,d.management_address,d.platform,d.view,d.name,d.vendor,d.model,d.site,d.role,d.labels,
  CASE WHEN ? THEN 0 ELSE EXISTS(SELECT 1 FROM v1_members newer JOIN v1_collections nc USING(collection_id)
   WHERE newer.device_key=m.device_key AND nc.collection_id!=m.collection_id AND
-  julianday(coalesce(nullif(nc.finished_at,''),nc.started_at))>=julianday(coalesce(nullif(here.finished_at,''),here.started_at))) END,
+  rtrim(coalesce(nullif(nc.finished_at,''),nc.started_at),'Z')>=rtrim(coalesce(nullif(here.finished_at,''),here.started_at),'Z')) END,
  %s FROM v1_members m JOIN v1_collections here USING(collection_id) JOIN v1_devices d USING(device_key)
  LEFT JOIN v1_coverage c ON c.collection_id=m.collection_id AND c.device_key=m.device_key AND c.dimension='clients'
  WHERE m.collection_id=? ORDER BY d.management_address,m.device_key`
@@ -193,7 +195,7 @@ func mappedSubject(subject string) string {
 func (r *Report) readCandidates(ctx context.Context, db *sql.DB, selected map[string]bool) (err error) {
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT device_key,coalesce(observation_id,''),location,observed_at
  FROM v1_locations WHERE collection_id=? AND kind='wireless_association' AND subject IN (?,?)
- ORDER BY device_key,location,observed_at,2`, r.CollectionID, r.Subject, mappedSubject(r.Subject))
+ ORDER BY device_key,location,rtrim(observed_at,'Z'),2`, r.CollectionID, r.Subject, mappedSubject(r.Subject))
 	if err != nil {
 		return fmt.Errorf("wireless association claims: %w", err)
 	}

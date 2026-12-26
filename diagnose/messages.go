@@ -22,6 +22,7 @@ const (
 	CodeBand24            Code = "band_24"
 	CodeAccess            Code = "access"
 	CodeSharedKey         Code = "shared_key"
+	CodeAmbiguousSession  Code = "ambiguous_session"
 	CodeNoSession         Code = "no_session"
 	CodeVLANOverride      Code = "vlan_override"
 	CodeVLANMismatch      Code = "vlan_mismatch"
@@ -42,28 +43,29 @@ const (
 var messages = map[Code]string{
 	CodeRoam:              "漫游状态：%s",
 	CodeElsewhere:         "同一 MAC 同时出现在其他控制器：%s（跨 AC 漫游中或 MAC 重复）",
-	CodeRandomizedMAC:     "终端使用随机（私有）MAC，换 SSID 或重置网络后 MAC 会变化",
-	CodeRandomizedMACAuth: "终端使用随机 MAC 且依赖 MAC 认证：登记的 MAC 与当前不一致将导致认证失败，请关闭该 SSID 的私有地址",
+	CodeRandomizedMAC:     "终端使用本地管理地址，可能启用了随机 MAC，也可能由管理员手动指定",
+	CodeRandomizedMACAuth: "终端使用本地管理地址，可能启用了随机 MAC。此网络依赖 MAC 认证，请核对当前地址与登记地址是否一致",
 	CodeQuality:           "链路质量 %s（%d 分）：%s",
 	CodeSticky:            "疑似粘滞（置信度 %s）：RSSI %d 低于 %d，%s另有 %d 台在线 AP；%s",
-	CodeCoverageGap:       "信号弱（RSSI %d）且同 AP 组没有其他在线 AP：覆盖不足，需要补点或调整功率",
+	CodeCoverageGap:       "信号弱（RSSI %d）且附近未发现其他在线 AP，请检查覆盖与功率",
 	CodePingPong:          "乒乓漫游：%s 往返 %d 次，最快 %s 一个来回%s",
 	CodeRoamHistory:       "近 %s 内漫游 %d 次，未见乒乓",
-	CodeTrackSparse:       "轨迹采样间隔过大，无法判断乒乓漫游；用 wireless watch 缩短采样间隔",
+	CodeTrackSparse:       "轨迹稀疏或记录矛盾，无法判断乒乓漫游",
 	CodePolicy:            "AP %s 射频策略：%s",
 	CodeSignal:            "RSSI %d（约 %d dBm）",
-	CodeSignalUnknown:     "信号 RSSI %d（射频噪声底未知，无法估算 dBm）",
+	CodeSignalUnknown:     "信号 RSSI %d 缺失或无效，无法估算 dBm",
 	CodeLegacyPHY:         "终端以老旧模式 %s 接入，会拖慢同信道其他终端",
 	CodeBand24:            "终端位于 2.4G，该 AP 有可用 5G 射频；若终端支持 5G 可考虑频段引导",
 	CodeAccess:            "入网方式 %s：%s",
 	CodeSharedKey:         "仅预共享密钥接入，无用户身份可追溯",
+	CodeAmbiguousSession:  "多条认证会话与终端匹配，无法确定授权 VLAN",
 	CodeNoSession:         "入网方式需要认证，但未找到 %s 认证会话",
 	CodeVLANOverride:      "RADIUS 授权 VLAN %d（SSID 初始 VLAN %d）",
 	CodeVLANMismatch:      "终端 VLAN %d 与认证授权 VLAN %d 不一致",
 	CodeLegacySecurity:    "服务模板 %s 仍启用 TKIP/WPA，影响安全与速率",
 	CodeNoIPv4:            "已关联 %s 仍无 IPv4 地址：检查 DHCP、VLAN %d 网关与中继",
 	CodeLinkLocal:         "IPv4 %s 为自动私有地址，DHCP 未成功",
-	CodeDuplicateIP:       "IPv4 %s 同时被其他终端使用：%s",
+	CodeDuplicateIP:       "其他终端也曾报告 IPv4 %s（%s），请核对 VLAN、路由域和观测时间后判断是否冲突",
 	CodeConflicts:         "IP 冲突记录 %d 条，最近一次 %s",
 	CodeBlocked:           "MAC 在黑名单中（%s）",
 	CodeEchoLoss:          "AP %s 与 AC 的 Echo 丢失率 %.2f%%，链路不稳定",

@@ -129,7 +129,7 @@ type ControllerFreshness struct {
 func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshness, error) {
 	req := ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dimensions(r.Dimensions), Probes: r.Vendor,
-		Dialer: r.Dialer, Snapshots: r.Cache, Policy: r.Policy.Cache(),
+		Dialer: r.Dialer, Snapshots: r.Cache, Policy: r.Policy.Cache(), RequireIdentity: r.Policy.Mode == ModeLive,
 		Workers: r.Workers, Events: r.Events, Now: r.Now, OnCapture: sightings(r.Vendor, r.Sightings),
 	}
 	var captures []capture.Capture
@@ -209,4 +209,32 @@ func SnapshotFreshness(v Vendor, policy Policy, targets []device.Device, capture
 func RecordedAt(v Vendor, c capture.Capture, d evidence.Dimension) (time.Time, bool) {
 	at, ok := ops.Recorded(v, device.Device{Mgmt: c.Host}, c, []evidence.Dimension{d})[d]
 	return at, ok
+}
+
+// Reconcile lowers transport coverage when decoding found incomplete facts.
+func (f *Freshness) Reconcile(ix *wireless.Index) {
+	for _, row := range f.Controllers {
+		if snap, ok := ix.Snapshot(row.Host); ok && row.Receipt != nil {
+			reconcileDecodedDimensions(row.Receipt, summarize(snap, wireless.Dimensions()))
+		}
+	}
+}
+
+// IncludeMissing makes absent controllers visible to rules as unavailable
+// evidence. A placeholder must never participate in station resolution.
+func (f *Freshness) IncludeMissing(ix *wireless.Index) *wireless.Index {
+	var snaps []*wireless.Snapshot
+	for _, row := range f.Controllers {
+		if _, ok := ix.Snapshot(row.Host); ok {
+			continue
+		}
+		if snaps == nil {
+			snaps = ix.Snapshots()
+		}
+		snaps = append(snaps, wireless.NewSnapshot(wireless.Controller{Host: row.Host, Name: row.Device.Name}, time.Time{}))
+	}
+	if snaps == nil {
+		return ix
+	}
+	return wireless.NewIndex(snaps...)
 }

@@ -36,7 +36,7 @@ func station(c wireless.Client, mutate func(*wireless.Snapshot)) (*wireless.Inde
 	s.Dot1X = complete[wireless.AuthSession](wireless.DimensionDot1X)
 	s.MAC = complete[wireless.AuthSession](wireless.DimensionMAC)
 	s.AccessPoints = complete(wireless.DimensionAccessPoints, wireless.AccessPoint{
-		Name: "AP-1", State: wireless.APRun, Uptime: 400 * time.Hour, EchoRequests: 1000,
+		Name: "AP-1", Group: "G", State: wireless.APRun, Uptime: 400 * time.Hour, EchoRequests: 1000,
 		Radios: []wireless.Radio{{ID: 1, Up: true, Type: "802.11ax(2.4GHz)", Channel: 6, Usage: 85, NoiseFloor: -92}, {ID: 2, Up: true, Type: "802.11ax(5GHz)", Channel: 36}},
 	})
 	if mutate != nil {
@@ -78,11 +78,11 @@ func TestDiagnoser_Client(t *testing.T) {
 			diagnose.CodeQuality, diagnose.CodeSignal, diagnose.CodeBand24, diagnose.CodeNoSession, diagnose.CodeCoverageGap,
 		}, level: diagnose.LevelFail},
 		{name: "weak and staying with another AP in the group is sticky", snap: func(s *wireless.Snapshot) {
-			s.AccessPoints.Facts = append(s.AccessPoints.Facts, wireless.AccessPoint{Name: "AP-2", State: wireless.APRun})
+			s.AccessPoints.Facts = append(s.AccessPoints.Facts, wireless.AccessPoint{Name: "AP-2", Group: "G", State: wireless.APRun})
 		}, want: []diagnose.Code{diagnose.CodeSticky}},
 		{name: "no address after DHCP grace", client: func(c *wireless.Client) { c.IPv4 = netip.Addr{} }, want: []diagnose.Code{diagnose.CodeNoIPv4}, level: diagnose.LevelFail},
 		{name: "link-local address", client: func(c *wireless.Client) { c.IPv4 = netip.MustParseAddr("169.254.1.1") }, want: []diagnose.Code{diagnose.CodeLinkLocal}},
-		{name: "randomized MAC on MAC authentication", client: func(c *wireless.Client) {
+		{name: "locally administered address on MAC authentication", client: func(c *wireless.Client) {
 			c.MAC, c.AKM, c.UserAuth = mac("0600-5e10-0001"), "psk", "mac"
 		}, want: []diagnose.Code{diagnose.CodeRandomizedMACAuth}},
 		{name: "partial sessions suppress no-session", snap: func(s *wireless.Snapshot) { s.Dot1X.Status = evidence.StatusPartial },

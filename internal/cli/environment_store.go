@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/netip"
+	"slices"
 	"time"
 
 	nbootstrap "github.com/gatework/netops/bootstrap"
@@ -12,7 +13,9 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/environment"
+
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 )
@@ -66,7 +69,11 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 	if err != nil {
 		return nil, workflow.Freshness{}, false, err
 	}
-	members, err := environment.CurrentMembers(ctx, path, "wireless", targets)
+	requested := wireless.Dimensions()
+	if len(dims) > 0 {
+		requested = append(slices.Clone(dims), wireless.DimensionConfiguration, wireless.DimensionBSS)
+	}
+	members, err := observations.Current(ctx, path, targets, requested)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, workflow.Freshness{}, false, nil
 	}
@@ -75,14 +82,20 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 	}
 	var captures []capture.Capture
 	var devices []device.Device
+	excluded := map[netip.Addr]bool{}
 	failures := map[netip.Addr]*environment.Member{}
 	for i := range members {
 		m := &members[i]
 		if a.exclude && a.selector.Excludes(m.Device, sysnameOf(m.Capture.Prompt)) {
+			excluded[m.Device.Mgmt] = true
+			delete(a.selected, m.Device.Mgmt)
 			continue
 		}
 		devices = append(devices, m.Device)
 		if !m.Capture.Empty() {
+			if a.station != nil {
+				a.station.inspect(ctx, m.Capture)
+			}
 			captures = append(captures, m.Capture)
 		}
 		if m.Receipt.Failure != "" {
@@ -90,7 +103,7 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 		}
 	}
 	if len(targets) > 0 {
-		devices = targets
+		devices = slices.DeleteFunc(slices.Clone(targets), func(d device.Device) bool { return excluded[d.Mgmt] })
 	}
 	f := workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, devices, captures, dims, a.env.Now())
 	for i := range f.Controllers {

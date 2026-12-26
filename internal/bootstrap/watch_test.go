@@ -22,6 +22,7 @@ timezone: Asia/Shanghai
 watch:
   interval: 1m
   sweep: "0 */6 * * *"
+  sweep_timeout: 20m
   events:
     webhook: https://hooks.example/wireless
     min_severity: high
@@ -32,7 +33,7 @@ watch:
 		t.Fatal(err)
 	}
 	w := cfg.Watch
-	if w.Interval != time.Minute || w.Sweep == nil || w.WebhookMinSeverity != assess.SeverityHigh {
+	if w.Interval != time.Minute || w.Sweep == nil || w.SweepTimeout != 20*time.Minute || w.WebhookMinSeverity != assess.SeverityHigh {
 		t.Fatalf("watch = %+v", w)
 	}
 	if want := filepath.Join(cfg.DataDir, "events.jsonl"); w.EventFile != want {
@@ -57,9 +58,11 @@ watch:
 func TestLoad_watchRejects(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string]string{
-		"fast interval": "watch: {interval: 5s}\n",
-		"bad sweep":     "watch: {sweep: \"every hour\"}\n",
-		"bad severity":  "watch: {events: {min_severity: loud}}\n",
+		"fast interval":    "watch: {interval: 5s}\n",
+		"overflow":         "watch: {interval: 2000000h}\n",
+		"negative timeout": "watch: {sweep_timeout: -1s}\n",
+		"bad sweep":        "watch: {sweep: \"every hour\"}\n",
+		"bad severity":     "watch: {events: {min_severity: loud}}\n",
 	} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "wireless.yml"), body, 0o600)

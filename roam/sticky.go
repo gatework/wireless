@@ -53,8 +53,12 @@ func (p Params) Validate() error {
 		return ErrInvalidParams
 	}
 	if p.AreaPattern != "" {
-		if _, err := regexp.Compile(p.AreaPattern); err != nil {
+		re, err := regexp.Compile(p.AreaPattern)
+		if err != nil {
 			return fmt.Errorf("%w: area_pattern: %w", ErrInvalidParams, err)
+		}
+		if re.NumSubexp() == 0 {
+			return fmt.Errorf("%w: area_pattern needs a capture group", ErrInvalidParams)
 		}
 	}
 	return nil
@@ -157,7 +161,12 @@ func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track
 	if c.RSSI <= 0 || c.RSSI >= st.Threshold || c.Online < p.Dwell {
 		return st
 	}
-	st.Alternatives, st.Basis = p.alternatives(ix, v)
+	s, _ := ix.Snapshot(v.Controller.Host)
+	var known bool
+	st.Alternatives, st.Basis, known = p.Alternatives(s, v.AP)
+	if !known {
+		return st
+	}
 	if st.Alternatives == 0 {
 		st.Reasons = []Reason{ReasonNoAlternative}
 		return st
@@ -188,7 +197,7 @@ func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track
 	if v.Template != nil && !v.Template.BTM {
 		st.Reasons = append(st.Reasons, ReasonSSIDNoBTM)
 	}
-	if !policy.AntiSticky {
+	if v.Config != nil && s.Configuration.Status.Complete() && !policy.AntiSticky {
 		st.Reasons = append(st.Reasons, ReasonNoAntiSticky)
 	}
 	st.Confidence = Confidence(min(1+evidence, int(ConfidenceHigh)))
@@ -203,31 +212,39 @@ func radioPolicy(v *wireless.ClientView) wireless.RadioPolicy {
 	return v.Config.PolicyFor(v.AP.Group, v.AP.Model, v.AP.Name, v.Client.RadioID)
 }
 
-// alternatives counts the other running APs near the station's AP.
-func (p Params) alternatives(ix *wireless.Index, v *wireless.ClientView) (int, string) {
-	s, ok := ix.Snapshot(v.Controller.Host)
-	if !ok || v.AP == nil {
-		return 0, BasisGroup
+// Alternatives counts running APs near the serving AP. An incomplete AP
+// inventory, missing serving AP or unknown group cannot establish absence.
+func (p Params) Alternatives(s *wireless.Snapshot, serving *wireless.AccessPoint) (count int, basis string, known bool) {
+	if s == nil || !s.AccessPoints.Status.Complete() || serving == nil || !serving.Running() || serving.Name == "" {
+		return 0, "", false
 	}
 	re := p.areaPattern()
-	area, byArea := areaOf(re, v.AP.Name)
-	n := 0
+	area, byArea := areaOf(re, serving.Name)
+	basis = BasisGroup
+	if byArea {
+		basis = BasisArea
+	} else if serving.Group == "" {
+		return 0, "", false
+	}
+	complete := true
 	for _, ap := range s.AccessPoints.Facts {
-		if ap.Name == v.AP.Name || !ap.Running() {
+		if ap.Name == serving.Name || !ap.Running() {
 			continue
 		}
 		if byArea {
-			if a, ok := areaOf(re, ap.Name); ok && a == area {
-				n++
+			a, ok := areaOf(re, ap.Name)
+			if !ok {
+				complete = false
+			} else if a == area {
+				count++
 			}
-		} else if ap.Group == v.AP.Group {
-			n++
+		} else if ap.Group == "" {
+			complete = false
+		} else if ap.Group == serving.Group {
+			count++
 		}
 	}
-	if byArea {
-		return n, BasisArea
-	}
-	return n, BasisGroup
+	return count, basis, complete || count > 0
 }
 
 // areaPattern compiles the configured area pattern; Validate has already

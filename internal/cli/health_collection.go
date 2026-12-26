@@ -23,7 +23,10 @@ type inspectedCollection struct {
 func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duration) (*wireless.Index, *inspectedCollection, error) {
 	if !collect {
 		ix, err := a.index(ctx)
-		return ix, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		return a.fresh.IncludeMissing(ix), nil, nil
 	}
 	if a.snapshot != "" || a.offline {
 		return nil, nil, errors.New("--collect 不能与 --snapshot 或 --offline 同用")
@@ -57,7 +60,11 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 		capture := m.Capture
 		capture.Host = r.Device.Mgmt
 		c.partial = c.partial || r.Failure != ""
-		snapshots = append(snapshots, vendor.Decode(capture)) //nolint:contextcheck // Offline vendor parsing has no context parameter.
+		snapshot, err := vendor.DecodeContext(ctx, capture)
+		if err != nil {
+			return nil, nil, err
+		}
+		snapshots = append(snapshots, snapshot)
 	}
 	return wireless.NewIndex(snapshots...), c, nil
 }

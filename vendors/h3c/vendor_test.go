@@ -102,7 +102,7 @@ func TestVendor_Decode_clients(t *testing.T) {
 		}
 	}
 	second := s.Clients.Facts[1]
-	if second.Access() != wireless.AccessPSKMAC || second.IPv6 != netip.MustParseAddr("2001:db8::11") || !second.MAC.Randomized() {
+	if second.Access() != wireless.AccessPSKMAC || second.IPv6 != netip.MustParseAddr("2001:db8::11") || !second.MAC.LocallyAdministered() {
 		t.Errorf("second client = %+v", second)
 	}
 }

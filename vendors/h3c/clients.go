@@ -3,7 +3,6 @@ package h3c
 import (
 	"context"
 	"net/netip"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,15 +16,14 @@ import (
 // Clients decodes the client listing in this probe's scope. A station
 // panel also needs its serving radio's other clients to measure load.
 func (v *Vendor) Clients(ctx context.Context, c capture.Capture) evidence.Observation[wireless.Client] {
-	o, ok := c.Answer(v.command(wireless.DimensionClients))
+	o, ok := c.Output(v.command(wireless.DimensionClients))
 	if !ok {
 		return evidence.NotRequested[wireless.Client](wireless.DimensionClients)
 	}
-	obs := parseClientsContext(ctx, o)
+	obs := parseClientsContext(ctx, o, v.stationFor(wireless.DimensionClients))
 	if v.scoped[wireless.DimensionClients] == "" {
 		return obs
 	}
-	obs.Facts = slices.DeleteFunc(obs.Facts, func(client wireless.Client) bool { return client.MAC != v.station })
 	if len(obs.Facts) == 0 {
 		return obs
 	}
@@ -35,7 +33,7 @@ func (v *Vendor) Clients(ctx context.Context, c capture.Capture) evidence.Observ
 		obs.Status = evidence.StatusPartial
 		return obs
 	}
-	radio := parseClientsContext(ctx, peers)
+	radio := parseClientsContext(ctx, peers, wireless.MAC{})
 	obs.Sources = append(obs.Sources, radio.Sources...)
 	obs.Issues = append(obs.Issues, radio.Issues...)
 	if radio.ObservedAt.Before(obs.ObservedAt) {
@@ -54,29 +52,35 @@ func (v *Vendor) Clients(ctx context.Context, c capture.Capture) evidence.Observ
 
 // parseClients decodes "display wlan client verbose".
 func parseClients(o capture.Output) evidence.Observation[wireless.Client] {
-	return parseClientsContext(context.Background(), o)
+	return parseClientsContext(context.Background(), o, wireless.MAC{})
 }
 
-func parseClientsContext(ctx context.Context, o capture.Output) evidence.Observation[wireless.Client] {
-	var sc parse.Scanner
-	res := parseFlat(bodyContext(ctx, o), flatSpec{start: "mac", labels: clientLabels}, &sc)
-	clients := make([]wireless.Client, 0, len(res.records))
-	for _, r := range res.records {
-		c, ok := client(r)
+func parseClientsContext(ctx context.Context, o capture.Output, target wireless.MAC) evidence.Observation[wireless.Client] {
+	reply := newReply(o)
+	records := reply.parseFlat(ctx, flatSpec{start: "mac", count: "Total number of clients", labels: clientLabels})
+	clients := make([]wireless.Client, 0, len(records))
+	for _, r := range records {
+		if reply.cancelled(ctx) {
+			break
+		}
+		c, ok := client(r, reply.sc)
 		if !ok {
-			sc.Issue("invalid_mac", r.line)
+			reply.sc.Issue("invalid_mac", r.line)
+			continue
+		}
+		if !target.IsZero() && c.MAC != target {
+			reply.sc.Issue("station_mismatch", r.line)
 			continue
 		}
 		clients = append(clients, c)
 	}
 	// An empty table prints no total at all, which means zero clients.
-	total, known := res.reported("total number of clients")
-	return observe(wireless.DimensionClients, o, clients, &sc, countCheck(total, known, len(res.records))...)
+	return observe(wireless.DimensionClients, reply, clients)
 }
 
-func client(r *record) (wireless.Client, bool) {
+func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 	mac := r.mac("mac")
-	if mac.IsZero() {
+	if mac.IsZero() || !mac.Unicast() {
 		return wireless.Client{}, false
 	}
 	c := wireless.Client{
@@ -102,28 +106,46 @@ func client(r *record) (wireless.Client, bool) {
 		SleepCount: r.num("sleep"),
 		Extra:      r.extras(),
 	}
-	c.RxRate, c.TxRate, _ = pair(r.str("rate"))
-	c.RxKbps, c.TxKbps, _ = pair(r.str("speed"))
+	if rate := r.str("rate"); rate != "" {
+		var valid bool
+		c.RxRate, c.TxRate, valid = pair(rate, mbps)
+		if !valid {
+			sc.Issue("invalid_rate", r.line)
+		}
+	}
+	if speed := r.str("speed"); speed != "" {
+		var valid bool
+		c.RxKbps, c.TxKbps, valid = pair(speed, kbps)
+		if !valid {
+			sc.Issue("invalid_speed", r.line)
+		}
+	}
 	c.Online, c.OnlineKnown = duration(r.str("online"))
 	return c, true
 }
 
 // parseSessions decodes "display dot1x connection" and
 // "display mac-authentication connection", which share one layout.
-func parseSessionsContext(ctx context.Context, dim evidence.Dimension, kind wireless.AuthKind, o capture.Output, loc *time.Location) evidence.Observation[wireless.AuthSession] {
-	var sc parse.Scanner
-	res := parseFlat(bodyContext(ctx, o), flatSpec{start: "mac", labels: sessionLabels}, &sc)
-	sessions := make([]wireless.AuthSession, 0, len(res.records))
-	for _, r := range res.records {
+func (v *Vendor) parseSessionsContext(ctx context.Context, dim evidence.Dimension, kind wireless.AuthKind, o capture.Output, loc *time.Location) evidence.Observation[wireless.AuthSession] {
+	reply := newReply(o)
+	records := reply.parseFlat(ctx, flatSpec{start: "mac", count: "Total connections", labels: sessionLabels})
+	sessions := make([]wireless.AuthSession, 0, len(records))
+	for _, r := range records {
+		if reply.cancelled(ctx) {
+			break
+		}
 		s := session(kind, r, loc)
-		if s.MAC.IsZero() {
-			sc.Issue("invalid_mac", r.line)
+		if s.MAC.IsZero() || !s.MAC.Unicast() {
+			reply.sc.Issue("invalid_mac", r.line)
+			continue
+		}
+		if target := v.stationFor(dim); !target.IsZero() && s.MAC != target {
+			reply.sc.Issue("station_mismatch", r.line)
 			continue
 		}
 		sessions = append(sessions, s)
 	}
-	total, known := res.reported("total connections")
-	return observe(dim, o, sessions, &sc, countCheck(total, known, len(res.records))...)
+	return observe(dim, reply, sessions)
 }
 
 func session(kind wireless.AuthKind, r *record, loc *time.Location) wireless.AuthSession {
@@ -153,11 +175,14 @@ func session(kind wireless.AuthKind, r *record, loc *time.Location) wireless.Aut
 }
 
 // parseBSS decodes "display wlan bss all verbose".
-func parseBSS(o capture.Output) evidence.Observation[wireless.BSS] {
-	var sc parse.Scanner
-	res := parseFlat(body(o), flatSpec{start: "ap_name", labels: bssLabels}, &sc)
-	out := make([]wireless.BSS, 0, len(res.records))
-	for _, r := range res.records {
+func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wireless.BSS] {
+	reply := newReply(o)
+	records := reply.parseFlat(ctx, flatSpec{start: "ap_name", count: "Current BSS number", labels: bssLabels})
+	out := make([]wireless.BSS, 0, len(records))
+	for _, r := range records {
+		if reply.cancelled(ctx) {
+			break
+		}
 		b := wireless.BSS{
 			APName:   r.str("ap_name"),
 			RadioID:  r.num("radio"),
@@ -168,9 +193,13 @@ func parseBSS(o capture.Output) evidence.Observation[wireless.BSS] {
 			AKM:      r.akm("akm"),
 			UserAuth: r.lower("user_auth"),
 		}
+		if b.APName == "" || b.BSSID.IsZero() || !b.BSSID.Unicast() || b.RadioID <= 0 {
+			reply.sc.Issue("invalid_bss", r.line)
+			continue
+		}
 		out = append(out, b)
 	}
-	return observe(wireless.DimensionBSS, o, out, &sc)
+	return observe(wireless.DimensionBSS, reply, out)
 }
 
 // addr parses an IPv4 or IPv6 address, or returns the zero Addr.

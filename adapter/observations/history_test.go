@@ -1,0 +1,92 @@
+package observations_test
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/environment"
+
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/observations"
+	"github.com/gatework/wireless/vendors/h3c"
+)
+
+func TestHistoryPinsSelectedMembersInExactTimeOrder(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	other := d
+	other.Labels = map[string]string{"view": "other"}
+	later := epoch.Add(time.Microsecond)
+	path := publish(t, root, "second", later, member(d, later, wireless.DimensionClients))
+	publish(t, root, "first", epoch, member(d, epoch, wireless.DimensionClients), member(other, epoch, wireless.DimensionClients))
+	h := observations.History{Path: path, Targets: []device.Device{d}}
+	var got []string
+	err := h.Walk(t.Context(), epoch, epoch.Add(time.Hour), func(id string, at time.Time, _ device.Device, c capture.Capture, r cache.Receipt) error {
+		if c.DeviceKey != cache.DeviceKey(d, "") || r.DeviceKey() != c.DeviceKey || !c.RecordedAt().Equal(at) {
+			t.Fatalf("wrong member at %s: %v", id, at)
+		}
+		got = append(got, id)
+		if len(got) == 1 {
+			at := later.Add(time.Minute)
+			publish(t, root, "concurrent", at, member(d, at, wireless.DimensionClients))
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(got, []string{"first", "second"}) {
+		t.Fatalf("history = %v, err = %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var visits int
+	err = h.Walk(ctx, epoch, epoch.Add(time.Hour), func(string, time.Time, device.Device, capture.Capture, cache.Receipt) error {
+		visits++
+		cancel()
+		return nil
+	})
+	if visits != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("visits = %d, err = %v", visits, err)
+	}
+}
+
+func TestHistoryLimitsCallbacksToOverlappingAcquisitions(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	start, end := epoch, epoch.Add(100*time.Millisecond)
+	for id, at := range map[string]time.Time{
+		"before": start.Add(-time.Nanosecond), "first": start,
+		"last": end.Add(-time.Nanosecond), "after": end,
+	} {
+		publish(t, root, id, at, member(d, at, wireless.DimensionClients))
+	}
+	crossing := environment.Collection{ID: "crossing", Module: "wireless", Started: start.Add(-time.Minute), Finished: start,
+		Devices: []environment.Member{member(d, start, wireless.DimensionClients)}}
+	if err := environment.Publish(t.Context(), root, "test", crossing); err != nil {
+		t.Fatal(err)
+	}
+	path, err := environment.Path(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	var accepted int
+	h := observations.History{Path: path, Accept: func(device.Device, string) bool {
+		accepted++
+		return true
+	}}
+	err = h.Walk(t.Context(), start, end, func(id string, _ time.Time, _ device.Device, _ capture.Capture, _ cache.Receipt) error {
+		ids = append(ids, id)
+		return nil
+	})
+	if err != nil || accepted != 3 || !slices.Equal(ids, []string{"crossing", "first", "last"}) {
+		t.Fatalf("accepted %d, visited %v, err = %v", accepted, ids, err)
+	}
+}

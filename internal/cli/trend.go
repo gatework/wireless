@@ -1,0 +1,141 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	nbootstrap "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/wireless/adapter/observations"
+	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/trend"
+)
+
+func (a *app) trendCommand() *cobra.Command {
+	var opts trend.Options
+	var group string
+	cmd := &cobra.Command{Use: "trend", Short: shortTrend, Args: cobra.NoArgs, Example: exampleTrend,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if a.live || a.snapshot != "" {
+				return fmt.Errorf("%w: %s", ncli.ErrUsage, errTrendSource)
+			}
+			opts.End = a.env.Now()
+			opts.GroupBy = trend.GroupBy(group)
+			if opts.GroupBy != trend.BySite && opts.GroupBy != trend.BySSID && opts.GroupBy != trend.ByAP {
+				return fmt.Errorf("%w: %s", ncli.ErrUsage, errTrendGroup)
+			}
+			return a.runTrend(cmd.Context(), opts)
+		}}
+	cmd.Flags().StringVar(&group, "group-by", string(trend.BySite), flagTrendGroup)
+	cmd.Flags().DurationVar(&opts.Window, "since", defaultSince, flagTrendSince)
+	cmd.Flags().IntVar(&opts.Top, "top", 20, flagTrendTop)
+	return cmd
+}
+
+func (a *app) runTrend(ctx context.Context, opts trend.Options) error {
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
+	if err != nil {
+		return err
+	}
+	targets, err := a.targets(ctx, cfg)
+	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
+		return err
+	}
+	if a.selected != nil && len(targets) == 0 {
+		targets = []device.Device{}
+	}
+	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
+	var path string
+	if layout.DataRoot() != "" {
+		path, err = environment.Path(layout.DataRoot(), layout.EnvironmentName(cfg.Environment))
+		if err != nil {
+			return err
+		}
+	}
+	expected := make(map[string]bool, len(targets))
+	for _, d := range targets {
+		expected[d.ID] = true
+	}
+	h := observations.History{Path: path, Targets: targets, Accept: func(d device.Device, prompt string) bool {
+		name := sysnameOf(prompt)
+		if a.selector.Excludes(d, name) {
+			delete(expected, d.ID)
+			return false
+		}
+		return targets != nil || a.selector.MatchNames(d, name)
+	}}
+	opts.Sites, opts.Quality, opts.Roaming = cfg.Sites, cfg.Models.Quality, cfg.Models.Roaming
+	report, err := workflow.Trend(ctx, h, cfg.Vendor(), opts, expected)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		err = a.emitJSON(report)
+	} else {
+		err = a.renderTrend(report)
+	}
+	if err != nil {
+		return err
+	}
+	if report.Incomplete {
+		return errIncomplete
+	}
+	return nil
+}
+
+func trendValue(v *float64, suffix string) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%s", *v, suffix)
+}
+
+func trendCount(v *int) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprint(*v)
+}
+
+func trendReasons(reasons []string) string {
+	var words []string
+	for _, reason := range reasons {
+		words = append(words, firstNonEmpty(trendWords[reason], reason))
+	}
+	return strings.Join(words, "、")
+}
+
+func (a *app) renderTrend(r trend.Report) error {
+	for _, window := range []struct {
+		name string
+		c    trend.Coverage
+	}{{trendPrevious, r.Previous}, {trendCurrent, r.Current}} {
+		c := window.c
+		a.printf(msgTrendCoverage, window.name, timeCell(c.Start), timeCell(c.End), len(c.Collections), len(c.Controllers), c.ClientSamples, c.APSamples, trendReasons(c.Reasons))
+	}
+	if r.Total == 0 {
+		a.printf(msgTrendEmpty)
+		return nil
+	}
+	table := newTable(headTrend...)
+	for _, g := range r.Groups {
+		name := firstNonEmpty(g.Name, trendUnknown)
+		if g.Controller != "" {
+			name = g.Controller + "/" + name
+		}
+		m := g.Current
+		table.add(name, trendCount(m.Peak), trendCount(m.P95), trendValue(m.WeakPercent, "%"), trendValue(g.Change.Weak, ""), trendCount(m.P10), trendValue(m.BusyPercent, "%"), trendValue(m.CongestedPercent, "%"), trendValue(m.RoamRate, ""), trendReasons(m.Reasons))
+	}
+	if err := table.render(a.env.Stdout); err != nil {
+		return err
+	}
+	a.printf(msgTrendFoot, len(r.Groups), r.Total)
+	return nil
+}

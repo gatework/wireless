@@ -1,6 +1,11 @@
 package quality
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+)
 
 // Factor is one dimension of link quality.
 type Factor string
@@ -74,18 +79,44 @@ func DefaultProfile() Profile {
 // Validate checks every curve, positive weights for every factor and
 // ordered grade bounds.
 func (p Profile) Validate() error {
+	var total float64
 	for _, f := range Factors() {
+		total += p.Weights[f]
 		if err := p.curve(f).Validate(); err != nil {
 			return fmt.Errorf("%w: %s curve", ErrInvalidProfile, f)
 		}
-		if p.Weights[f] <= 0 || p.Slack[f] < 0 {
+		if !finite(p.Weights[f]) || !finite(p.Slack[f]) || p.Weights[f] <= 0 || p.Slack[f] < 0 {
 			return fmt.Errorf("%w: %s weight or slack", ErrInvalidProfile, f)
 		}
 	}
-	if p.Excellent <= p.Good || p.Good <= p.Fair || p.Fair <= 0 || p.Poor <= 0 || p.BusyClients <= 0 {
+	if !finite(total * 100) {
+		return fmt.Errorf("%w: weight overflow", ErrInvalidProfile)
+	}
+	if len(p.Weights) != len(Factors()) {
+		return fmt.Errorf("%w: unknown weight", ErrInvalidProfile)
+	}
+	for f := range p.Slack {
+		if _, ok := p.Weights[f]; !ok {
+			return fmt.Errorf("%w: unknown slack", ErrInvalidProfile)
+		}
+	}
+	if !finite(p.Poor) || p.Poor <= 0 || p.Poor > 100 || p.BusyClients <= 0 ||
+		p.Excellent > 100 || p.Excellent <= p.Good || p.Good <= p.Fair || p.Fair <= 0 {
 		return fmt.Errorf("%w: bounds", ErrInvalidProfile)
 	}
 	return nil
+}
+
+// Clone copies all configurable curves and factor tables.
+func (p Profile) Clone() Profile {
+	p.Signal = slices.Clone(p.Signal)
+	p.Efficiency = slices.Clone(p.Efficiency)
+	p.Airtime = slices.Clone(p.Airtime)
+	p.Noise = slices.Clone(p.Noise)
+	p.Load = slices.Clone(p.Load)
+	p.Weights = maps.Clone(p.Weights)
+	p.Slack = maps.Clone(p.Slack)
+	return p
 }
 
 func (p Profile) curve(f Factor) Curve {
@@ -103,3 +134,5 @@ func (p Profile) curve(f Factor) Curve {
 	}
 	return nil
 }
+
+func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }

@@ -9,9 +9,8 @@
 # environment: lab
 # snapshot: "<snapshot ID>"
 
-# Local cache every query reads. Stale dimensions refresh automatically
-# when controllers and credentials are configured; a failed refresh falls
-# back to the cache and the banner says how old the data is.
+# Queries read local evidence by default. Use --live for a fresh query
+# or cache refresh to apply the configured TTLs.
 cache:
   # dir: ~/custom-wireless-cache
   refresh: auto                  # auto | live | offline
@@ -33,11 +32,11 @@ parallel: 8
 timezone: Asia/Shanghai
 
 controllers:
-  - {host: 192.0.2.10, name: AC-HQ, site: hq, role: wlc}
+  - {id: ac1, host: 192.0.2.10, name: AC-HQ, site: hq, role: wlc}
   - {host: 192.0.2.20, name: AC-BRANCH}
 
 ssh:
-  host_key_policy: strict        # strict | accept_new | replace
+  host_key_policy: strict        # strict | accept-new | replace (requires known_hosts)
   # known_hosts: ~/.ssh/known_hosts
   # jump_host: ops@bastion.example.com
   login_timeout: 30s
@@ -71,6 +70,12 @@ roaming:
   # area_pattern: '(\d+F)|^(\d+[A-Z])_'
 
 
+# Optional overrides for trend --group-by site. Use the inventory ID.
+# Without a same-batch AP group, trend uses the recorded controller site.
+# trend:
+#   sites:
+#     - {controller: ac1, ap_group: HQ-Office, site: hq-office}
+
 # Days of station sightings kept for roaming analysis (wireless watch).
 history_days: 7
 
@@ -93,6 +98,7 @@ history_days: 7
 # watch:
 #   interval: 2m
 #   sweep: "0 */6 * * *"
+#   sweep_timeout: 30m            # includes waiting for a client sampling job
 #   events:
 #     webhook: https://hooks.example.com/wireless
 #     min_severity: medium

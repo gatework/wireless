@@ -2,7 +2,6 @@ package quality
 
 import (
 	"errors"
-	"slices"
 )
 
 // ErrInvalidProfile reports a profile that cannot score.
@@ -42,22 +41,11 @@ func (c Curve) Validate() error {
 	if len(c) < 2 {
 		return ErrInvalidProfile
 	}
-	increasing := slices.IsSortedFunc(c, func(a, b Anchor) int {
-		switch {
-		case a.Value < b.Value:
-			return -1
-		case a.Value > b.Value:
-			return 1
-		}
-		return 0
-	})
 	for i, a := range c {
-		if a.Score < 0 || a.Score > 100 || i > 0 && a.Value == c[i-1].Value {
+		if !finite(a.Value) || !finite(a.Score) || a.Score < 0 || a.Score > 100 ||
+			i > 0 && (a.Value <= c[i-1].Value || !finite(a.Value-c[i-1].Value)) {
 			return ErrInvalidProfile
 		}
-	}
-	if !increasing {
-		return ErrInvalidProfile
 	}
 	return nil
 }

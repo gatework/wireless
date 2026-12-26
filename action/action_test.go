@@ -102,7 +102,7 @@ func TestRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := &session{readbacks: tc.readbacks}
-			rec, _ := apply.Run(t.Context(), apply.Request[action.State]{Mode: apply.ModeExecute, Plan: p, Session: s, Journal: &journal{}})
+			rec := runPlan(t, p, s)
 			if rec.Status != tc.status || len(s.writes) != tc.writes {
 				t.Errorf("status %s writes %v", rec.Status, s.writes)
 			}

@@ -408,7 +408,7 @@ func TestStatusIncludesLastFailedAttemptWithoutCapture(t *testing.T) {
 		if format == "json" {
 			args = append(args, "--json")
 		}
-		code := cli.Run(t.Context(), args, cli.Env{Home: t.TempDir(), Environ: []string{"WIRELESS_CACHE=" + dir}, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag})
+		code := cli.Run(t.Context(), args, cli.Env{Home: t.TempDir(), Environ: []string{"WIRELESS_CACHE=" + cacheRoot(dir)}, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag})
 		if code != cli.ExitIncomplete || !strings.Contains(out.String(), host.String()) {
 			t.Fatalf("%s status %d %s %s", format, code, &out, &diag)
 		}

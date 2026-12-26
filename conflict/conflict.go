@@ -4,7 +4,7 @@
 //
 //   - many stations claiming one address point at a static address
 //     configured on devices, or a rogue DHCP server; an address outside
-//     the controller's usual subnets confirms it, and a shared vendor
+//     the controller's usual subnets warrants investigation, and a shared vendor
 //     prefix among the MACs points at one batch of devices;
 //   - two stations trading one address again and again are usually one
 //     device with two interfaces, or a phone switching between its
@@ -60,7 +60,7 @@ type Group struct {
 	MACs       []wireless.MAC      `json:"macs"`
 	Pattern    Pattern             `json:"pattern"`
 	// Foreign reports an address outside every subnet the controller's
-	// clients normally use.
+	// clients normally use. An incomplete client listing cannot establish this.
 	Foreign bool `json:"foreign,omitempty"`
 	// Batches lists vendor prefixes (OUI) shared by several of the MACs.
 	Batches []Batch `json:"batches,omitempty"`
@@ -76,35 +76,23 @@ type Batch struct {
 // and classifies each group, most frequent first.
 func Analyze(s *wireless.Snapshot, since time.Time) []Group {
 	known := usualSubnets(s)
-	index := map[netip.Addr]int{}
-	pairs := map[netip.Addr]map[[2]wireless.MAC]int{}
+	index := map[netip.Addr]*claimants{}
 	var out []Group
 	for _, c := range s.Conflicts.Facts {
 		if c.At.Before(since) {
 			continue
 		}
-		i, ok := index[c.IP]
-		if !ok {
-			i = len(out)
-			index[c.IP] = i
+		claims := index[c.IP]
+		if claims == nil {
+			claims = &claimants{group: len(out), seen: make(map[wireless.MAC]bool)}
+			index[c.IP] = claims
 			out = append(out, Group{Controller: s.Controller, IP: c.IP})
-			pairs[c.IP] = map[[2]wireless.MAC]int{}
 		}
-		g := &out[i]
-		g.Count++
-		if c.At.After(g.Latest) {
-			g.Latest = c.At
-		}
-		for _, m := range []wireless.MAC{c.NewMAC, c.OldMAC} {
-			if !m.IsZero() && !slices.Contains(g.MACs, m) {
-				g.MACs = append(g.MACs, m)
-			}
-		}
-		pairs[c.IP][pairKey(c.NewMAC, c.OldMAC)]++
+		claims.add(&out[claims.group], c)
 	}
 	for i := range out {
 		g := &out[i]
-		g.Pattern = classify(g, pairs[g.IP])
+		g.Pattern = index[g.IP].pattern()
 		g.Foreign = g.IP.Is4() && len(known) > 0 && !slices.Contains(known, prefix16(g.IP))
 		g.Batches = batches(g.MACs)
 	}
@@ -112,25 +100,51 @@ func Analyze(s *wireless.Snapshot, since time.Time) []Group {
 	return out
 }
 
-func classify(g *Group, pairs map[[2]wireless.MAC]int) Pattern {
-	if len(g.MACs) >= sharedMACs {
-		return PatternShared
+// Once a third address appears the group is shared. Until then every
+// valid two-party claim belongs to the same unordered pair.
+type claimants struct {
+	group int
+	seen  map[wireless.MAC]bool
+	pairs int
+}
+
+func (a *claimants) add(g *Group, c wireless.IPConflict) {
+	g.Count++
+	if c.At.After(g.Latest) {
+		g.Latest = c.At
 	}
-	for _, n := range pairs {
-		if n >= pairRepeat {
-			return PatternPair
+	for _, m := range [...]wireless.MAC{c.NewMAC, c.OldMAC} {
+		if !m.IsZero() && m.Unicast() && !a.seen[m] {
+			g.MACs = append(g.MACs, m)
+			a.seen[m] = true
 		}
 	}
-	return PatternSporadic
+	if c.NewMAC != c.OldMAC && a.seen[c.NewMAC] && a.seen[c.OldMAC] {
+		a.pairs++
+	}
+}
+
+func (a *claimants) pattern() Pattern {
+	switch {
+	case len(a.seen) >= sharedMACs:
+		return PatternShared
+	case a.pairs >= pairRepeat:
+		return PatternPair
+	default:
+		return PatternSporadic
+	}
 }
 
 // usualSubnets returns the IPv4 /16 prefixes holding at least knownShare
 // of the controller's current clients.
 func usualSubnets(s *wireless.Snapshot) []netip.Prefix {
+	if !s.Clients.Status.Complete() {
+		return nil
+	}
 	counts := map[netip.Prefix]int{}
 	total := 0
 	for _, c := range s.Clients.Facts {
-		if c.IPv4.IsValid() {
+		if c.IPv4.Is4() && !c.IPv4.IsUnspecified() {
 			counts[prefix16(c.IPv4)]++
 			total++
 		}
@@ -145,11 +159,11 @@ func usualSubnets(s *wireless.Snapshot) []netip.Prefix {
 }
 
 // batches finds vendor prefixes shared by several MACs. Locally
-// administered (random) MACs carry no vendor and are skipped.
+// administered addresses do not reliably identify a vendor.
 func batches(macs []wireless.MAC) []Batch {
 	counts := map[string]int{}
 	for _, m := range macs {
-		if !m.Randomized() {
+		if !m.LocallyAdministered() {
 			counts[m.Hex()[:6]]++
 		}
 	}
@@ -166,11 +180,4 @@ func batches(macs []wireless.MAC) []Batch {
 func prefix16(a netip.Addr) netip.Prefix {
 	p, _ := a.Prefix(16)
 	return p
-}
-
-func pairKey(a, b wireless.MAC) [2]wireless.MAC {
-	if a.Hex() > b.Hex() {
-		a, b = b, a
-	}
-	return [2]wireless.MAC{a, b}
 }

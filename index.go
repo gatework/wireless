@@ -2,6 +2,7 @@ package wireless
 
 import (
 	"iter"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -23,6 +24,8 @@ type Index struct {
 	load      map[apKey]int
 	radios    map[radioKey]RadioLoad
 	byMAC     map[MAC][]int
+	joins     []snapshotJoins
+	byIP      map[netip.Addr][]association
 }
 
 type radioKey struct {
@@ -59,6 +62,7 @@ func NewIndex(snapshots ...*Snapshot) *Index {
 		load:     map[apKey]int{},
 		radios:   map[radioKey]RadioLoad{},
 		byMAC:    map[MAC][]int{},
+		byIP:     map[netip.Addr][]association{},
 	}
 	for _, s := range snapshots {
 		if s != nil {
@@ -78,7 +82,7 @@ func (ix *Index) Find(q Query) Result {
 		seen := map[MAC]bool{}
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
-			if q.MatchClient(*c) {
+			if q.MatchClient(*c) || slices.ContainsFunc(ix.sessions[stationKey{i, c.MAC}], q.MatchSession) {
 				r.Clients = append(r.Clients, ix.clientView(i, c))
 				seen[c.MAC] = true
 			}
@@ -155,6 +159,7 @@ func (ix *Index) RadioLoad(host, ap string, radio int) RadioLoad {
 func (ix *Index) add(s *Snapshot) {
 	i := len(ix.snapshots)
 	ix.snapshots = append(ix.snapshots, s)
+	ix.joins = append(ix.joins, buildJoins(s))
 	for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
 		for j := range list {
 			k := stationKey{i, list[j].MAC}
@@ -169,7 +174,11 @@ func (ix *Index) add(s *Snapshot) {
 		ap := &s.AccessPoints.Facts[j]
 		ix.aps[apKey{i, ap.Name}] = ap
 	}
-	for _, c := range s.Clients.Facts {
+	for j := range s.Clients.Facts {
+		c := &s.Clients.Facts[j]
+		if c.IPv4.IsValid() {
+			ix.byIP[c.IPv4] = append(ix.byIP[c.IPv4], association{snapshot: i, client: c})
+		}
 		ix.load[apKey{i, c.APName}]++
 		rk := radioKey{i, c.APName, c.RadioID}
 		rl := ix.radios[rk]
@@ -199,9 +208,9 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 	if s.Clients.Status == evidence.StatusComplete {
 		v.RadioLoad = ix.radios[radioKey{i, c.APName, c.RadioID}]
 	}
-	if cfg, ok := s.Config(); ok {
+	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
 		v.Config = cfg
-		if t, ok := cfg.TemplateForSSID(c.SSID); ok {
+		if t, ok := ix.joins[i].template(cfg, c); ok {
 			v.Template = &t
 			v.Chain = cfg.Chain(t)
 			if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen {
@@ -211,11 +220,7 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 			}
 		}
 	}
-	for _, conflict := range s.Conflicts.Facts {
-		if conflict.NewMAC == c.MAC || conflict.OldMAC == c.MAC || c.IPv4.IsValid() && conflict.IP == c.IPv4 {
-			v.Conflicts = append(v.Conflicts, conflict)
-		}
-	}
+	v.Conflicts = ix.joins[i].conflicts(s.Conflicts.Facts, c)
 	for _, other := range ix.byMAC[c.MAC] {
 		if other != i {
 			v.Elsewhere = append(v.Elsewhere, ix.snapshots[other].Controller)
@@ -237,7 +242,7 @@ func (ix *Index) orphanSessions(i int, q Query, associated map[MAC]bool) []Sessi
 			if associated[a.MAC] {
 				continue
 			}
-			if q.MatchMAC(a.MAC) || q.MatchAddr(a.IPv4) || q.MatchAddr(a.IPv6) || q.MatchName(a.Username) {
+			if q.MatchSession(a) {
 				out = append(out, SessionView{Controller: s.Controller, Session: a})
 			}
 		}
@@ -311,14 +316,6 @@ type ClientView struct {
 	// Elsewhere lists other controllers that also report this MAC, which
 	// means an inter-controller roam in progress or a duplicated address.
 	Elsewhere []Controller `json:"elsewhere,omitempty"`
-}
-
-// Session returns the first authenticator session, if any.
-func (v *ClientView) Session() (*AuthSession, bool) {
-	if len(v.Sessions) == 0 {
-		return nil, false
-	}
-	return v.Sessions[0], true
 }
 
 // SignalDBm estimates the client's signal from its radio's noise floor.

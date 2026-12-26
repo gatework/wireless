@@ -18,6 +18,7 @@ import (
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/environment"
 	"github.com/gatework/netops/term"
@@ -50,31 +51,7 @@ func (a *app) collectCommand() *cobra.Command {
 				return a.previewCollect(cmd.Context())
 			}
 			res, err := a.collect(cmd.Context(), selected, parallel, quiet, maxAge, ops.Notify{}, output)
-			if err != nil && len(res.Summary.Devices) == 0 {
-				return err
-			}
-			if a.json {
-				if err := a.emitJSON(res); err != nil {
-					return err
-				}
-			} else {
-				if len(selected) == 0 {
-					selected = wireless.Dimensions()
-				}
-				if err := writeCollectSummary(a.env.Stderr, res, selected, quiet); err != nil {
-					return err
-				}
-				if err := renderCollect(a, res); err != nil {
-					return err
-				}
-				if res.Path != "" {
-					a.printf(msgCollectPath, res.Path)
-				}
-			}
-			if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
-				return errIncomplete
-			}
-			return nil
+			return a.finishCollect(res, err, selected, quiet)
 		},
 	}
 	ncli.CollectionFlags(cmd.Flags(), nil, &maxAge)
@@ -84,6 +61,37 @@ func (a *app) collectCommand() *cobra.Command {
 	cmd.Flags().StringVarP(&output, "output", "o", "", flagCollectOutput)
 	cmd.Flags().IntVar(&parallel, "parallel", 0, flagParallel)
 	return cmd
+}
+
+func (a *app) finishCollect(res workflow.Collected, err error, selected []evidence.Dimension, quiet bool) error {
+	if err != nil && len(res.Summary.Devices) == 0 {
+		return err
+	}
+	if slices.Contains(failure.Classify(err), failure.CodeStorage) {
+		_ = term.Printf(a.env.Stderr, msgCollectionStorage)
+	}
+	if a.json {
+		if err := a.emitJSON(res); err != nil {
+			return err
+		}
+	} else {
+		if len(selected) == 0 {
+			selected = wireless.Dimensions()
+		}
+		if err := writeCollectSummary(a.env.Stderr, res, selected, quiet); err != nil {
+			return err
+		}
+		if err := renderCollect(a, res); err != nil {
+			return err
+		}
+		if res.Path != "" {
+			a.printf(msgCollectPath, res.Path)
+		}
+	}
+	if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
+		return errIncomplete
+	}
+	return nil
 }
 
 func (a *app) previewCollect(ctx context.Context) error {
@@ -111,7 +119,7 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 	return a.collect(ctx, dims, parallel, quiet, 0, n, "")
 }
 
-func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string) (workflow.Collected, error) {
+func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string) (res workflow.Collected, err error) {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
@@ -137,10 +145,9 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 	if err := nbootstrap.PrepareFileLimit(ctx, min(parallel, len(targets))); err != nil {
 		return workflow.Collected{}, err
 	}
-	events, progress, onPlan := a.collectProgress(ctx, quiet)
 	req := workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
-		MaxAge: maxAge, OnPlan: onPlan, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Events: events, Now: a.env.Now, Notify: n,
+		MaxAge: maxAge, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Now: a.env.Now, Notify: n,
 	}
 	var export *bootstrap.CollectionExport
 	var exportErr error
@@ -157,15 +164,15 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	collection := environment.NewCollection("wireless", a.env.Now())
 	var spool environment.CaptureSpool
-	defer spool.Close()
+	defer func() {
+		if closeErr := spool.Close(); closeErr != nil {
+			err = errors.Join(err, failure.Wrap(failure.CodeStorage, "discard staged captures", closeErr))
+		}
+	}()
 	if layout.DataRoot() != "" {
 		stageCaptures(&req, &spool)
 	}
-	res, err := workflow.Collect(ctx, req)
-	if progress != nil {
-		progress.Close()
-		err = errors.Join(err, progress.Err())
-	}
+	res, err = a.runCollection(ctx, req, quiet)
 	if export != nil {
 		if exportErr != nil || len(res.Receipts) != len(targets) {
 			return workflow.Collected{}, errors.Join(err, exportErr, errors.New("wireless: incomplete collection export"), export.Discard())
@@ -175,15 +182,33 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 			return workflow.Collected{}, errors.Join(err, exportErr, export.Discard())
 		}
 	}
-	writeErr := a.publishCollection(ctx, layout, cfg, collection, &spool, &res)
-	return res, errors.Join(err, writeErr)
+	if writeErr := a.publishCollection(ctx, layout, cfg, collection, &spool, &res); writeErr != nil {
+		err = errors.Join(err, failure.Wrap(failure.CodeStorage, "publish collection", writeErr))
+	}
+	return res, err
+}
+
+func (a *app) runCollection(ctx context.Context, req workflow.CollectRequest, quiet bool) (workflow.Collected, error) {
+	// The progress renderer owns a goroutine. Start it only after export
+	// preflight, so even a rejected output directory cannot leak a worker.
+	var progress *term.BatchProgress
+	req.Events, progress, req.OnPlan = a.collectProgress(ctx, quiet)
+	res, err := workflow.Collect(ctx, req)
+	if progress != nil {
+		progress.Close()
+		err = errors.Join(err, progress.Err())
+	}
+	return res, err
 }
 
 func stageCaptures(req *workflow.CollectRequest, spool *environment.CaptureSpool) {
 	original := req.Export
 	req.Export = func(ctx context.Context, c capture.Capture, r cache.Receipt) error {
 		if err := spool.Put(ctx, c); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return failure.Wrap(failure.CodeStorage, "stage collection", err)
 		}
 		if original != nil {
 			return original(ctx, c, r)

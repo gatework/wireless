@@ -79,6 +79,8 @@ type Radio struct {
 	Bandwidth   string `json:"bandwidth,omitempty"`
 	// Usage is the channel utilization in percent, as busy airtime.
 	Usage int `json:"usage_percent"`
+	// UsageUnknown distinguishes a missing reading from a measured zero.
+	UsageUnknown bool `json:"usage_unknown,omitempty"`
 	// MaxPower is the transmit power ceiling in dBm.
 	MaxPower int `json:"max_power_dbm,omitempty"`
 	// NoiseFloor is in dBm; zero means not measured.
@@ -104,7 +106,7 @@ func (r *Radio) Noise() (int, bool) {
 
 // Measured reports whether the radio's utilization is a measurement: a
 // radio that is down reports zero usage, which means nothing.
-func (r *Radio) Measured() bool { return r.Up }
+func (r *Radio) Measured() bool { return r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100 }
 
 // Band derives the band from the radio type, falling back to the channel.
 func (r *Radio) Band() Band {

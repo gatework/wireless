@@ -34,15 +34,65 @@ func (a *app) tracks(ctx context.Context, d time.Duration, keep func(wireless.MA
 	if err != nil || cfg.Snapshot != "" {
 		return nil, err
 	}
-	var filter func(roam.Observation) bool
-	if keep != nil {
-		filter = func(o roam.Observation) bool { return keep(o.MAC) }
-	}
-	obs, err := cfg.Sightings().Read(ctx, a.env.Now().Add(-d), filter)
-	if err != nil || len(obs) == 0 {
+	allowed := a.historyHosts()
+	now := a.env.Now()
+	gaps := map[wireless.MAC]bool{}
+	journal := cfg.Sightings()
+	tracks, err := cfg.Models.Roaming.AnalyzeStream(ctx, func(ctx context.Context, visit func(roam.Observation)) error {
+		return journal.Walk(ctx, now.Add(-d), func(o roam.Observation) {
+			if o.At.After(now) || keep != nil && !keep(o.MAC) {
+				return
+			}
+			if allowed != nil && !allowed[o.Host] {
+				gaps[o.MAC] = true
+				return
+			}
+			visit(o)
+		})
+	})
+	if err != nil || len(tracks) == 0 {
 		return nil, err
 	}
-	return cfg.Models.Roaming.Tracks(obs), nil
+	for i := range tracks {
+		if gaps[tracks[i].MAC] {
+			// Never infer an adjacent transition through a hidden controller.
+			tracks[i].Insufficient = true
+			tracks[i].Events = nil
+			tracks[i].PingPong = nil
+		}
+	}
+	return tracks, nil
+}
+
+func (a *app) historyHosts() map[string]bool {
+	if a.fresh == nil {
+		return nil
+	}
+	hosts := make(map[string]bool, len(a.fresh.Controllers))
+	for _, c := range a.fresh.Controllers {
+		hosts[c.Host] = true
+	}
+	return hosts
+}
+
+// prepareTracks reads the journal once even if an account matches many stations.
+func (a *app) prepareTracks(ctx context.Context, d time.Duration, views []wireless.ClientView) error {
+	if a.station != nil && a.station.history {
+		return nil
+	}
+	keep := map[wireless.MAC]bool{}
+	for _, v := range views {
+		keep[v.Client.MAC] = true
+	}
+	tracks, err := a.tracks(ctx, d, func(m wireless.MAC) bool { return keep[m] })
+	if err != nil {
+		return err
+	}
+	a.journalTracks = make(map[wireless.MAC]roam.Track, len(tracks))
+	for i := range tracks {
+		a.journalTracks[tracks[i].MAC] = tracks[i]
+	}
+	return nil
 }
 
 // trackOf returns one station's track: the controller's own roam history
@@ -59,6 +109,10 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 		var observations []roam.Observation
 		if ok {
 			proof, observations = saved.window(proof, a.trackWindow, d)
+			allowed := a.historyHosts()
+			if allowed != nil && slices.ContainsFunc(observations, func(o roam.Observation) bool { return !allowed[o.Host] }) {
+				proof.Status, proof.Records, observations = "out_of_scope", 0, nil
+			}
 		}
 		if a.fresh != nil {
 			a.fresh.Roaming = append(a.fresh.Roaming, proof)
@@ -72,8 +126,19 @@ func (a *app) trackOf(ctx context.Context, v *wireless.ClientView, d time.Durati
 			return nil
 		}
 	}
+	if a.journalTracks != nil {
+		t, found := a.journalTracks[v.Client.MAC]
+		if !found {
+			return nil
+		}
+		return &t
+	}
 	tracks, err := a.tracks(ctx, d, func(m wireless.MAC) bool { return m == v.Client.MAC })
-	if err != nil || len(tracks) == 0 {
+	if err != nil {
+		a.partialRead = err
+		return nil
+	}
+	if len(tracks) == 0 {
 		return nil
 	}
 	return &tracks[0]
@@ -158,8 +223,8 @@ func (a *app) readVendor(cfg *bootstrap.Config) workflow.Vendor {
 	return cfg.Vendor()
 }
 
-func (r *stationRead) Decode(c capture.Capture) *wireless.Snapshot {
-	return r.device(c.Host).vendor.Decode(c)
+func (r *stationRead) DecodeContext(ctx context.Context, c capture.Capture) (*wireless.Snapshot, error) {
+	return r.device(c.Host).vendor.DecodeContext(ctx, c)
 }
 
 func (r *stationRead) ProbeCommands(dev device.Device, dims []evidence.Dimension) []string {
@@ -186,6 +251,17 @@ func (r *stationRead) remember(host netip.Addr, d stationDevice) {
 	r.devices[host] = d
 }
 
+// A rejected radio query must not invalidate the client's independent
+// mobility query. Without a peer listing the decoder keeps the load unknown.
+func (r *stationRead) radioProbe(v *h3c.Vendor, client wireless.Client) string {
+	if r.radioLoad {
+		if cmd := v.RadioClientsCommand(client); cmd != "" && bootstrap.AllowsProbe(h3c.Platform, cmd) {
+			return cmd
+		}
+	}
+	return ""
+}
+
 // inspect recognizes historical controller-wide listings and newer point
 // lookups by their original command names. Neither represents the other in storage.
 func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
@@ -196,13 +272,30 @@ func (r *stationRead) inspect(ctx context.Context, c capture.Capture) {
 	cmd := d.vendor.CollectCommands(wireless.DimensionClients)[0]
 	if point, ok := c.Answer(cmd); r.radioLoad && cmd != h3c.CommandClients && ok {
 		for _, client := range r.point.Clients(ctx, capture.Capture{Outputs: []capture.Output{point}}).Facts {
-			if command := r.point.RadioClientsCommand(client); command != "" {
+			if command := r.radioProbe(d.vendor, client); command != "" {
 				d.extra = []string{command}
 				break
 			}
 		}
 	}
 	r.remember(c.Host, d)
+}
+
+func (r *stationRead) matched(ctx context.Context, v *h3c.Vendor, c capture.Capture) []wireless.Client {
+	s := v.Stations(ctx, c)
+	macs := map[wireless.MAC]bool{}
+	for _, auth := range s.Sessions() {
+		if r.query.MatchSession(&auth) {
+			macs[auth.MAC] = true
+		}
+	}
+	var clients []wireless.Client
+	for _, client := range s.Clients.Facts {
+		if r.query.MatchClient(client) || macs[client.MAC] {
+			clients = append(clients, client)
+		}
+	}
+	return clients
 }
 
 // supplementSnapshot loads the serving radio and roam tracks identified by the
@@ -213,12 +306,11 @@ func (r *stationRead) supplementSnapshot(ctx context.Context, set *snapshot.Set,
 	requested := slices.Clone(d.extra)
 	tracks := map[string]wireless.MAC{}
 	if r.history {
-		for _, client := range d.vendor.Clients(ctx, c).Facts {
-			if r.query.MatchClient(client) {
-				command := h3c.RoamTrackCommand(client.MAC)
-				requested = append(requested, command)
-				tracks[command] = client.MAC
-			}
+		d.vendor = d.vendor.WithCaptureLocation(ctx, c)
+		for _, client := range r.matched(ctx, d.vendor, c) {
+			command := h3c.RoamTrackCommand(client.MAC)
+			requested = append(requested, command)
+			tracks[command] = client.MAC
 		}
 	}
 	if len(requested) == 0 {
@@ -300,11 +392,9 @@ func (s stationSession) Collect(ctx context.Context, commands []string) (capture
 	}
 	d.extra, d.tracks = nil, make(map[wireless.MAC]savedTrack)
 	var stations []wireless.MAC
-	for _, client := range d.vendor.Clients(ctx, c).Facts {
-		if !s.read.query.MatchClient(client) {
-			continue
-		}
-		if cmd := d.vendor.RadioClientsCommand(client); s.read.radioLoad && cmd != "" {
+	d.vendor = d.vendor.WithCaptureLocation(ctx, c)
+	for _, client := range s.read.matched(ctx, d.vendor, c) {
+		if cmd := s.read.radioProbe(d.vendor, client); cmd != "" {
 			d.extra = append(d.extra, cmd)
 		}
 		if s.read.history {

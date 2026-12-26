@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
@@ -27,6 +25,9 @@ var _ action.Renderer = (*Vendor)(nil)
 // view; the static blacklist is configuration and is changed in system
 // view, then the session returns to user view for the readback.
 func (*Vendor) Render(kind action.Kind, mac wireless.MAC) (action.Script, error) {
+	if mac.IsZero() || !mac.Unicast() {
+		return action.Script{}, action.ErrInvalid
+	}
 	m := mac.H3C()
 	switch kind {
 	case action.KindKick:
@@ -53,7 +54,7 @@ func (*Vendor) Render(kind action.Kind, mac wireless.MAC) (action.Script, error)
 // Observe decodes a readback. For a kick it parses the verbose client
 // record; for the blacklist it looks for the MAC among the listed entries.
 func (v *Vendor) Observe(kind action.Kind, mac wireless.MAC, response string) (action.State, error) {
-	if !kind.Valid() {
+	if !kind.Valid() || mac.IsZero() || !mac.Unicast() {
 		return action.State{}, action.ErrInvalid
 	}
 	o := capture.Output{Raw: response, Command: CommandStaticBlacklist}
@@ -84,10 +85,17 @@ func observeAssociation(mac wireless.MAC, o capture.Output, state action.State) 
 	if !obs.Status.Complete() || len(obs.Issues) != 0 {
 		return action.State{}, errReadback
 	}
-	if len(obs.Facts) == 0 && len(lines) != 0 {
-		if len(lines) != 1 || !strings.EqualFold(strings.TrimSpace(lines[0].Text), "Total number of clients: 0") {
-			return action.State{}, errReadback
+	// Bare exports need a validated total. A single positive record cut
+	// short at the duration field cannot prove a new association.
+	hasTotal := false
+	for _, l := range lines {
+		if label, _, ok := parse.SplitLabel(l.Text, ":"); ok && strings.EqualFold(label, "Total number of clients") {
+			hasTotal = true
+			break
 		}
+	}
+	if !hasTotal && (!closedResponse(o) || len(obs.Facts) == 0 && len(lines) != 0) {
+		return action.State{}, errReadback
 	}
 	for _, c := range obs.Facts {
 		if o.Command != CommandClients && c.MAC != mac {
@@ -114,23 +122,30 @@ func (*Vendor) StaticBlacklist(ctx context.Context, o capture.Output) ([]wireles
 	seen := map[wireless.MAC]bool{}
 	header := false
 	for _, l := range lines {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		words := strings.Fields(l.Text)
 		if len(words) == 0 {
 			continue
 		}
 		line := strings.ToLower(strings.Join(words, " "))
 		if line == "mac address" || line == "mac address duration" || line == "mac address description" {
+			if header || len(out) > 0 {
+				return nil, errReadback
+			}
 			header = true
 			continue
 		}
 		if strings.Trim(line, "- ") == "" {
 			continue
 		}
-		if label, n, ok := strings.Cut(line, ":"); ok && (label == "total number of entries" || label == "total entries") {
-			total, err = strconv.Atoi(strings.TrimSpace(n))
-			if err != nil || total < 0 {
+		if label, n, ok := parse.SplitLabel(line, ":"); ok && (label == "total number of entries" || label == "total entries") {
+			count, ok := parseCount(n)
+			if !ok || total >= 0 {
 				return nil, errReadback
 			}
+			total = count
 			continue
 		}
 		m, err := wireless.ParseMAC(words[0])
@@ -138,18 +153,21 @@ func (*Vendor) StaticBlacklist(ctx context.Context, o capture.Output) ([]wireles
 			return nil, errReadback
 		}
 		seen[m] = true
-		out = append(out, wireless.BlockedMAC{MAC: m, Source: "static", Detail: strings.Join(words[1:], " ")})
+		out = append(out, wireless.BlockedMAC{MAC: m, Source: "static", Detail: blockDetail(words[1:])})
 	}
-	if len(out) == 0 && total < 0 && len(lines) > 0 && !header {
-		return nil, errReadback
-	}
-	if total < 0 && !closedResponse(o) {
-		return nil, errReadback
-	}
-	if total >= 0 && total != len(out) {
+	if !validBlacklistSize(o, total, len(out), len(lines) == 0 || header) {
 		return nil, errReadback
 	}
 	return out, nil
+}
+
+// A count is sufficient on a bare export. Without it, require a complete
+// prompt and recognizable evidence even when there are no entries.
+func validBlacklistSize(o capture.Output, total, observed int, emptyTable bool) bool {
+	if total >= 0 {
+		return total == observed
+	}
+	return (observed > 0 || emptyTable) && closedResponse(o)
 }
 
 func closedResponse(o capture.Output) bool {
@@ -160,26 +178,19 @@ func closedResponse(o capture.Output) bool {
 
 // Comware can return just the command echo and prompt for an empty table.
 func actionBody(ctx context.Context, o capture.Output) ([]parse.Line, error) {
-	if !o.OK() || !utf8.ValidString(o.Raw) {
-		return nil, errReadback
-	}
-	lines, err := o.Body(ctx, promptLine.MatchString)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(strings.TrimSpace(o.Normalized()), o.Command+"\n") && !closedResponse(o) {
+	reply := newReply(o)
+	lines := reply.body(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if reply.rejected {
+		return nil, errRejected
+	}
+	if !reply.sc.Status(o.OK()).Complete() {
 		return nil, errReadback
-	}
-	if len(lines) == 0 {
-		raw := strings.Split(strings.TrimSpace(o.Normalized()), "\n")
-		if len(raw) < 2 || strings.TrimSpace(raw[0]) != o.Command || !promptLine.MatchString(strings.TrimSpace(raw[len(raw)-1])) {
-			return nil, errReadback
-		}
-	}
-	for _, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l.Text), "%") {
-			return nil, errRejected
-		}
 	}
 	return lines, nil
 }

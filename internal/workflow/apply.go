@@ -9,7 +9,9 @@ import (
 	"github.com/gatework/netops/lease"
 
 	"github.com/gatework/netops/apply"
+	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/rollout"
@@ -19,14 +21,18 @@ import (
 
 // ApplyRequest executes station actions, one plan per controller.
 type ApplyRequest struct {
-	Leases   *lease.Manager
-	Holder   lease.Holder
-	Plans    []*change.Plan[action.State]
-	Renderer action.Renderer
-	Dialer   ops.Dialer
-	Journal  func(p *change.Plan[action.State]) apply.Journal
+	Authorize func(device.Device) error
+	Leases    *lease.Manager
+	Holder    lease.Holder
+	Plans     []*change.Plan[action.State]
+	Renderer  action.Renderer
+	Dialer    ops.Dialer
+	Journal   func(p *change.Plan[action.State]) apply.Journal
 	// Save persists the configuration after a verified block or unblock.
 	Save bool
+	// Recheck repeats only the prechecks of an already completed review.
+	// A drifted step requires a new plan even if the same MAC returned.
+	Recheck bool
 	// Observed persists precheck and readback evidence for independent verification.
 	Observed func(context.Context, *change.Plan[action.State], action.State, bool) error
 	Now      func() time.Time
@@ -37,6 +43,10 @@ type ApplyRequest struct {
 // its own session, so that every plan keeps its own journal and outcome.
 // There is no canary or failure budget: the actions are independent.
 func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
+	mode := apply.ModeExecute
+	if r.Recheck {
+		mode = apply.ModeDryRun
+	}
 	succeeded := map[string]bool{}
 	var out []ops.Outcome
 	for _, round := range rounds(r.Plans) {
@@ -46,7 +56,7 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 			if !ok {
 				return out, failure.New(failure.CodeProtocol, "workflow: not a station action")
 			}
-			if c.Requires != "" && !succeeded[c.Requires] {
+			if !r.Recheck && c.Requires != "" && !succeeded[c.Requires] {
 				o, err := r.skipDependent(ctx, p)
 				out = append(out, o)
 				if err != nil {
@@ -60,14 +70,16 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 			continue
 		}
 		first, _ := action.Of(ready[0])
+		save := !r.Recheck && r.Save && first.Action != action.KindKick
 		rep, err := ops.Deploy(ctx, ops.DeployRequest[action.State]{
-			Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
-			Strategy: rollout.Strategy{WaveSize: len(round), MaxFailures: len(round)},
-			Mode:     apply.ModeExecute, Save: r.Save && first.Action != action.KindKick, Now: r.Now,
+			Authorize: r.Authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
+			Strategy: rollout.Strategy{WaveSize: min(len(round), batch.MaxWorkers), MaxFailures: len(round)},
+			Mode:     mode, Save: save, Now: r.Now,
 		})
 		for _, w := range rep.Waves {
-			out = append(out, w.Outcomes...)
 			for _, o := range w.Outcomes {
+				o = StationOutcome(o, save, r.Recheck)
+				out = append(out, o)
 				succeeded[o.Plan] = o.Succeeded()
 			}
 		}
@@ -78,20 +90,20 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 	return out, nil
 }
 
-func (r ApplyRequest) skipDependent(ctx context.Context, p *change.Plan[action.State]) (ops.Outcome, error) {
-	digest, err := p.Digest()
-	if err != nil {
-		return ops.Outcome{}, err
+// StationOutcome applies the same save and replay requirements to live
+// outcomes and outcomes reconstructed from a journal.
+func StationOutcome(o ops.Outcome, save, recheck bool) ops.Outcome {
+	switch {
+	case save && o.Record.Sent() && !o.Saved && o.Succeeded():
+		// A failed final journal write can interrupt the session before
+		// Save even when the record is subsequently finalized.
+		o.Codes = append(o.Codes, failure.CodeUnconfirmed)
+	case recheck && o.Record.Status == apply.StatusDryRun && o.Succeeded():
+		// The SDK considers "ready to write" a successful dry run.
+		// A replay can succeed only if the step is already satisfied.
+		o.Codes = append(o.Codes, failure.CodeDrifted)
 	}
-	now := time.Now
-	if r.Now != nil {
-		now = r.Now
-	}
-	at := now().UTC()
-	rec := apply.Record{Schema: apply.SchemaVersion, Identity: apply.Identity{Device: p.Target(), PlanID: p.Meta().ID, PlanDigest: digest, Baseline: p.Baseline()}, Mode: apply.ModeExecute,
-		Status: apply.StatusFailed, Stage: apply.StagePrecheck, Failure: failure.CodeUnconfirmed, Started: at, Finished: at, Unconfirmed: true}
-	rec, err = apply.Finalize(ctx, r.Journal(p), rec, nil)
-	return ops.Outcome{Plan: p.Meta().ID, Device: p.Target(), Record: rec, Codes: []failure.Code{failure.CodeUnconfirmed}}, err
+	return o
 }
 
 // rounds splits plans so that each round holds at most one plan per

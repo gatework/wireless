@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,7 +24,6 @@ const (
 	journalDir  = "journal"
 	dayLayout   = "2006-01-02"
 	journalExt  = ".jsonl"
-	maxJournal  = 256 << 20
 	maxSighting = 64 << 10
 )
 
@@ -49,18 +49,30 @@ func Open(root string, retention time.Duration, now func() time.Time) *Journal {
 }
 
 // Append adds sightings to their day files and prunes expired days.
-func (j *Journal) Append(ctx context.Context, obs []roam.Observation) error {
+func (j *Journal) Append(ctx context.Context, obs []roam.Observation) (err error) {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("snapshot: journal: %w", err)
+	}
 	if len(obs) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(j.dir, 0o700); err != nil {
+	if err := disk.PrepareDir(j.dir); err != nil {
 		return fmt.Errorf("snapshot: journal: %w", err)
 	}
 	byDay := map[string][]roam.Observation{}
 	for _, o := range obs {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("snapshot: journal: %w", err)
+		}
 		day := o.At.UTC().Format(dayLayout)
 		byDay[day] = append(byDay[day], o)
 	}
+	// Pruning and recovery must exclude appends by other processes too.
+	lock, err := disk.Lock(ctx, filepath.Join(j.dir, ".append.lock"), 0)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
 	for day, list := range byDay {
 		if err := j.appendDay(ctx, day, list); err != nil {
 			return err
@@ -72,20 +84,40 @@ func (j *Journal) Append(ctx context.Context, obs []roam.Observation) error {
 // Read returns the sightings at or after since, optionally only those
 // keep accepts, in file order.
 func (j *Journal) Read(ctx context.Context, since time.Time, keep func(roam.Observation) bool) ([]roam.Observation, error) {
-	files, err := j.days()
+	var out []roam.Observation
+	err := j.Walk(ctx, since, func(o roam.Observation) {
+		if keep == nil || keep(o) {
+			out = append(out, o)
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
-	var out []roam.Observation
+	return out, nil
+}
+
+// Walk visits observations in file order without retaining earlier records.
+// A visitor must discard its result on read failure.
+func (j *Journal) Walk(ctx context.Context, since time.Time, visit func(roam.Observation)) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("snapshot: journal: %w", err)
+	}
+	files, err := j.days()
+	if err != nil {
+		return err
+	}
 	for _, day := range files {
-		if t, err := time.Parse(dayLayout, day); err == nil && t.Add(24*time.Hour).Before(since) {
+		if t, err := time.Parse(dayLayout, day); err == nil && !t.Add(24*time.Hour).After(since) {
 			continue
 		}
-		if err := j.readDay(ctx, day, since, keep, &out); err != nil {
-			return nil, err
+		if err := j.readDay(ctx, day, since, visit); err != nil {
+			return err
 		}
 	}
-	return out, nil
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("snapshot: journal: %w", err)
+	}
+	return nil
 }
 
 // Days returns the UTC days the journal holds, oldest first.
@@ -96,18 +128,31 @@ func (j *Journal) appendDay(ctx context.Context, day string, list []roam.Observa
 	if err != nil {
 		return fmt.Errorf("snapshot: journal: %w", err)
 	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	start, err := resumeDay(f)
+	if err != nil {
+		return fmt.Errorf("snapshot: journal %s: %w", day, err)
+	}
+	// A flush can have succeeded before a later cancellation or short
+	// write. Restore the pre-batch extent while still holding the lock.
 	defer func() {
-		if cerr := f.Close(); err == nil && cerr != nil {
-			err = fmt.Errorf("snapshot: journal: %w", cerr)
+		if err != nil {
+			err = errors.Join(err, f.Truncate(start), f.Sync())
 		}
 	}()
 	w := bufio.NewWriter(f)
-	enc := json.NewEncoder(w)
 	for _, o := range list {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("snapshot: journal: %w", err)
 		}
-		if err := enc.Encode(o); err != nil {
+		line, err := json.Marshal(o)
+		if err != nil {
+			return fmt.Errorf("snapshot: journal: %w", err)
+		}
+		if len(line) >= maxSighting {
+			return fmt.Errorf("snapshot: journal: record exceeds %d bytes", maxSighting)
+		}
+		if _, err := w.Write(append(line, '\n')); err != nil {
 			return fmt.Errorf("snapshot: journal: %w", err)
 		}
 	}
@@ -120,34 +165,99 @@ func (j *Journal) appendDay(ctx context.Context, day string, list []roam.Observa
 	return nil
 }
 
-func (j *Journal) readDay(ctx context.Context, day string, since time.Time, keep func(roam.Observation) bool, out *[]roam.Observation) error {
-	body, _, err := disk.ReadFile(ctx, filepath.Join(j.dir, day+journalExt), maxJournal)
+// Only newline-terminated records are committed. Recover a bounded torn
+// tail after an interrupted process without modifying any sealed line.
+func resumeDay(f *os.File) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat day: %w", err)
+	}
+	if info.Size() == 0 {
+		return 0, nil
+	}
+	r, err := os.Open(f.Name())
+	if err != nil {
+		return 0, fmt.Errorf("open tail: %w", err)
+	}
+	defer r.Close()
+	other, err := r.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat tail: %w", err)
+	}
+	if !os.SameFile(info, other) {
+		return 0, disk.ErrUnsafe
+	}
+	end := info.Size()
+	var last [1]byte
+	if _, err := r.ReadAt(last[:], end-1); err != nil {
+		return 0, fmt.Errorf("read last byte: %w", err)
+	}
+	if last[0] == '\n' {
+		return end, nil
+	}
+	start := max(0, end-maxSighting)
+	tail := make([]byte, end-start)
+	if _, err := r.ReadAt(tail, start); err != nil {
+		return 0, fmt.Errorf("read tail: %w", err)
+	}
+	n := bytes.LastIndexByte(tail, '\n') + 1
+	if n == 0 && len(tail) == maxSighting {
+		return 0, fmt.Errorf("%w: oversized unterminated record", disk.ErrUnsafe)
+	}
+	end = start + int64(n)
+	if err := f.Truncate(end); err != nil {
+		return 0, fmt.Errorf("discard incomplete tail: %w", err)
+	}
+	return end, nil
+}
+
+func (j *Journal) readDay(ctx context.Context, day string, since time.Time, visit func(roam.Observation)) (err error) {
+	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
 	if err != nil {
 		return fmt.Errorf("snapshot: journal %s: %w", day, err)
 	}
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 0, 4096), maxSighting)
-	for sc.Scan() {
-		var o roam.Observation
-		if json.Unmarshal(sc.Bytes(), &o) != nil {
-			continue // a torn final line after a crash is skipped
-		}
-		if !o.At.Before(since) && (keep == nil || keep(o)) {
-			*out = append(*out, o)
-		}
-	}
-	if err := sc.Err(); err != nil {
+	defer func() { err = errors.Join(err, f.Close()) }()
+	info, err := f.Stat()
+	if err != nil {
 		return fmt.Errorf("snapshot: journal %s: %w", day, err)
 	}
-	return nil
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%w: journal %s", disk.ErrUnsafe, day)
+	}
+	// A concurrent append must not extend this read indefinitely. Ignore an
+	// incomplete trailing record, but never hide corruption in a sealed line.
+	r := bufio.NewReaderSize(io.LimitReader(f, info.Size()), maxSighting)
+	for line := 1; ; line++ {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("snapshot: journal: %w", err)
+		}
+		b, err := r.ReadSlice('\n')
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("snapshot: journal %s line %d: %w", day, line, err)
+		}
+		var o roam.Observation
+		if err := json.Unmarshal(b, &o); err != nil {
+			return fmt.Errorf("snapshot: journal %s line %d: %w", day, line, err)
+		}
+		if !o.At.Before(since) {
+			visit(o)
+		}
+	}
 }
 
 // days lists the journal day names in order.
 func (j *Journal) days() ([]string, error) {
-	entries, err := os.ReadDir(j.dir)
+	err := disk.CheckPrivate(j.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: journal: %w", err)
+	}
+	entries, err := os.ReadDir(j.dir)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: journal: %w", err)
 	}

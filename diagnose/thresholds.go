@@ -2,6 +2,7 @@ package diagnose
 
 import (
 	"errors"
+	"math"
 	"time"
 )
 
@@ -27,7 +28,7 @@ func DefaultThresholds() Thresholds {
 
 // Validate requires sane ranges.
 func (t Thresholds) Validate() error {
-	if t.EchoLoss < 0 || t.EchoLoss > 1 || t.RecentReboot < 0 || t.DHCPGrace < 0 {
+	if math.IsNaN(t.EchoLoss) || t.EchoLoss < 0 || t.EchoLoss > 1 || t.RecentReboot < 0 || t.DHCPGrace < 0 {
 		return ErrInvalidThresholds
 	}
 	return nil

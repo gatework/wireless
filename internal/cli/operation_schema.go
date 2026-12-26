@@ -18,6 +18,7 @@ import (
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
+	"github.com/gatework/wireless/trend"
 )
 
 // OperationSchema describes the actual CLI wire result, including alternate
@@ -47,6 +48,8 @@ func OperationSchema(id, effect string) map[string]any {
 			APs      []apQualityRow `json:"aps"`
 			Policies []policyRow    `json:"policies"`
 		}]()
+	case "trend":
+		return op.ResultSchemaFor[trend.Report]()
 	case "roam":
 		return alternatives(op.ResultSchemaFor[[]roam.Track](), op.ResultSchemaFor[struct {
 			PingPong []roam.Track `json:"ping_pong"`
@@ -84,11 +87,7 @@ func workflowSchema(id string) map[string]any {
 			Targets []device.Device `json:"targets"`
 		}]()
 	case "watch":
-		return op.ResultSchemaFor[struct {
-			Status job.Status `json:"status"`
-			Rounds int        `json:"rounds"`
-			Failed int        `json:"failed"`
-		}]()
+		return op.ResultSchemaFor[watchResult]()
 	case "status":
 		return op.ResultSchemaFor[struct {
 			Settings    string    `json:"settings"`

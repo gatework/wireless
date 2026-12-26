@@ -22,7 +22,7 @@ var (
 	createdAt = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`)
 	// trackOnline matches "00hr 48min 46sec" (V7) and "0000:00:02:44"
 	// (d:h:m:s, earlier releases).
-	trackOnline = regexp.MustCompile(`\d+hr \d+min \d+sec|\d+:\d{2}:\d{2}:\d{2}`)
+	trackOnline = regexp.MustCompile(`(?:^|\s)(?:\d+hr \d+min \d+sec|\d+:\d{2}:\d{2}:\d{2})(?:\s|$)`)
 )
 
 // RoamTrackCommand returns the command that prints a station's roam
@@ -40,30 +40,48 @@ func RoamTrackCommand(mac wireless.MAC) string {
 // content rather than position, so releases that omit or reorder columns
 // still parse. Records are returned oldest first.
 func (v *Vendor) RoamTrack(ctx context.Context, o capture.Output) ([]wireless.RoamRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !o.OK() {
 		return nil, ErrRoamTrack
 	}
 	var out []wireless.RoamRecord
 	declared := -1
-	for _, l := range bodyContext(ctx, o) {
-		text := strings.TrimSpace(l.Text)
-		if strings.HasPrefix(text, "%") {
-			return nil, errRejected
+	reply := newReply(o)
+	lines := reply.body(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !reply.sc.Status(true).Complete() {
+		return nil, ErrRoamTrack
+	}
+	for _, l := range lines {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		text := strings.TrimSpace(l.Text)
 		if label, value, ok := strings.Cut(text, ":"); ok && strings.EqualFold(strings.TrimSpace(label), "Total entries") {
-			count, err := strconv.Atoi(strings.TrimSpace(value))
-			if err != nil || count < 0 || declared >= 0 {
+			count, ok := parseCount(value)
+			if !ok || declared >= 0 {
 				return nil, ErrRoamTrack
 			}
 			declared = count
 			continue
 		}
-		first, _, _ := strings.Cut(text, " ")
-		bssid, err := wireless.ParseMAC(first)
-		if err != nil {
+		fields := strings.Fields(text)
+		if len(fields) == 0 || strings.EqualFold(fields[0], "BSSID") || strings.Trim(text, "- ") == "" || strings.HasSuffix(text, o.Command) && o.Command != "" {
 			continue
 		}
-		out = append(out, v.roamRow(bssid, text))
+		bssid, err := wireless.ParseMAC(fields[0])
+		if err != nil || bssid.IsZero() || !bssid.Unicast() || len(fields) < 2 {
+			return nil, ErrRoamTrack
+		}
+		row, ok := v.roamRow(bssid, text)
+		if !ok {
+			return nil, ErrRoamTrack
+		}
+		out = append(out, row)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -81,15 +99,23 @@ func (v *Vendor) RoamTrack(ctx context.Context, o capture.Output) ([]wireless.Ro
 	return out, nil
 }
 
-func (v *Vendor) roamRow(bssid wireless.MAC, text string) wireless.RoamRecord {
+func (v *Vendor) roamRow(bssid wireless.MAC, text string) (wireless.RoamRecord, bool) {
 	r := wireless.RoamRecord{BSSID: bssid}
 	rest := strings.TrimSpace(strings.TrimPrefix(text, strings.Fields(text)[0]))
 	if m := createdAt.FindString(rest); m != "" {
-		r.CreatedAt, _ = time.ParseInLocation("2006-01-02 15:04:05", m, v.location)
+		at, err := time.ParseInLocation("2006-01-02 15:04:05", m, v.location)
+		if err != nil {
+			return wireless.RoamRecord{}, false
+		}
+		r.CreatedAt = at
 		rest = strings.Replace(rest, m, "", 1)
 	}
-	if m := trackOnline.FindString(rest); m != "" {
-		r.Online = trackDuration(m)
+	hasDuration := false
+	if m := strings.TrimSpace(trackOnline.FindString(rest)); m != "" {
+		r.Online, hasDuration = trackDuration(m)
+		if !hasDuration {
+			return wireless.RoamRecord{}, false
+		}
 		rest = strings.Replace(rest, m, "", 1)
 	}
 	fields := strings.Fields(rest)
@@ -108,26 +134,18 @@ func (v *Vendor) roamRow(bssid wireless.MAC, text string) wireless.RoamRecord {
 		r.APName = strings.Join(tail, " ")
 		break
 	}
-	return r
+	return r, hasDuration || !r.CreatedAt.IsZero() || r.AC.IsValid()
 }
 
 // trackDuration parses both online-time spellings.
-func trackDuration(s string) time.Duration {
-	if d, ok := duration(s); ok && strings.Contains(s, "hr") {
-		return d
+func trackDuration(s string) (time.Duration, bool) {
+	if strings.Contains(s, "hr") {
+		return duration(s)
 	}
 	parts := strings.Split(s, ":")
-	if len(parts) != 4 {
-		return 0
+	if len(parts) != 4 || parts[1] > "23" || parts[2] > "59" || parts[3] > "59" {
+		return 0, false
 	}
-	units := []time.Duration{24 * time.Hour, time.Hour, time.Minute, time.Second}
-	var total time.Duration
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return 0
-		}
-		total += time.Duration(n) * units[i]
-	}
-	return total
+	// Reuse the overflow checks used for association durations.
+	return duration(parts[0] + "d" + parts[1] + "h" + parts[2] + "m" + parts[3] + "s")
 }
