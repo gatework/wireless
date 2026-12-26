@@ -60,10 +60,15 @@ func (m MAC) IsZero() bool { return m == MAC{} }
 // Unicast reports whether m is an individual (not group) address.
 func (m MAC) Unicast() bool { return m[0]&0x01 == 0 }
 
-// Randomized reports whether m is locally administered. Modern phones and
-// laptops use such private addresses per SSID, so the same device may show
-// a different MAC on another network or after a reset.
-func (m MAC) Randomized() bool { return m[0]&0x02 != 0 }
+// LocallyAdministered reports whether the universal/local bit is set.
+// Both manually assigned and randomized addresses can have this bit set.
+func (m MAC) LocallyAdministered() bool { return m[0]&0x02 != 0 }
+
+// Randomized reports whether m is locally administered.
+//
+// Deprecated: Use [MAC.LocallyAdministered]. The address alone cannot
+// establish whether it was generated randomly.
+func (m MAC) Randomized() bool { return m.LocallyAdministered() }
 
 // MarshalText encodes m in canonical form.
 func (m MAC) MarshalText() ([]byte, error) { return []byte(m.String()), nil }

@@ -51,7 +51,7 @@ func New(o Options) (*Diagnoser, error) {
 	if err := errors.Join(o.Thresholds.Validate(), o.Quality.Validate(), o.Roaming.Validate()); err != nil {
 		return nil, fmt.Errorf("diagnose: %w", err)
 	}
-	return &Diagnoser{t: o.Thresholds, quality: o.Quality, roaming: o.Roaming, checks: []check{
+	return &Diagnoser{t: o.Thresholds, quality: o.Quality.Clone(), roaming: o.Roaming, checks: []check{
 		checkEvidence,
 		checkAssociation, checkRoaming, checkTrack,
 		checkQuality, checkPHY,
@@ -63,7 +63,7 @@ func New(o Options) (*Diagnoser, error) {
 }
 
 // Quality returns the diagnoser's quality model.
-func (d *Diagnoser) Quality() quality.Profile { return d.quality }
+func (d *Diagnoser) Quality() quality.Profile { return d.quality.Clone() }
 
 // Roaming returns the diagnoser's roaming parameters.
 func (d *Diagnoser) Roaming() roam.Params { return d.roaming }
@@ -100,7 +100,11 @@ func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
 	s := Signal{RSSI: v.Client.RSSI}
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
-		s.ChannelUsage = v.Radio.Usage
+		if v.Radio.Measured() {
+			s.ChannelUsage = v.Radio.Usage
+		} else {
+			s.ChannelUsageUnknown = true
+		}
 	}
 	s.DBm, s.Estimated = v.SignalDBm()
 	return s
@@ -124,10 +128,11 @@ type Signal struct {
 	RSSI int `json:"rssi"`
 	// DBm is the estimated signal strength; Estimated reports whether the
 	// noise floor was known.
-	DBm          int  `json:"dbm,omitempty"`
-	Estimated    bool `json:"estimated"`
-	NoiseFloor   int  `json:"noise_floor_dbm,omitempty"`
-	ChannelUsage int  `json:"channel_usage_percent"`
+	DBm                 int  `json:"dbm,omitempty"`
+	Estimated           bool `json:"estimated"`
+	NoiseFloor          int  `json:"noise_floor_dbm,omitempty"`
+	ChannelUsage        int  `json:"channel_usage_percent"`
+	ChannelUsageUnknown bool `json:"channel_usage_unknown,omitempty"`
 }
 
 // checkEvidence reports dimensions whose evidence is incomplete, because
@@ -141,6 +146,7 @@ func checkEvidence(_ *Diagnoser, s *subject) []Finding {
 	for _, dim := range []evidence.Dimension{
 		wireless.DimensionClients, wireless.DimensionAccessPoints,
 		wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConfiguration,
+		wireless.DimensionConflicts, wireless.DimensionBlocked, wireless.DimensionBSS,
 	} {
 		if st := cov.Status(dim); st != evidence.StatusComplete && st != evidence.StatusNotRequested {
 			out = append(out, newFinding(LayerControl, LevelInfo, CodeEvidencePartial, dim))

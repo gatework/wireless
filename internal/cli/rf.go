@@ -102,7 +102,7 @@ func channelPlan(ix *wireless.Index, want wireless.Band) []channelRow {
 			}
 			row.Radios++
 			row.Channels[r.Channel]++
-			if r.Usage >= busyUsage {
+			if r.Measured() && r.Usage >= busyUsage {
 				row.Busy++
 			}
 			if n, ok := r.Noise(); ok && n > noisyFloor {
@@ -124,6 +124,8 @@ type apQualityRow struct {
 	AP         string              `json:"ap"`
 	Clients    int                 `json:"clients"`
 	Band24     int                 `json:"band_24"`
+	Band5      int                 `json:"band_5"`
+	Band6      int                 `json:"band_6"`
 	Mean       int                 `json:"mean"`
 	P10        int                 `json:"p10"`
 	Poor       int                 `json:"poor"`
@@ -157,8 +159,14 @@ func apQuality(ix *wireless.Index, p quality.Profile) []apQualityRow {
 		}
 		x.row.Clients++
 		x.scores = append(x.scores, s.Total)
-		if v.Client.Band() == wireless.Band2G4 {
+		switch v.Band() {
+		case wireless.Band2G4:
 			x.row.Band24++
+		case wireless.Band5G:
+			x.row.Band5++
+		case wireless.Band6G:
+			x.row.Band6++
+		case wireless.BandUnset:
 		}
 		if s.Grade == quality.GradeFair || s.Grade == quality.GradePoor {
 			x.row.Poor++
@@ -185,7 +193,10 @@ func apQuality(ix *wireless.Index, p quality.Profile) []apQualityRow {
 		}
 		out = append(out, x.row)
 	}
-	slices.SortStableFunc(out, func(a, b apQualityRow) int { return cmp.Or(cmp.Compare(a.P10, b.P10), cmp.Compare(b.Poor, a.Poor)) })
+	slices.SortStableFunc(out, func(a, b apQualityRow) int {
+		return cmp.Or(cmp.Compare(a.P10, b.P10), cmp.Compare(b.Poor, a.Poor),
+			cmp.Compare(a.Controller.Host, b.Controller.Host), cmp.Compare(a.AP, b.AP))
+	})
 	return out
 }
 
@@ -224,7 +235,7 @@ func (a *app) renderRF(r rfReport, top int) error {
 	a.printf(msgRFQuality, min(top, len(r.APs)))
 	q := newTable(headAPQuality...)
 	for _, row := range r.APs[:min(top, len(r.APs))] {
-		q.add(row.Controller.Label(), row.AP, fmt.Sprint(row.Clients), fmt.Sprintf("%d/%d", row.Band24, row.Clients-row.Band24),
+		q.add(row.Controller.Label(), row.AP, fmt.Sprint(row.Clients), fmt.Sprintf("%d/%d/%d", row.Band24, row.Band5, row.Band6),
 			fmt.Sprint(row.Mean), fmt.Sprint(row.P10), intCell(row.Poor), dash(row.Cause.Word()))
 	}
 	if err := q.render(a.env.Stdout); err != nil {

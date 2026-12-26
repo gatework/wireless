@@ -6,16 +6,18 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/snapshot"
 
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/diagnose"
+	"github.com/gatework/wireless/health"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
-// TestPrivateCorpus decodes real controller snapshots kept outside the
-// repository. It runs only when WIRELESS_CORPUS names a snapshot root and
-// prints aggregates only, never device output.
+// TestPrivateCorpus decodes external snapshots one controller at a time.
+// Even errors must not print addresses, paths, labels or command text.
 func TestPrivateCorpus(t *testing.T) {
 	root := os.Getenv("WIRELESS_CORPUS")
 	if root == "" {
@@ -23,48 +25,90 @@ func TestPrivateCorpus(t *testing.T) {
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot read private corpus")
 	}
-	var captures []capture.Capture
+	v := h3c.New(h3c.Options{})
+	var controllers, unreadable, missingPolicy, diagnosed, inspected int
+	type totals struct {
+		facts, incomplete, issues, drift int
+	}
+	counts := map[evidence.Dimension]totals{}
 	for _, e := range entries {
 		if _, err := netip.ParseAddr(e.Name()); err != nil || !e.IsDir() {
 			continue
 		}
+		controllers++
 		c, err := snapshot.ReadDir(t.Context(), filepath.Join(root, e.Name()))
 		if err != nil {
-			t.Fatal(err)
+			unreadable++
+			continue
 		}
-		captures = append(captures, c)
-	}
-	if len(captures) == 0 {
-		t.Fatal("no controllers in corpus")
-	}
-	v := h3c.New(h3c.Options{})
-	for _, c := range captures {
-		s := v.Decode(c)
-		cov := s.Coverage()
-		for _, dim := range cov.Dimensions() {
-			if status := cov.Status(dim); status != evidence.StatusComplete {
-				t.Errorf("%s %s: %s", c.Host, dim, status)
+		s, err := v.DecodeContext(t.Context(), c)
+		if err != nil {
+			unreadable++
+			continue
+		}
+		for _, dim := range wireless.Dimensions() {
+			sum := counts[dim]
+			status, n, issues := s.Observed(dim)
+			sum.facts += n
+			if !status.Complete() {
+				sum.incomplete++
 			}
-		}
-		for _, issues := range [][]evidence.Issue{s.Clients.Issues, s.AccessPoints.Issues, s.BSS.Issues, s.Dot1X.Issues, s.MAC.Issues, s.Conflicts.Issues} {
-			for _, i := range issues {
-				if i.Code != "count_drift" {
-					line := 0
-					if i.Source != nil {
-						line = i.Source.Line
-					}
-					t.Errorf("%s: issue %s at line %d", c.Host, i.Code, line)
+			for _, issue := range issues {
+				if issue.Code == "count_drift" {
+					sum.drift++
+				} else {
+					sum.issues++
 				}
 			}
+			counts[dim] = sum
 		}
-		cfg, ok := s.Config()
-		if !ok || len(cfg.Groups) == 0 {
-			t.Errorf("%s: no AP group policy parsed", c.Host)
+		if cfg, ok := s.Config(); !ok || len(cfg.Groups) == 0 {
+			missingPolicy++
 		}
-		t.Logf("%s: groups %d", c.Host, len(cfg.Groups))
-		t.Logf("%s: clients %d aps %d bss %d dot1x %d mac %d conflicts %d", s.Controller.Label(),
-			len(s.Clients.Facts), len(s.AccessPoints.Facts), len(s.BSS.Facts), len(s.Dot1X.Facts), len(s.MAC.Facts), len(s.Conflicts.Facts))
+		diagnosed += verifyAnalysis(t, v, s)
+		inspected++
 	}
+	t.Logf("controllers %d unreadable %d missing policy %d", controllers, unreadable, missingPolicy)
+	t.Logf("inspected %d diagnosed %d", inspected, diagnosed)
+	if controllers == 0 || unreadable != 0 || missingPolicy != 0 || inspected != controllers || diagnosed != counts[wireless.DimensionClients].facts {
+		t.Fail()
+	}
+	for _, dim := range wireless.Dimensions() {
+		sum := counts[dim]
+		t.Logf("%s facts %d incomplete %d issues %d count drift %d", dim, sum.facts, sum.incomplete, sum.issues, sum.drift)
+		if sum.incomplete != 0 || sum.issues != 0 {
+			t.Fail()
+		}
+	}
+}
+
+// Check the operational consumers without logging any individual findings
+// or retaining other controllers' captures. A finding isn't a test failure.
+func verifyAnalysis(t *testing.T, vendor *h3c.Vendor, s *wireless.Snapshot) int {
+	t.Helper()
+	opts := diagnose.DefaultOptions()
+	diag, err := diagnose.New(opts)
+	if err != nil {
+		t.Fatal("invalid diagnosis defaults")
+	}
+	in, err := health.New(assess.Policy{}, vendor, health.Options{Quality: opts.Quality, Roaming: opts.Roaming})
+	if err != nil {
+		t.Fatal("invalid inspection defaults")
+	}
+	ix := wireless.NewIndex(s)
+	report, err := in.Run(t.Context(), ix, nil)
+	if err != nil || len(report.Controllers) != 1 || report.Controllers[0].Controller.Host != s.Controller.Host {
+		t.Fatal("controller inspection failed")
+	}
+	var n int
+	for client := range ix.Clients() {
+		r := diag.Client(ix, &client, nil)
+		if r.MAC != client.Client.MAC || r.Controller.Host != s.Controller.Host || r.Quality.Total < 0 || r.Quality.Total > 100 {
+			t.Fatal("inconsistent station diagnosis")
+		}
+		n++
+	}
+	return n
 }

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/connectortest"
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/cache"
@@ -116,7 +115,7 @@ func (l *lab) run(want int, scripts [][]step, args ...string) []byte {
 	args = append(args, "--settings", l.settings, "--json")
 	code := cli.Run(l.t.Context(), args, cli.Env{
 		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag, Home: l.home,
-		Configure: func(o *bootstrap.Options) { o.Transport, o.Recorder = d, record.Disabled() },
+		Configure: func(o *bootstrap.Options) { o.Transport, o.DisableRecording = d, true },
 	})
 	if code != want || len(d.Auth) != len(scripts) {
 		l.t.Fatalf("%v: exit %d (want %d), %d sessions (want %d)\n%s\n%s", args, code, want, len(d.Auth), len(scripts), &out, &diag)
@@ -162,15 +161,20 @@ func clientCommandReceipt(t *testing.T, r *cache.Receipt) cache.CommandReceipt {
 	return cache.CommandReceipt{}
 }
 
-func TestLive_collectThenReadStoredEvidence(t *testing.T) {
-	t.Parallel()
-	l := newLab(t, false)
-	all := session(
+func fullSweep(t *testing.T) []step {
+	t.Helper()
+	return session(
 		answer(t, h3c.CommandClients, "clients.txt"), answer(t, h3c.CommandDot1X, "dot1x.txt"),
 		answer(t, h3c.CommandMAC, "mac.txt"), answer(t, h3c.CommandAccessPoints, "aps.txt"),
 		answer(t, h3c.CommandBSS, "bss.txt"), answer(t, h3c.CommandConflicts, "conflicts.txt"),
 		answer(t, h3c.CommandBlocked, "blocked.txt"), answer(t, h3c.CommandConfiguration, "config.txt"),
 	)
+}
+
+func TestLive_collectThenReadStoredEvidence(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, false)
+	all := fullSweep(t)
 	collected := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{all}, "collect")).Result
 	if collected.Summary.Requested != 1 || collected.Dimensions["198.51.100.1"][wireless.DimensionClients].Facts != 2 {
 		t.Fatalf("collect: %+v", collected)

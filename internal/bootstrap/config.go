@@ -4,25 +4,31 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/transport"
+	"github.com/gatework/net-connector/transport/ssh"
 
+	"github.com/gatework/netops/batch"
 	nbootstrap "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/notify"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/trend"
+	"github.com/gatework/wireless/vendors/h3c"
 )
 
 // ErrConfig reports an invalid configuration or credentials file.
@@ -50,8 +56,9 @@ type Options struct {
 	// Home is the user's home directory, for "~" and default locations.
 	Home string
 	// Transport and Recorder override the controller stream and session recording.
-	Transport transport.Dialer
-	Recorder  *record.Recorder
+	Transport        transport.Dialer
+	Recorder         sessionRecorder
+	DisableRecording bool
 }
 
 // file is the wireless.yml document.
@@ -70,15 +77,19 @@ type file struct {
 	Policy      string                    `yaml:"policy"`
 	Journal     string                    `yaml:"journal"`
 	Netdisco    *inventory.NetdiscoConfig `yaml:"netdisco"`
-	Watch       watchFile                 `yaml:"watch"`
+	Trend       struct {
+		Sites []trend.SiteMapping `yaml:"sites"`
+	} `yaml:"trend"`
+	Watch watchFile `yaml:"watch"`
 }
 
 // watchFile configures wireless watch: its schedules and where its events
 // go.
 type watchFile struct {
-	Interval time.Duration `yaml:"interval"`
-	Sweep    string        `yaml:"sweep"`
-	Events   eventsFile    `yaml:"events"`
+	Interval     time.Duration `yaml:"interval"`
+	Sweep        string        `yaml:"sweep"`
+	SweepTimeout time.Duration `yaml:"sweep_timeout"`
+	Events       eventsFile    `yaml:"events"`
 }
 
 type eventsFile struct {
@@ -117,12 +128,14 @@ type sshFile struct {
 
 // Config is the resolved configuration.
 type Config struct {
-	Environment *nbootstrap.Environment
-	bound       bool
-	members     *device.Inventory
-	queryPort   ops.Dialer
-	transport   transport.Dialer
-	recorder    *record.Recorder
+	Environment      *nbootstrap.Environment
+	bound            bool
+	members          *device.Inventory
+	queryPort        ops.Dialer
+	transport        transport.Dialer
+	recorder         sessionRecorder
+	disableRecording bool
+	home             string
 	// Path is the configuration file read, or empty when none was found.
 	Path string
 	// Snapshot is the runtime directory of the selected environment snapshot.
@@ -136,7 +149,8 @@ type Config struct {
 	Cache       workflow.Policy
 	Parallel    int
 	Location    *time.Location
-	Controllers []controllerEntry
+	Controllers []device.Device
+	Sites       trend.Sites
 	SSH         sshFile
 	// Models holds the diagnosis thresholds, quality profile and roaming
 	// parameters, each the defaults overlaid by wireless.yml.
@@ -162,7 +176,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{Models: diagnose.DefaultOptions(), Path: path, transport: o.Transport, recorder: o.Recorder, bound: o.OperatorEnvironment != ""}
+	c := &Config{Path: path, transport: o.Transport, recorder: o.Recorder, disableRecording: o.DisableRecording, home: o.Home, bound: o.OperatorEnvironment != ""}
 	c.Environment = profile
 	if profile != nil {
 		profile.SSH.LoginTimeout = durationOr(profile.SSH.LoginTimeout, 30*time.Second)
@@ -234,19 +248,32 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 }
 
 func (c *Config) apply(f file, home, data string) error {
+	if err := f.validateLimits(); err != nil {
+		return err
+	}
+	controllers, err := staticControllers(f.Controllers)
+	if err != nil {
+		return err
+	}
+	c.Controllers = controllers.Select(device.Selector{})
+	if c.Environment == nil && len(c.Controllers) > 0 && f.Netdisco == nil {
+		c.members = controllers
+	}
+	c.Sites, err = trend.NewSites(f.Trend.Sites)
+	if err != nil {
+		return fmt.Errorf("%w: trend.sites: %w", ErrConfig, err)
+	}
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}
-	c.CacheDir = firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir), filepath.Join(data, "cache"))
+	custom := firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir))
+	c.CacheDir = firstNonEmpty(DataPath(custom), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
 		return err
 	}
 	c.Cache = policy
-	c.Parallel = f.Parallel
-	if c.Parallel <= 0 {
-		c.Parallel = 8
-	}
+	c.Parallel = cmp.Or(f.Parallel, 8)
 	c.Location = time.Local
 	if f.Timezone != "" {
 		loc, err := time.LoadLocation(f.Timezone)
@@ -255,6 +282,53 @@ func (c *Config) apply(f file, home, data string) error {
 		}
 		c.Location = loc
 	}
+	if err := c.applyModels(f); err != nil {
+		return err
+	}
+	c.History = time.Duration(f.HistoryDays) * 24 * time.Hour
+	c.SSH = f.SSH
+	c.SSH.KnownHosts = yamlPath(f.SSH.KnownHosts)
+	c.PolicyPath = yamlPath(f.Policy)
+	c.JournalDir = firstNonEmpty(DataPath(yamlPath(f.Journal)), filepath.Join(data, "actions"))
+	if err := c.configureNetdisco(f.Netdisco, yamlPath); err != nil {
+		return err
+	}
+	c.DataDir = data
+	w, err := watchConfig(f.Watch, c.Location, data, yamlPath)
+	if err != nil {
+		return err
+	}
+	if w.Webhook != "" {
+		if _, err := notify.NewWebhook(notify.WebhookOptions{URL: w.Webhook}); err != nil {
+			return fmt.Errorf("%w: watch.events.webhook: %w", ErrConfig, err)
+		}
+	}
+	c.Watch = w
+	return nil
+}
+
+func (c *Config) configureNetdisco(cfg *inventory.NetdiscoConfig, yamlPath func(string) string) error {
+	if cfg == nil {
+		return nil
+	}
+	nd := *cfg
+	if nd.Source == "" || nd.Source == inventory.NetdiscoHTTP {
+		// The URL may be supplied via ND_URL at runtime. Validate all
+		// other fields without persisting a substitute in the config.
+		nd.URL = cmp.Or(nd.URL, c.env["ND_URL"], "https://netdisco.invalid")
+	}
+	if err := nd.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	nd.URL = cfg.URL
+	nd.CacheDirectory = DataPath(yamlPath(cfg.CacheDirectory))
+	nd.DBSSLRootCert = yamlPath(cfg.DBSSLRootCert)
+	c.netdisco = &nd
+	return nil
+}
+
+func (c *Config) applyModels(f file) error {
+	c.Models = diagnose.DefaultOptions()
 	for _, overlay := range []struct {
 		name string
 		node yaml.Node
@@ -267,30 +341,62 @@ func (c *Config) apply(f file, home, data string) error {
 		if overlay.node.IsZero() {
 			continue
 		}
-		if err := overlay.node.Decode(overlay.into); err != nil {
+		body, err := yaml.Marshal(overlay.node)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrConfig, overlay.name, err)
+		}
+		if err := nbootstrap.DecodeYAML(body, overlay.into); err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrConfig, overlay.name, err)
 		}
 	}
 	if _, err := diagnose.New(c.Models); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	c.History = time.Duration(max(f.HistoryDays, 0)) * 24 * time.Hour
-	c.Controllers, c.SSH = f.Controllers, f.SSH
-	c.SSH.KnownHosts = yamlPath(f.SSH.KnownHosts)
-	c.PolicyPath = yamlPath(f.Policy)
-	c.JournalDir = firstNonEmpty(yamlPath(f.Journal), filepath.Join(data, "actions"))
-	c.netdisco = f.Netdisco
-	if c.netdisco != nil {
-		c.netdisco.CacheDirectory = yamlPath(c.netdisco.CacheDirectory)
-		c.netdisco.DBSSLRootCert = yamlPath(c.netdisco.DBSSLRootCert)
-	}
-	c.DataDir = data
-	w, err := watchConfig(f.Watch, c.Location, data, yamlPath)
-	if err != nil {
-		return err
-	}
-	c.Watch = w
 	return nil
+}
+
+func (f file) validateLimits() error {
+	const maxDays = math.MaxInt64 / int64(24*time.Hour)
+	switch {
+	case f.Parallel < 0 || f.Parallel > batch.MaxWorkers:
+		return fmt.Errorf("%w: parallel must be between 0 and %d", ErrConfig, batch.MaxWorkers)
+	case f.HistoryDays < 0 || int64(f.HistoryDays) > maxDays:
+		return fmt.Errorf("%w: history_days must be between 0 and %d", ErrConfig, maxDays)
+	case f.Cache.Timeout < 0 || f.Cache.RetryAfter < 0:
+		return fmt.Errorf("%w: cache.timeout and cache.retry_after must be non-negative", ErrConfig)
+	case f.SSH.Port < 0 || f.SSH.Port > 65535 || f.SSH.ConnectRetries < 0 || f.SSH.ConnectRetries > 5 ||
+		f.SSH.LoginTimeout < 0 || f.SSH.CommandTimeout < 0:
+		return fmt.Errorf("%w: invalid ssh port, retries or timeout", ErrConfig)
+	}
+	if f.SSH.HostKeyPolicy != "" {
+		_, err := ssh.New(ssh.Options{HostKeys: ssh.Policy(f.SSH.HostKeyPolicy), KnownHosts: f.SSH.KnownHosts})
+		if err != nil {
+			return fmt.Errorf("%w: ssh.host_key_policy: %w", ErrConfig, err)
+		}
+	}
+	return nil
+}
+
+// Reject duplicate IDs or addresses before a partial inventory could be
+// mistaken for the operator's complete controller selection.
+func staticControllers(entries []controllerEntry) (*device.Inventory, error) {
+	static := make([]device.Device, 0, len(entries))
+	for _, e := range entries {
+		addr, err := netip.ParseAddr(e.Host)
+		if err != nil {
+			return nil, fmt.Errorf("%w: controller %q", ErrConfig, e.Host)
+		}
+		static = append(static, device.Device{
+			ID: e.ID, Name: e.Name, Mgmt: addr, Platform: h3c.Platform,
+			Site: e.Site, Role: e.Role, Model: e.Model, Labels: e.Labels,
+		})
+	}
+	inv, report := device.New(static)
+	if len(report.Rejected) != 0 {
+		r := report.Rejected[0]
+		return nil, fmt.Errorf("%w: controllers[%d]: %s", ErrConfig, r.Index, r.Reason)
+	}
+	return inv, nil
 }
 
 // cachePolicy overlays the cache section on the default policy.
@@ -328,8 +434,13 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// ValidateSettings checks the wireless YAML schema without opening resources.
+// ValidateSettings checks the same defaults and invariants as Load without
+// opening an inventory, credential file, cache or device session.
 func ValidateSettings(body []byte) error {
 	var f file
-	return nbootstrap.DecodeYAML(body, &f)
+	if err := nbootstrap.DecodeYAML(body, &f); err != nil {
+		return err
+	}
+	var c Config
+	return c.apply(f, "", "")
 }

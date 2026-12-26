@@ -26,15 +26,15 @@ func TestAnalyze(t *testing.T) {
 	s := wireless.NewSnapshot(wireless.Controller{Host: "h"}, t0)
 	var clients []wireless.Client
 	for i := range 50 {
-		clients = append(clients, wireless.Client{MAC: mac(fmt.Sprintf("0200-5e00-%04x", i)), IPv4: netip.AddrFrom4([4]byte{10, 158, 1, byte(i)})})
+		clients = append(clients, wireless.Client{MAC: mac(fmt.Sprintf("0200-5e00-%04x", i)), IPv4: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})})
 	}
 	s.Clients, _ = evidence.NewObservation(wireless.DimensionClients, evidence.StatusComplete, time.Time{}, clients, nil, nil)
-	rogue := netip.MustParseAddr("192.168.1.80")
-	pair := netip.MustParseAddr("10.158.1.200")
-	once := netip.MustParseAddr("10.158.1.201")
+	rogue := netip.MustParseAddr("198.51.100.80")
+	pair := netip.MustParseAddr("192.0.2.200")
+	once := netip.MustParseAddr("192.0.2.201")
 	var facts []wireless.IPConflict
 	for i := range 4 {
-		facts = append(facts, wireless.IPConflict{IP: rogue, NewMAC: mac(fmt.Sprintf("6879-c423-00%02x", i)), OldMAC: mac("6879-c423-00ff"), At: t0})
+		facts = append(facts, wireless.IPConflict{IP: rogue, NewMAC: mac(fmt.Sprintf("0000-5e00-53%02x", i)), OldMAC: mac("0000-5e00-53ff"), At: t0})
 		facts = append(facts, wireless.IPConflict{IP: pair, NewMAC: mac("0200-5e00-0001"), OldMAC: mac("0200-5e00-0002"), At: t0})
 	}
 	facts = append(facts, wireless.IPConflict{IP: once, NewMAC: mac("0200-5e00-0003"), OldMAC: mac("0200-5e00-0004"), At: t0})
@@ -50,10 +50,31 @@ func TestAnalyze(t *testing.T) {
 		}
 	}
 	r := got[0]
-	if r.IP != rogue || !r.Foreign || len(r.Batches) != 1 || r.Batches[0].OUI != "6879-c4" || r.Batches[0].Count != 5 {
+	if r.IP != rogue || !r.Foreign || len(r.Batches) != 1 || r.Batches[0].OUI != "0000-5e" || r.Batches[0].Count != 5 {
 		t.Errorf("rogue group = %+v", r)
 	}
 	if got[1].Foreign {
 		t.Errorf("in-plan address flagged foreign: %+v", got[1])
+	}
+}
+
+func TestAnalyzeRequiresDistinctPeersAndCompleteCoverage(t *testing.T) {
+	t.Parallel()
+	a, b := mac("0200-5e00-0001"), mac("0200-5e00-0002")
+	ip := netip.MustParseAddr("198.51.100.20")
+	s := wireless.NewSnapshot(wireless.Controller{}, time.Time{})
+	s.Clients.Status = evidence.StatusPartial
+	s.Clients.Facts = []wireless.Client{{MAC: a, IPv4: netip.MustParseAddr("192.0.2.2")}}
+	for range 4 {
+		s.Conflicts.Facts = append(s.Conflicts.Facts, wireless.IPConflict{IP: ip, NewMAC: a, OldMAC: a})
+	}
+	s.Conflicts.Facts = append(s.Conflicts.Facts, wireless.IPConflict{IP: ip, NewMAC: b, OldMAC: a})
+	got := conflict.Analyze(s, time.Time{})
+	if len(got) != 1 || got[0].Pattern != conflict.PatternSporadic || got[0].Foreign || len(got[0].MACs) != 2 || got[0].Count != 5 {
+		t.Fatalf("unsupported inference from identical claimants or a partial listing: %+v", got)
+	}
+	s.Conflicts.Facts = append(s.Conflicts.Facts, wireless.IPConflict{IP: ip, NewMAC: a, OldMAC: b}, wireless.IPConflict{IP: ip, NewMAC: b, OldMAC: a})
+	if g := conflict.Analyze(s, time.Time{})[0]; g.Pattern != conflict.PatternPair || g.Foreign {
+		t.Fatalf("bidirectional pair: %+v", g)
 	}
 }

@@ -3,12 +3,12 @@ include standard.mk
 
 CHECK_EXTRA := modverify scripted cli-contract
 
-.PHONY: modverify scripted cli-contract build corpus fuzz
+.PHONY: modverify scripted cli-contract build corpus fuzz stability
 modverify:
 	$(GO) mod verify
 
 scripted:
-	$(GO) test -race -count=1 -tags scripted -run '^TestLive' ./internal/bootstrap ./internal/cli
+	$(GO) test -race -count=1 -tags scripted ./cmd/wireless ./internal/bootstrap ./internal/cli
 
 cli-contract:
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
@@ -21,7 +21,14 @@ build:
 
 # Private corpus: real snapshots kept outside the repository.
 corpus:
-	WIRELESS_CORPUS="$(WIRELESS_CORPUS)" $(GO) test -count=1 -run '^TestPrivateCorpus$$' -v ./vendors/h3c
+	@test -n "$$WIRELESS_CORPUS" || { echo 'WIRELESS_CORPUS is required' >&2; exit 2; }
+	$(GO) test -count=1 -run '^TestPrivateCorpus$$' -v ./vendors/h3c
 
 fuzz:
 	$(GO) test -run '^$$' -fuzz FuzzDecode -fuzztime 60s ./vendors/h3c
+
+# Deterministic, offline release rehearsals. No device transport or real corpus.
+stability:
+	$(GO) test -race -shuffle=on -count=3 -tags scripted -run '^Test(Watch|RoundGate|Live_watch|Live_noAuthorized|Live_station|Station|Journal|ConcurrentAppend|RestartAfter|Oversize|SQLiteTrend|HistoryPins|Current)' \
+		./cmd/wireless ./internal/cli ./internal/bootstrap ./internal/workflow ./adapter/sightings ./adapter/observations
+	$(GO) test -run '^$$' -bench '^Benchmark(Trend48h|StationDay|SQLiteTrend48h)$$' -benchmem -benchtime=1x -cpu=1 -count=1 ./trend ./roam ./adapter/observations

@@ -14,6 +14,9 @@ import (
 	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -56,6 +59,9 @@ func TestStationSessionReads(t *testing.T) {
 	}{
 		{"associated", client, "", 2, []string{radio, track}},
 		{"radio rejected", client, radio, 1, []string{radio, track}},
+		// The driver rejects the generated radio command for this AP name.
+		// A rejected optional probe must not also block the independent track.
+		{"radio outside read policy", "MAC address: 0200-5e10-0001\nAP name: ap-tee-1\nRadio ID: 1\n", "", 1, []string{track}},
 		{"absent", "", "", 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,11 +78,15 @@ func TestStationSessionReads(t *testing.T) {
 			if got := read.ProbeCommands(dev, []evidence.Dimension{wireless.DimensionClients}); !slices.Equal(got, slices.Concat([]string{point}, tc.follow)) {
 				t.Fatalf("client receipt probes: %q", got)
 			}
-			if got := len(read.Decode(c).Clients.Facts); got != tc.wantPeers || len(base.Decode(c).Clients.Facts) != 0 {
+			decoded, err := read.DecodeContext(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(decoded.Clients.Facts); got != tc.wantPeers || len(base.Decode(c).Clients.Facts) != 0 {
 				t.Fatalf("point and controller scope mixed: %d client records", got)
 			}
-			if tc.reject != "" {
-				view := wireless.NewIndex(read.Decode(c)).Find(q).Clients
+			if tc.wantPeers == 1 {
+				view := wireless.NewIndex(decoded).Find(q).Clients
 				if len(view) != 1 || view[0].RadioLoad.Clients != 0 {
 					t.Fatal("rejected radio listing reported a measured load")
 				}
@@ -84,9 +94,41 @@ func TestStationSessionReads(t *testing.T) {
 			replay := &stationRead{base: base, point: base.ForStation(mac), query: q, radioLoad: true, devices: make(map[netip.Addr]stationDevice)}
 			replay.inspect(t.Context(), c)
 			got := replay.ProbeCommands(dev, []evidence.Dimension{wireless.DimensionClients})
-			if slices.Contains(got, track) || slices.Contains(got, radio) != (tc.wantPeers != 0) {
+			wantRadio := slices.Contains(tc.follow, radio)
+			if slices.Contains(got, track) || slices.Contains(got, radio) != wantRadio || !wantRadio && len(got) != 1 {
 				t.Fatalf("unexpected probes for cached radio load: %q", got)
 			}
 		})
+	}
+}
+
+func TestTracksAreScoped(t *testing.T) {
+	t.Parallel()
+	cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Home: t.TempDir(), NoSettings: true, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "198.51.100.1"
+	const other = "198.51.100.2"
+	now := time.Now().UTC()
+	mac, _ := wireless.ParseMAC("0200-5e10-0001")
+	obs := []roam.Observation{
+		{MAC: mac, Host: host, AP: "one", At: now.Add(-3 * time.Minute)},
+		{MAC: mac, Host: other, AP: "two", At: now.Add(-2 * time.Minute)},
+		{MAC: mac, Host: host, AP: "three", At: now.Add(-time.Minute)},
+		{MAC: mac, Host: host, AP: "future", At: now.Add(time.Minute)},
+	}
+	if err := cfg.Sightings().Append(t.Context(), obs); err != nil {
+		t.Fatal(err)
+	}
+	a := app{cfg: cfg, env: Env{Now: func() time.Time { return now }}, fresh: &workflow.Freshness{Controllers: []workflow.ControllerFreshness{{Host: host}}}}
+	tracks, err := a.tracks(t.Context(), time.Hour, nil)
+	if err != nil || len(tracks) != 1 || tracks[0].Sightings != 2 || !tracks[0].Insufficient || len(tracks[0].Events) != 0 {
+		t.Fatal(tracks, err)
+	}
+	a.fresh.Controllers = append(a.fresh.Controllers, workflow.ControllerFreshness{Host: other})
+	tracks, err = a.tracks(t.Context(), time.Hour, nil)
+	if err != nil || len(tracks) != 1 || len(tracks[0].Events) != 2 {
+		t.Fatal(tracks, err)
 	}
 }

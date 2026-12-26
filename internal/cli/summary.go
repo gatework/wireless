@@ -43,8 +43,9 @@ func (a *app) summaryCommand() *cobra.Command {
 			a.printf(msgSSIDTitle)
 			s := newTable(headSSID...)
 			for _, r := range ssids {
-				s.add(r.SSID, fmt.Sprint(r.Clients), fmt.Sprint(r.Band24), fmt.Sprint(r.Band5), r.accessText(),
-					fmt.Sprintf("%.0f", r.MeanRSSI), fmt.Sprintf("%.0f%%", r.WeakPercent))
+				mean, weak := r.signalText()
+				s.add(r.SSID, fmt.Sprint(r.Clients), fmt.Sprint(r.Band24), fmt.Sprint(r.Band5), fmt.Sprint(r.Band6),
+					r.accessText(), fmt.Sprint(r.RSSISamples), mean, weak)
 			}
 			return s.render(a.env.Stdout)
 		},
@@ -78,10 +79,11 @@ func (s controllerSummary) coverageText() string {
 func summaries(ix *wireless.Index) []controllerSummary {
 	var out []controllerSummary
 	for _, s := range ix.Snapshots() {
-		since := s.CollectedAt.AddDate(0, 0, -7)
+		at := s.ConflictTime()
+		since := at.AddDate(0, 0, -7)
 		recent := 0
 		for _, c := range s.Conflicts.Facts {
-			if !c.At.Before(since) {
+			if !c.At.IsZero() && !c.At.Before(since) && !c.At.After(at) {
 				recent++
 			}
 		}
@@ -99,9 +101,18 @@ type ssidSummary struct {
 	Clients     int                           `json:"clients"`
 	Band24      int                           `json:"band_24"`
 	Band5       int                           `json:"band_5"`
+	Band6       int                           `json:"band_6"`
+	RSSISamples int                           `json:"rssi_samples"`
 	Access      map[wireless.AccessMethod]int `json:"access"`
 	MeanRSSI    float64                       `json:"mean_rssi"`
 	WeakPercent float64                       `json:"weak_percent"`
+}
+
+func (s ssidSummary) signalText() (mean, weak string) {
+	if s.RSSISamples == 0 {
+		return "-", "-"
+	}
+	return fmt.Sprintf("%.0f", s.MeanRSSI), fmt.Sprintf("%.0f%%", s.WeakPercent)
 }
 
 func (s ssidSummary) accessText() string {
@@ -109,7 +120,9 @@ func (s ssidSummary) accessText() string {
 	for k := range s.Access {
 		keys = append(keys, k)
 	}
-	slices.SortFunc(keys, func(a, b wireless.AccessMethod) int { return cmp.Compare(s.Access[b], s.Access[a]) })
+	slices.SortFunc(keys, func(a, b wireless.AccessMethod) int {
+		return cmp.Or(cmp.Compare(s.Access[b], s.Access[a]), cmp.Compare(a, b))
+	})
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = fmt.Sprintf("%s:%d", dash(k.String()), s.Access[k])
@@ -132,14 +145,20 @@ func ssidStats(ix *wireless.Index) []ssidSummary {
 			byName[c.SSID] = s
 		}
 		s.Clients++
-		switch c.Band() {
+		switch v.Band() {
 		case wireless.Band2G4:
 			s.Band24++
 		case wireless.Band5G:
 			s.Band5++
-		case wireless.BandUnset, wireless.Band6G:
+		case wireless.Band6G:
+			s.Band6++
+		case wireless.BandUnset:
 		}
 		s.Access[v.Access]++
+		if c.RSSI <= 0 {
+			continue
+		}
+		s.RSSISamples++
 		sums[c.SSID] += c.RSSI
 		if c.RSSI < weakRSSI {
 			weak[c.SSID]++
@@ -147,8 +166,10 @@ func ssidStats(ix *wireless.Index) []ssidSummary {
 	}
 	out := make([]ssidSummary, 0, len(byName))
 	for name, s := range byName {
-		s.MeanRSSI = float64(sums[name]) / float64(s.Clients)
-		s.WeakPercent = float64(weak[name]) * 100 / float64(s.Clients)
+		if s.RSSISamples > 0 {
+			s.MeanRSSI = float64(sums[name]) / float64(s.RSSISamples)
+			s.WeakPercent = float64(weak[name]) * 100 / float64(s.RSSISamples)
+		}
 		out = append(out, *s)
 	}
 	slices.SortFunc(out, func(a, b ssidSummary) int {

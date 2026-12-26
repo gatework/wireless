@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +11,7 @@ import (
 
 	ncbootstrap "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
+
 	"github.com/gatework/net-connector/transport"
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/vendors"
@@ -43,6 +43,13 @@ var ErrNoTargets = errors.New("bootstrap: no controllers configured or selected"
 
 // Vendor returns the H3C vendor in the configured time zone.
 func (c *Config) Vendor() *h3c.Vendor { return h3c.New(h3c.Options{Location: c.Location}) }
+
+// AllowsProbe applies the active driver's read policy before an optional
+// command derived from device output is batched with independent probes.
+func AllowsProbe(platform, command string) bool {
+	drv, err := vendors.Builtin().Lookup(platform)
+	return err == nil && connector.ReadOnly(drv, command)
+}
 
 // Store opens the local capture cache.
 func (c *Config) Store() (*snapshot.Store, error) {
@@ -125,7 +132,7 @@ func (c *Config) Redactor(ctx context.Context) secret.Redactor {
 // for ordinary profile sessions. Explicit session overrides use the resolved
 // profile settings and the same connector as statically configured controllers.
 func (c *Config) useEnvironmentPort() bool {
-	return c.Environment != nil && c.transport == nil && c.recorder == nil
+	return c.Environment != nil && c.transport == nil && c.recorder == nil && !c.disableRecording
 }
 
 // Dialer returns the device port: the net-connector dialer with
@@ -148,12 +155,16 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 		// Explicit operations already resolved the settings and credentials.
 		profile := *c.Environment
 		profile.EnvFile = ""
-		return ncbootstrap.EnvironmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile), nil
+		return environmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile, c.home), nil
+	}
+	recorder, err := c.sessionRecorder()
+	if err != nil {
+		return nil, err
 	}
 	session := connector.Options{
 		Port:     c.SSH.Port,
 		Timeout:  durationOr(c.SSH.CommandTimeout, 5*time.Minute),
-		Recorder: c.recorder,
+		Recorder: recorder,
 		// Large controllers print tens of megabytes of client detail.
 		MaxOutput: 64 << 20,
 	}
@@ -192,7 +203,7 @@ func queryEnvironmentPort(env nbootstrap.Env, profile nbootstrap.Environment, pa
 			profile.EnvFile = sibling
 		}
 	}
-	return ncbootstrap.EnvironmentPort(env, profile)
+	return environmentPort(env, profile, o.Home)
 }
 
 // Targets returns the controllers to visit: the configured list plus the
@@ -219,25 +230,9 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 	if c.bound {
 		return nil, errInventory
 	}
-	static := make([]device.Device, 0, len(c.Controllers))
-	for _, e := range c.Controllers {
-		addr, err := netip.ParseAddr(e.Host)
-		if err != nil {
-			return nil, fmt.Errorf("%w: controller %q", ErrConfig, e.Host)
-		}
-		static = append(static, device.Device{ID: e.ID, Name: e.Name, Mgmt: addr, Platform: h3c.Platform, Site: e.Site, Role: e.Role, Model: e.Model, Labels: e.Labels})
-	}
-	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: static}}
+	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: c.Controllers}}
 	if c.netdisco != nil && c.Cache.Mode != workflow.ModeOffline {
-		nd := *c.netdisco
-		nd.URL = firstNonEmpty(nd.URL, c.env["ND_URL"])
-		if len(nd.Platforms) == 0 {
-			nd.Platforms = []string{h3c.Platform}
-		}
-		sources = append(sources, inventory.Netdisco{Config: nd, Classifier: vendors.Builtin(), Credentials: inventory.NetdiscoCredentials{
-			Username: c.env["ND_USERNAME"], Password: secret.New(c.env["ND_PASSWORD"]), APIKey: secret.New(c.env["ND_API_KEY"]),
-			DBHost: c.env["ND_DB_HOST"], DBName: c.env["ND_DB_NAME"], DBUser: c.env["ND_DB_USER"], DBPassword: secret.New(c.env["ND_DB_PASS"]),
-		}})
+		sources = append(sources, c.netdiscoSource())
 	}
 	// Netdisco first, so that the operator's controller list wins.
 	if len(sources) == 2 {
@@ -252,6 +247,18 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 		return nil, ErrNoTargets
 	}
 	return out, nil
+}
+
+func (c *Config) netdiscoSource() inventory.Netdisco {
+	nd := *c.netdisco
+	nd.URL = firstNonEmpty(nd.URL, c.env["ND_URL"])
+	if len(nd.Platforms) == 0 {
+		nd.Platforms = []string{h3c.Platform}
+	}
+	return inventory.Netdisco{Config: nd, Classifier: vendors.Builtin(), Credentials: inventory.NetdiscoCredentials{
+		Username: c.env["ND_USERNAME"], Password: secret.New(c.env["ND_PASSWORD"]), APIKey: secret.New(c.env["ND_API_KEY"]),
+		DBHost: c.env["ND_DB_HOST"], DBName: c.env["ND_DB_NAME"], DBUser: c.env["ND_DB_USER"], DBPassword: secret.New(c.env["ND_DB_PASS"]),
+	}}
 }
 
 func durationOr(d, def time.Duration) time.Duration {

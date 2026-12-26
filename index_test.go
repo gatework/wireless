@@ -125,8 +125,8 @@ func TestParseQuery(t *testing.T) {
 	if _, err := wireless.ParseQuery("  "); err == nil {
 		t.Error("empty query accepted")
 	}
-	q, _ := wireless.ParseQuery("18620346")
-	if !q.Textual() || !q.MatchName("18620346") || !q.MatchMAC(mac("0018-6203-4600")) {
+	q, _ := wireless.ParseQuery("10002001")
+	if !q.Textual() || !q.MatchName("10002001") || !q.MatchMAC(mac("0210-0020-0100")) {
 		t.Error("numeric text should match both usernames and MAC fragments")
 	}
 }

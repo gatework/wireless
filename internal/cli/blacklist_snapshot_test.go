@@ -15,6 +15,7 @@ import (
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/store/snapshot"
 
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -24,7 +25,7 @@ const blacklistMAC = "02:00:5e:10:00:01"
 
 func blacklistExport(t *testing.T, first, second string) string {
 	t.Helper()
-	root := t.TempDir()
+	root := bootstrap.DataPath(t.TempDir())
 	for i, body := range []string{first, second} {
 		host := netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)})
 		raw := "#\n" + body + "\n#\nradius scheme corp\n key authentication cipher " + blacklistSecret + "\n#\nreturn"
@@ -129,12 +130,12 @@ func TestBlacklistConfiguredOfflineCache(t *testing.T) {
 		count int
 	}{
 		{nil, 1},
-		{[]string{"--cache-dir", other}, 0},
+		{[]string{"--cache-dir", cacheRoot(other)}, 0},
 	} {
 		var out, diag bytes.Buffer
 		args := []string{"block", "list", "--settings", settings, "--select", "198.51.100.1", "--json"}
 		code := cli.Run(t.Context(), append(args, tt.flags...), cli.Env{
-			Home: t.TempDir(), Environ: []string{"WIRELESS_CACHE=" + root}, Stdout: &out, Stderr: &diag,
+			Home: t.TempDir(), Environ: []string{"WIRELESS_CACHE=" + cacheRoot(root)}, Stdout: &out, Stderr: &diag,
 		})
 		var doc blacklistDocument
 		if code != cli.ExitOK || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Freshness.Mode != "offline" ||

@@ -68,7 +68,9 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev.Site = "north"
-	later := at.Add(time.Hour)
+	// The two UTC timestamps sort in the opposite order as bare RFC3339Nano
+	// strings, and round to the same millisecond in SQLite date functions.
+	later := at.Add(time.Microsecond)
 	second := environment.Collection{ID: "second", Module: "wireless", Started: later, Finished: later, Devices: []environment.Member{observed(t, "second", dev, "AP-NEW", later)}}
 	if err := db.Save(ctx, second); err != nil {
 		t.Fatal(err)
@@ -104,6 +106,15 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 	r, err = associations.Read(ctx, public, "first", "192.0.2.10", device.Selector{})
 	if err != nil || len(r.Candidates) != 2 || len(r.Candidates[0].Stations) != 0 || r.Controllers[0].InventoryBasis != "identity_only" {
 		t.Fatalf("public replay %+v, %v", r, err)
+	}
+	north, err := device.ParseSelector("site=north")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = associations.Read(ctx, public, "second", "192.0.2.10", north)
+	if err != nil || len(r.Controllers) != 1 || r.Controllers[0].InventoryBasis != "public_inventory" ||
+		len(r.Candidates) != 1 || r.Candidates[0].AP != "AP-NEW" {
+		t.Fatalf("latest public inventory %+v, %v", r, err)
 	}
 	if _, err := associations.Read(ctx, path, "absent", "192.0.2.10", device.Selector{}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)

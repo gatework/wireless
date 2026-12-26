@@ -1,6 +1,7 @@
 package h3c
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -15,15 +16,18 @@ import (
 // parseConflicts decodes "display wlan statistics client-ip-conflict":
 //
 //	IP            New-MAC/APID        Old-MAC/APID        Time
-//	10.158.70.7   72a0-24f4-aae8/56   b0be-837f-02c1/14   10-23 18:18:45
+//	192.0.2.123   0200-5e10-0001/56   0200-5e10-0002/14   10-23 18:18:45
 //
 // The time has no year; it is taken as the latest such time not after the
 // collection time, in the controller's zone.
-func parseConflicts(o capture.Output, loc *time.Location) evidence.Observation[wireless.IPConflict] {
-	var sc parse.Scanner
+func parseConflicts(ctx context.Context, o capture.Output, loc *time.Location) evidence.Observation[wireless.IPConflict] {
+	reply := newReply(o)
 	now := o.RecordedAt.In(loc)
 	var out []wireless.IPConflict
-	for _, l := range body(o) {
+	for _, l := range reply.body(ctx) {
+		if reply.cancelled(ctx) {
+			break
+		}
 		fields := strings.Fields(l.Text)
 		switch {
 		case len(fields) == 0:
@@ -31,15 +35,15 @@ func parseConflicts(o capture.Output, loc *time.Location) evidence.Observation[w
 		case len(fields) == 5:
 			c, ok := conflict(fields, now, loc)
 			if !ok {
-				sc.Issue(parse.IssueUnparsed, l.Number)
+				reply.sc.Issue(parse.IssueUnparsed, l.Number)
 				continue
 			}
 			out = append(out, c)
 		default:
-			sc.Issue(parse.IssueUnparsed, l.Number)
+			reply.sc.Issue(parse.IssueUnparsed, l.Number)
 		}
 	}
-	return observe(wireless.DimensionConflicts, o, out, &sc)
+	return observe(wireless.DimensionConflicts, reply, out)
 }
 
 func conflict(f []string, now time.Time, loc *time.Location) (wireless.IPConflict, bool) {
@@ -53,7 +57,7 @@ func conflict(f []string, now time.Time, loc *time.Location) (wireless.IPConflic
 	return wireless.IPConflict{IP: ip, NewMAC: newMAC, NewAPID: newAP, OldMAC: oldMAC, OldAPID: oldAP, At: at}, true
 }
 
-// macAP splits "72a0-24f4-aae8/56".
+// macAP splits "0200-5e10-0001/56".
 func macAP(text string) (wireless.MAC, int, bool) {
 	macText, apText, ok := strings.Cut(text, "/")
 	if !ok {
@@ -61,7 +65,7 @@ func macAP(text string) (wireless.MAC, int, bool) {
 	}
 	mac, err := wireless.ParseMAC(macText)
 	ap, errAP := strconv.Atoi(apText)
-	return mac, ap, err == nil && errAP == nil
+	return mac, ap, err == nil && !mac.IsZero() && mac.Unicast() && errAP == nil && ap >= 0
 }
 
 // yearless resolves "MM-DD hh:mm:ss" to the latest matching instant not
@@ -75,36 +79,46 @@ func yearless(text string, now time.Time, loc *time.Location) (time.Time, bool) 
 	if err != nil {
 		return time.Time{}, false
 	}
-	t = t.AddDate(now.Year()-t.Year(), 0, 0)
-	if t.After(now) {
-		t = t.AddDate(-1, 0, 0)
+	// A Gregorian leap day can be eight years away across a century.
+	// time.Date normalizes invalid dates; never turn 02-29 into 03-01.
+	for offset := range 9 {
+		candidate := time.Date(now.Year()-offset, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, loc)
+		if candidate.Day() == t.Day() && candidate.Month() == t.Month() && !candidate.After(now) {
+			return candidate, true
+		}
 	}
-	return t, true
+	return time.Time{}, false
 }
 
 // parseBlocked decodes "display wlan client-security block-mac". Each
 // entry line starts with a MAC; lines before the first entry are headers.
-func parseBlocked(o capture.Output) evidence.Observation[wireless.BlockedMAC] {
-	var sc parse.Scanner
+func parseBlocked(ctx context.Context, o capture.Output) evidence.Observation[wireless.BlockedMAC] {
+	reply := newReply(o)
 	var out []wireless.BlockedMAC
-	total, known := 0, false
-	for _, l := range body(o) {
+	var declared total
+	for _, l := range reply.body(ctx) {
+		if reply.cancelled(ctx) {
+			break
+		}
 		text := strings.TrimSpace(l.Text)
 		if text == "" {
 			continue
 		}
 		if label, value, ok := parse.SplitLabel(text, ":"); ok && strings.EqualFold(label, "Total entries") {
-			total, known = number(value)
+			declared.read(reply.sc, l.Number, value)
 			continue
 		}
-		first, rest, _ := strings.Cut(text, " ")
-		mac, err := wireless.ParseMAC(first)
-		switch {
-		case err == nil:
-			out = append(out, wireless.BlockedMAC{MAC: mac, Source: "client-security", Detail: strings.Join(strings.Fields(rest), " ")})
-		case len(out) > 0:
-			sc.Issue(parse.IssueUnparsed, l.Number)
+		fields := strings.Fields(text)
+		if strings.EqualFold(fields[0], "MAC") || strings.EqualFold(fields[0], "MAC-address") || strings.Trim(text, "- ") == "" {
+			continue
 		}
+		mac, err := wireless.ParseMAC(fields[0])
+		if err != nil || mac.IsZero() || !mac.Unicast() {
+			reply.sc.Issue(parse.IssueUnparsed, l.Number)
+			continue
+		}
+		out = append(out, wireless.BlockedMAC{MAC: mac, Source: "client-security", Detail: blockDetail(fields[1:])})
 	}
-	return observe(wireless.DimensionBlocked, o, out, &sc, countCheck(total, known, len(out))...)
+	declared.check(reply.sc, len(out))
+	return observe(wireless.DimensionBlocked, reply, out)
 }

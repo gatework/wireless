@@ -28,21 +28,28 @@ var (
 //	   sacp anti-sticky enable interval 2
 func apGroup(name string, s section) wireless.APGroup {
 	g := wireless.APGroup{Name: name, Models: map[string]map[int]wireless.RadioPolicy{}}
-	model, radio, modelIndent := "", 0, -1
+	model, radio, modelIndent, radioIndent := "", 0, -1, -1
 	for i, l := range s.lines {
 		indent := s.indents[i]
+		if indent <= modelIndent {
+			model = ""
+		}
+		if indent <= radioIndent {
+			radio = 0
+		}
 		switch {
 		case strings.HasPrefix(l, "ap-model "):
 			model, radio, modelIndent = strings.TrimSpace(strings.TrimPrefix(l, "ap-model ")), 0, indent
 			if g.Models[model] == nil {
 				g.Models[model] = map[int]wireless.RadioPolicy{}
 			}
-		case strings.HasPrefix(l, "ap ") && indent <= max(modelIndent, 1):
+		case strings.HasPrefix(l, "ap ") && model == "":
 			g.APs = append(g.APs, strings.TrimSpace(strings.TrimPrefix(l, "ap ")))
 			model, radio = "", 0
 		case model != "" && indent > modelIndent:
 			if m := radioLine.FindStringSubmatch(l); m != nil {
 				radio, _ = strconv.Atoi(m[1])
+				radioIndent = indent
 				continue
 			}
 			if radio != 0 {

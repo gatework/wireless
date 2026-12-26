@@ -64,7 +64,7 @@ func New(policy assess.Policy, verify assess.VerifyCommands, o Options) (*Inspec
 	if err != nil {
 		return nil, fmt.Errorf("health: %w", err)
 	}
-	return &Inspector{engine: engine, quality: o.Quality, roaming: o.Roaming}, nil
+	return &Inspector{engine: engine, quality: o.Quality.Clone(), roaming: o.Roaming}, nil
 }
 
 // Catalog returns the rule catalog.
@@ -121,7 +121,7 @@ func (in *Inspector) Run(ctx context.Context, ix *wireless.Index, tracks []roam.
 	var r Report
 	for _, s := range ix.Snapshots() {
 		cov := s.Coverage().With(DimensionRoaming, evidence.StatusNotRequested)
-		if tracks != nil {
+		if slices.ContainsFunc(tracks, func(t roam.Track) bool { return t.Host == s.Controller.Host && t.Sightings >= 2 && !t.Insufficient }) {
 			cov = cov.With(DimensionRoaming, evidence.StatusComplete)
 		}
 		model := Controller{Snapshot: s, Index: ix, Quality: in.quality, Roaming: in.roaming, Tracks: tracks}

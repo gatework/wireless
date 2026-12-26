@@ -25,35 +25,36 @@ func TestLive_concurrentCollectionExports(t *testing.T) {
 	l := newLab(t, true)
 	root := t.TempDir()
 	paths := make([]string, 2)
-	t.Run("simultaneous runs", func(t *testing.T) {
-		for i := range paths {
-			t.Run(strconv.Itoa(i), func(t *testing.T) {
-				t.Parallel()
-				lab := *l
-				lab.t = t
-				reply := plain(h3c.CommandClients, "Total number of clients: 0")
-				if i == 1 {
-					reply = oneStation(h3c.CommandClients)
-				}
-				r := decode[workflow.Collected](t, lab.run(cli.ExitOK, [][]step{session(reply)}, "collect", "--dimension", "clients", "--output", root, "--quiet")).Result
-				if len(r.Receipts) != 1 || r.Dimensions["ac1"][wireless.DimensionClients].Facts != i {
-					t.Fatalf("run %d used another observation", i)
-				}
-				paths[i] = r.Path
-				receipt := r.Receipts[0]
-				c, err := snapshot.ReadDir(t.Context(), filepath.Join(r.Path, receipt.Device.Mgmt.String()))
-				if err != nil {
-					t.Fatal(err)
-				}
-				o, ok := c.Answer(h3c.CommandClients)
-				if !ok || o.Digest() != receipt.Dimensions[0].Commands[0].Digest {
-					t.Fatal("concurrent capture is inconsistent with its own receipt")
-				}
-			})
+	// Cleanup runs after both parallel exports have finished.
+	t.Cleanup(func() {
+		if paths[0] == paths[1] {
+			t.Error("concurrent collection runs share a directory")
 		}
 	})
-	if paths[0] == paths[1] {
-		t.Fatal("concurrent collection runs share a directory")
+	for i := range paths {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			lab := *l
+			lab.t = t
+			reply := plain(h3c.CommandClients, "Total number of clients: 0")
+			if i == 1 {
+				reply = oneStation(h3c.CommandClients)
+			}
+			r := decode[workflow.Collected](t, lab.run(cli.ExitOK, [][]step{session(reply)}, "collect", "--dimension", "clients", "--output", root, "--quiet")).Result
+			if len(r.Receipts) != 1 || r.Dimensions["ac1"][wireless.DimensionClients].Facts != i {
+				t.Fatalf("run %d used another observation", i)
+			}
+			paths[i] = r.Path
+			receipt := r.Receipts[0]
+			c, err := snapshot.ReadDir(t.Context(), filepath.Join(r.Path, receipt.Device.Mgmt.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, ok := c.Answer(h3c.CommandClients)
+			if !ok || o.Digest() != receipt.Dimensions[0].Commands[0].Digest {
+				t.Fatal("concurrent capture is inconsistent with its own receipt")
+			}
+		})
 	}
 }
 

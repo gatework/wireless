@@ -15,7 +15,9 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
+	native "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -33,7 +35,12 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 	if err != nil {
 		return nil, err
 	}
-	return workflow.Decode(ctx, a.readVendor(cfg), captures, cfg.Parallel)
+	ix, err := workflow.Decode(ctx, a.readVendor(cfg), captures, cfg.Parallel)
+	if err != nil {
+		return nil, err
+	}
+	a.fresh.Reconcile(ix)
+	return ix, nil
 }
 
 func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, error) {
@@ -70,8 +77,8 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 	a.fresh = &fresh
 	switch {
 	case len(all) == 0:
-		fmt.Fprintf(a.env.Stderr, msgNoCache, cfg.CacheDir)
-		if a.json && len(fresh.Controllers) > 0 {
+		fmt.Fprintf(a.env.Stderr, msgNoCache, term.SingleLine(cfg.CacheDir))
+		if len(fresh.Controllers) > 0 {
 			// Let the command render its usual empty result with the receipts.
 			if a.partialRead == nil {
 				a.partialRead = errIncomplete
@@ -80,7 +87,7 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 		}
 		return nil, errNotFound
 	case len(captures) == 0:
-		fmt.Fprintf(a.env.Stderr, msgNoMatch, strings.Join(a.controllers, " "), controllerNames(all))
+		fmt.Fprintf(a.env.Stderr, msgNoMatch, term.SingleLine(strings.Join(a.controllers, " ")), term.SingleLine(controllerNames(all)))
 		return nil, errNotFound
 	}
 	if !a.json {
@@ -105,7 +112,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return nil, workflow.Freshness{}, err
 	}
-	if cfg.Cache.Mode == workflow.ModeOffline && (len(targets) > 0 || cfg.Environment == nil && a.selector.Empty()) {
+	if cfg.Cache.Mode == workflow.ModeOffline && (len(targets) > 0 || a.selected == nil && a.selector.Empty()) {
 		captures, fr, known, readErr := a.storedControllers(ctx, cfg, targets, dims)
 		if known || readErr != nil {
 			return captures, fr, readErr
@@ -135,7 +142,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 				req.Dialer = stationDialer{Dialer: dialer, read: a.station}
 			}
 			if !a.json {
-				req.Events.Started = func(d device.Device) { fmt.Fprintf(a.env.Stderr, msgRefreshing, d.Label()) }
+				req.Events.Started = func(d device.Device) { fmt.Fprintf(a.env.Stderr, msgRefreshing, term.SingleLine(d.Label())) }
 			}
 		case !errors.Is(err, bootstrap.ErrCredentials):
 			return nil, workflow.Freshness{}, err
@@ -146,7 +153,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 
 func (a *app) cacheOnly(ctx context.Context, cfg *bootstrap.Config, st workflow.Store) ([]device.Device, error) {
 	flat, ok := st.(*snapshot.Store)
-	if !ok || cfg.Cache.Mode == workflow.ModeLive {
+	if !ok || cfg.Cache.Mode == workflow.ModeLive || native.DeviceAuthorization(ctx) != nil {
 		return nil, nil
 	}
 	hosts, err := flat.Hosts()
@@ -214,6 +221,7 @@ func (a *app) fixedEvidence(ctx context.Context, cfg *bootstrap.Config, targets 
 				}
 				failures = append(failures, err)
 			case excluded:
+				delete(a.selected, d.Mgmt)
 				continue
 			default:
 				captures = append(captures, c)
@@ -283,7 +291,7 @@ func (a *app) banner(ctx context.Context, f workflow.Freshness, captures []captu
 	}
 	fmt.Fprintln(a.env.Stderr, line)
 	for _, n := range notes[:min(len(notes), maxBannerNotes)] {
-		fmt.Fprintln(a.env.Stderr, "  "+n)
+		fmt.Fprintln(a.env.Stderr, "  "+term.SingleLine(n))
 	}
 }
 

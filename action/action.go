@@ -152,7 +152,7 @@ func newPlan(meta change.Meta, r Request, renderer Renderer, requires string) (*
 	}
 	c.Requires = requires
 	assumed := State{Present: r.Kind != KindBlock}
-	p, err := change.NewPlan(meta, r.Device, assumed, change.Change[State](c), Fingerprint)
+	p, err := planForDevice(meta, r.Device, assumed, c)
 	if err != nil {
 		return nil, fmt.Errorf("action: plan %s: %w", r.Kind, err)
 	}

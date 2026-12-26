@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -222,6 +223,7 @@ func TestRefreshForwardsNetOpsEvidence(t *testing.T) {
 			var want ops.Refreshed
 			wantErr := ops.Read(t.Context(), ops.RefreshRequest{
 				Devices: targets, Dimensions: dims, Probes: v, Dialer: dial, Snapshots: store(t), Policy: p.Cache(), Now: now,
+				RequireIdentity: mode == cache.ModeLive,
 			}, func(group ops.Refreshed) error { want = group; return nil })
 			caps, f, err := workflow.Refresh(t.Context(), workflow.RefreshRequest{
 				Targets: targets, Dimensions: dims, Vendor: v, Dialer: dial, Cache: store(t), Policy: p, Now: now,
@@ -234,7 +236,7 @@ func TestRefreshForwardsNetOpsEvidence(t *testing.T) {
 					t.Errorf("controller %d lost its NetOps receipt", i)
 				}
 			}
-			if mode == cache.ModeLive && (err == nil || len(caps) != 1 || f.Controllers[1].Failure != failure.CodeUnreachable) {
+			if mode == cache.ModeLive && (err == nil || len(caps) != 1 || caps[0].DeviceKey != cache.DeviceKey(targets[0], "") || f.Controllers[1].Failure != failure.CodeUnreachable) {
 				t.Fatal("live query lost its partial result or used historical evidence")
 			}
 		})
@@ -335,6 +337,9 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if closer, ok := any(a).(io.Closer); ok {
+				t.Cleanup(func() { _ = closer.Close() })
+			}
 			st, err := store.OpenExisting(root)
 			if err != nil {
 				t.Fatal(err)
@@ -346,6 +351,9 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			at, err := njournal.OpenAttempt(ctx, root, a.ID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if closer, ok := any(at).(io.Closer); ok {
+				t.Cleanup(func() { _ = closer.Close() })
 			}
 			shown, err := bootstrap.ReadAttempt(ctx, st, at, review)
 			if err != nil {
@@ -374,6 +382,9 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			second, err := njournal.StartAttempt(ctx, root, id)
 			if err != nil || second.ID == at.ID {
 				t.Fatal(second, err)
+			}
+			if closer, ok := any(second).(io.Closer); ok {
+				t.Cleanup(func() { _ = closer.Close() })
 			}
 			if _, ok, err := bootstrap.VerifyAttempt(ctx, st, second, review, v, f); err != nil || ok {
 				t.Fatal("empty attempt inherited prior evidence", err)
@@ -441,7 +452,7 @@ func TestCollectionDescribesThisAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := ac.answers[h3c.CommandClients]
-	if err := st.Save(t.Context(), capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: original, RecordedAt: t0.Add(-time.Hour)}}}); err != nil {
+	if err := st.Save(t.Context(), capture.Capture{Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, d.Labels["view"]), Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: original, RecordedAt: t0.Add(-time.Hour)}}}); err != nil {
 		t.Fatal(err)
 	}
 	req := workflow.CollectRequest{Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: v, Dialer: &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}, Store: st}

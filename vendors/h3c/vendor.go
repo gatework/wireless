@@ -102,6 +102,23 @@ func (v *Vendor) ForCapture(c capture.Capture) *Vendor {
 	return &scope
 }
 
+// WithCaptureLocation returns a vendor for timestamped follow-up commands
+// on this controller. It preserves station scope and never changes a vendor
+// used by another controller.
+func (v *Vendor) WithCaptureLocation(ctx context.Context, c capture.Capture) *Vendor {
+	o, ok := c.Answer(CommandConfiguration)
+	if !ok {
+		return v
+	}
+	_, loc := parseConfigurationContext(ctx, o)
+	if loc == nil {
+		return v
+	}
+	scoped := *v
+	scoped.location = loc
+	return &scoped
+}
+
 // CoveringCommands includes both stored spellings of requested station
 // dimensions so a point query can use an earlier controller-wide capture.
 func (v *Vendor) CoveringCommands(requested []string) []string {
@@ -160,28 +177,43 @@ func (v *Vendor) ProbeCommands(_ device.Device, dims []evidence.Dimension) []str
 // the capture leaves its dimension not_requested; a response that did not
 // complete is decoded as far as it goes and marked partial.
 func (v *Vendor) Decode(c capture.Capture) *wireless.Snapshot {
-	s, loc := v.stationSnapshot(context.Background(), c)
-	if o, ok := c.Answer(CommandAccessPoints); ok {
-		s.AccessPoints, s.Capacity = parseAccessPoints(o)
-	}
-	if o, ok := c.Answer(CommandBSS); ok {
-		s.BSS = parseBSS(o)
-	}
-	if o, ok := c.Answer(CommandConflicts); ok {
-		s.Conflicts = parseConflicts(o, loc)
-	}
-	if o, ok := c.Answer(CommandBlocked); ok {
-		s.Blocked = parseBlocked(o)
-	}
-	v.markFailures(s, c)
+	// DecodeContext fails only on cancellation, which Background never signals.
+	s, _ := v.DecodeContext(context.Background(), c)
 	return s
+}
+
+// DecodeContext decodes a capture like Decode. Cancellation returns the
+// context error and no snapshot, so interrupted data cannot appear complete.
+func (v *Vendor) DecodeContext(ctx context.Context, c capture.Capture) (*wireless.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, loc := v.stationSnapshot(ctx, c)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o, ok := c.Output(CommandAccessPoints); ok {
+		s.AccessPoints, s.Capacity = parseAccessPoints(ctx, o)
+	}
+	if o, ok := c.Output(CommandBSS); ok {
+		s.BSS = parseBSS(ctx, o)
+	}
+	if o, ok := c.Output(CommandConflicts); ok {
+		s.Conflicts = parseConflicts(ctx, o, loc)
+	}
+	if o, ok := c.Output(CommandBlocked); ok {
+		s.Blocked = parseBlocked(ctx, o)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // Stations decodes client and authentication evidence in the capture's device
 // time zone. Other command bodies in a full controller collection are skipped.
 func (v *Vendor) Stations(ctx context.Context, c capture.Capture) *wireless.Snapshot {
 	s, _ := v.stationSnapshot(ctx, c)
-	v.markFailures(s, c)
 	return s
 }
 
@@ -189,7 +221,7 @@ func (v *Vendor) stationSnapshot(ctx context.Context, c capture.Capture) (*wirel
 	ctrl := wireless.Controller{Host: c.Host.String(), Name: sysname(c.Prompt), Platform: Platform}
 	s := wireless.NewSnapshot(ctrl, c.RecordedAt())
 	loc := v.location
-	if o, ok := c.Answer(CommandConfiguration); ok {
+	if o, ok := c.Output(CommandConfiguration); ok {
 		var cfgLoc *time.Location
 		s.Configuration, cfgLoc = parseConfigurationContext(ctx, o)
 		if cfgLoc != nil {
@@ -203,13 +235,21 @@ func (v *Vendor) stationSnapshot(ctx context.Context, c capture.Capture) (*wirel
 		}
 	}
 	s.Clients = v.Clients(ctx, c)
-	if o, ok := c.Answer(v.command(wireless.DimensionDot1X)); ok {
-		s.Dot1X = parseSessionsContext(ctx, wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
+	if o, ok := c.Output(v.command(wireless.DimensionDot1X)); ok {
+		s.Dot1X = v.parseSessionsContext(ctx, wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
 	}
-	if o, ok := c.Answer(v.command(wireless.DimensionMAC)); ok {
-		s.MAC = parseSessionsContext(ctx, wireless.DimensionMAC, wireless.AuthMAC, o, loc)
+	if o, ok := c.Output(v.command(wireless.DimensionMAC)); ok {
+		s.MAC = v.parseSessionsContext(ctx, wireless.DimensionMAC, wireless.AuthMAC, o, loc)
 	}
 	return s, loc
+}
+
+// A stored capture can mix full tables and station-specific replies.
+func (v *Vendor) stationFor(dim evidence.Dimension) wireless.MAC {
+	if v.scoped[dim] != "" {
+		return v.station
+	}
+	return wireless.MAC{}
 }
 
 func (v *Vendor) command(dim evidence.Dimension) string {
@@ -217,34 +257,6 @@ func (v *Vendor) command(dim evidence.Dimension) string {
 		return cmd
 	}
 	return commands[dim]
-}
-
-// markFailures records dimensions whose command failed.
-func (v *Vendor) markFailures(s *wireless.Snapshot, c capture.Capture) {
-	for _, out := range c.Failures() {
-		if _, answered := c.Answer(out.Command); answered {
-			continue
-		}
-		f := struct{ Command, Code string }{out.Command, string(out.Failure)}
-		switch f.Command {
-		case v.command(wireless.DimensionClients):
-			s.Clients = failed[wireless.Client](wireless.DimensionClients, f.Command, f.Code)
-		case v.command(wireless.DimensionDot1X):
-			s.Dot1X = failed[wireless.AuthSession](wireless.DimensionDot1X, f.Command, f.Code)
-		case v.command(wireless.DimensionMAC):
-			s.MAC = failed[wireless.AuthSession](wireless.DimensionMAC, f.Command, f.Code)
-		case CommandAccessPoints:
-			s.AccessPoints = failed[wireless.AccessPoint](wireless.DimensionAccessPoints, f.Command, f.Code)
-		case CommandBSS:
-			s.BSS = failed[wireless.BSS](wireless.DimensionBSS, f.Command, f.Code)
-		case CommandConflicts:
-			s.Conflicts = failed[wireless.IPConflict](wireless.DimensionConflicts, f.Command, f.Code)
-		case CommandBlocked:
-			s.Blocked = failed[wireless.BlockedMAC](wireless.DimensionBlocked, f.Command, f.Code)
-		case CommandConfiguration:
-			s.Configuration = failed[wireless.Configuration](wireless.DimensionConfiguration, f.Command, f.Code)
-		}
-	}
 }
 
 // sysname extracts "AC-1" from "<AC-1>" or "[AC-1]".

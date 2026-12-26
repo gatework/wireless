@@ -3,6 +3,8 @@ declared:
   - ./operator
   - .
   - ./action
+  - ./trend
+  - ./adapter/observations
   - ./adapter/sightings
   - ./adapter/associations
   - ./cmd/wireless
@@ -21,15 +23,18 @@ rules:
     packages: [.]
     deny: [./...]
   - name: domain packages do not depend on application or transport
-    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./vendors/...]
-    deny: [./adapter/..., ./internal/..., github.com/gatework/net-connector/..., github.com/gatework/go-expect/..., github.com/spf13/..., golang.org/x/term/...]
+    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./vendors/...]
+    deny: [./adapter/..., ./internal/..., github.com/gatework/net-connector/..., github.com/gatework/expect/..., github.com/spf13/..., golang.org/x/term/...]
     transitive: true
   - name: domain packages do no direct file or network IO
-    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./vendors/...]
+    packages: [., ./action/..., ./conflict/..., ./diagnose/..., ./health/..., ./quality/..., ./roam/..., ./trend/..., ./vendors/...]
     deny: [os, io/fs, net, net/http/..., database/sql/..., path/filepath, syscall, golang.org/x/sys/...]
   - name: link quality and roaming models depend only on the root model
     packages: [./quality/..., ./roam/..., ./conflict/...]
     only_local: [.]
+  - name: historical trends use only domain models
+    packages: [./trend/...]
+    only_local: [., ./quality, ./roam]
   - name: analysis does not depend on vendor syntax or actions
     packages: [./diagnose/..., ./health/...]
     deny: [./vendors/..., ./action/...]
@@ -38,12 +43,12 @@ rules:
     deny: [./internal/cli/..., ./internal/bootstrap/..., ./adapter/..., ./vendors/..., github.com/gatework/net-connector/..., github.com/spf13/...,
            github.com/gatework/netops/store/..., github.com/gatework/netops/inventory]
   - name: the sightings adapter stays transport free
-    packages: [./adapter/sightings/...]
-    deny: [github.com/gatework/go-expect/..., github.com/gatework/net-connector/...]
+    packages: [./adapter/sightings/..., ./adapter/observations/...]
+    deny: [github.com/gatework/expect/..., github.com/gatework/net-connector/...]
   - name: the retired kernels are not used
     packages: [./...]
     deny: [github.com/gatework/go-netops/..., github.com/gatework/parser/...]
     transitive: true
   - name: the command line does not reach the transport directly
     packages: [./internal/cli/...]
-    deny: [github.com/gatework/net-connector/..., github.com/gatework/go-expect/...]
+    deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]

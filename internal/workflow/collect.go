@@ -97,7 +97,10 @@ func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 	// NetOps merges the raw receipts into history after this hook. Only the
 	// fresh capture can describe this attempt or contribute sightings.
 	observe := func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snap := r.Vendor.Decode(fresh)
+		snap, err := r.Vendor.DecodeContext(ctx, fresh)
+		if err != nil {
+			return err
+		}
 		decoded := summarize(snap, dims)
 		mu.Lock()
 		out.Dimensions[d.ID] = decoded
@@ -114,7 +117,7 @@ func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 	rep, err := ops.Collect(ctx, ops.CollectRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store,
 		Workers: r.Workers, Timeout: r.Timeout, Events: r.Events, Now: r.Now, Notify: r.Notify,
-		OnCapture: observe,
+		OnCapture: observe, RequireIdentity: true,
 		OnReceipt: func(receipt cache.Receipt) {
 			reconcileDecodedDimensions(&receipt, out.Dimensions[receipt.Device.ID])
 			out.Receipts = append(out.Receipts, receipt)
@@ -151,7 +154,10 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 		} else {
 			dial.tagged.Delete(d.Mgmt)
 		}
-		decoded := r.Vendor.Decode(c)
+		decoded, err := r.Vendor.DecodeContext(ctx, c)
+		if err != nil {
+			return nil, err
+		}
 		valid := make(map[evidence.Dimension]bool, len(dims))
 		for _, dim := range dims {
 			status, _, _ := decoded.Observed(dim)
@@ -172,29 +178,39 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 		return valid, ctx.Err()
 	}
 	onCapture := func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snap := r.Vendor.Decode(fresh)
-		err := recordSightings(ctx, d, snap, r.Sightings)
-		for _, dim := range dims {
-			status, _, _ := snap.Observed(dim)
-			if !status.Complete() {
-				for _, cmd := range ops.Commands(r.Vendor, d, []evidence.Dimension{dim}) {
-					if _, answered := fresh.Answer(cmd); answered {
-						return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
-					}
-				}
-			}
-		}
-		return err
+		return r.observeFresh(ctx, d, fresh, dims)
 	}
 	out.Summary = batch.Summary{Schema: batch.SchemaVersion, Requested: len(r.Targets), Counts: map[batch.State]int{}}
 	err := ops.Read(ctx, ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store, Policy: policy,
 		Workers: r.Workers, Timeout: r.Timeout, Now: now, Events: r.Events, Notify: r.Notify, OnPlan: r.OnPlan,
-		Eligible: eligible, OnCapture: onCapture,
+		Eligible: eligible, OnCapture: onCapture, RequireIdentity: policy.Mode == cache.ModeLive,
 	}, func(group ops.Refreshed) error {
 		return out.addCollectedGroup(ctx, r, dims, group)
 	})
 	out.Summary.Interrupted = out.Summary.Interrupted || ctx.Err() != nil
+	return err
+}
+
+// A bounded refresh can omit dimensions that were already fresh. Report
+// incomplete decoding only for commands answered in this attempt.
+func (r CollectRequest) observeFresh(ctx context.Context, d device.Device, fresh capture.Capture, dims []evidence.Dimension) error {
+	snap, err := r.Vendor.DecodeContext(ctx, fresh)
+	if err != nil {
+		return err
+	}
+	err = recordSightings(ctx, d, snap, r.Sightings)
+	for _, dim := range dims {
+		status, _, _ := snap.Observed(dim)
+		if status.Complete() {
+			continue
+		}
+		for _, cmd := range ops.Commands(r.Vendor, d, []evidence.Dimension{dim}) {
+			if _, answered := fresh.Answer(cmd); answered {
+				return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
+			}
+		}
+	}
 	return err
 }
 
@@ -253,7 +269,14 @@ func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, d
 	}
 	for _, fr := range group.Freshness {
 		c := chosen[fr.Device.Mgmt]
-		receipt := out.recordController(r.Vendor, dims, fr, c, attempts[fr.Device.ID])
+		if !c.Empty() {
+			snapshot, err := r.Vendor.DecodeContext(ctx, c)
+			if err != nil {
+				return err
+			}
+			out.Dimensions[fr.Device.ID] = summarize(snapshot, dims)
+		}
+		receipt := out.recordController(dims, fr, attempts[fr.Device.ID])
 		if r.Export != nil {
 			if err := r.Export(ctx, c, receipt); err != nil {
 				return err
@@ -263,7 +286,7 @@ func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, d
 	return nil
 }
 
-func (out *Collected) recordController(v Vendor, dims []evidence.Dimension, fr cache.Freshness, c capture.Capture, row batch.DeviceSummary) cache.Receipt {
+func (out *Collected) recordController(dims []evidence.Dimension, fr cache.Freshness, row batch.DeviceSummary) cache.Receipt {
 	receipt := *fr.Receipt
 	if row.Device.ID == "" {
 		row = batch.DeviceSummary{Device: fr.Device, State: batch.StateSucceeded}
@@ -274,9 +297,6 @@ func (out *Collected) recordController(v Vendor, dims []evidence.Dimension, fr c
 	row.Persisted = receipt.Stored
 	if fr.Attempt != nil {
 		receipt.ApplyAttempt(*fr.Attempt)
-	}
-	if !c.Empty() {
-		out.Dimensions[fr.Device.ID] = summarize(v.Decode(c), dims)
 	}
 	reconcileDecodedDimensions(&receipt, out.Dimensions[fr.Device.ID])
 	for _, dim := range dims {
@@ -315,7 +335,11 @@ func sightings(v Vendor, s Sightings) func(context.Context, device.Device, captu
 		return nil
 	}
 	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		return recordSightings(ctx, d, v.Decode(fresh), s)
+		snapshot, err := v.DecodeContext(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		return recordSightings(ctx, d, snapshot, s)
 	}
 }
 

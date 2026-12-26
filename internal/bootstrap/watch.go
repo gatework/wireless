@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,6 +20,11 @@ import (
 // MinWatchInterval keeps watch from hammering controllers.
 const MinWatchInterval = 30 * time.Second
 
+// ValidWatchInterval ensures that the two-interval job deadline fits.
+func ValidWatchInterval(interval time.Duration) bool {
+	return interval >= MinWatchInterval && interval <= math.MaxInt64/2
+}
+
 // Watch is the configuration of wireless watch.
 type Watch struct {
 	// Interval is the client sampling period.
@@ -26,6 +32,8 @@ type Watch struct {
 	// Sweep, when set, also collects every dimension on this schedule, so
 	// that health and configuration evidence stay fresh.
 	Sweep *job.Spec
+	// SweepTimeout includes time spent waiting on a concurrent sampling job.
+	SweepTimeout time.Duration
 	// EventFile receives every event as JSON Lines; empty disables it.
 	EventFile string
 	// Webhook, when set, receives events at or above WebhookMinSeverity,
@@ -39,8 +47,15 @@ func watchConfig(f watchFile, loc *time.Location, data string, yamlPath func(str
 	if w.Interval == 0 {
 		w.Interval = 2 * time.Minute
 	}
-	if w.Interval < MinWatchInterval {
-		return Watch{}, fmt.Errorf("%w: watch.interval must be at least %s", ErrConfig, MinWatchInterval)
+	if !ValidWatchInterval(w.Interval) {
+		return Watch{}, fmt.Errorf("%w: invalid watch.interval (minimum %s)", ErrConfig, MinWatchInterval)
+	}
+	w.SweepTimeout = f.SweepTimeout
+	if w.SweepTimeout == 0 {
+		w.SweepTimeout = 30 * time.Minute
+	}
+	if w.SweepTimeout < 0 {
+		return Watch{}, fmt.Errorf("%w: negative watch.sweep_timeout", ErrConfig)
 	}
 	if f.Sweep != "" {
 		s, err := job.ParseSpec(f.Sweep, loc)

@@ -22,7 +22,7 @@ func (a *app) roamCommand() *cobra.Command {
 	var top int
 	cmd := &cobra.Command{
 		Use: "roam [MAC|IP|账号]", Short: shortRoam, Args: cobra.MaximumNArgs(1),
-		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam aa32-ed65-d5c7 --since 2h\n  wireless roam aa32-ed65-d5c7 --live   # 读取 AC 自身的漫游记录",
+		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam 0200-5e10-0001 --since 2h\n  wireless roam 0200-5e10-0001 --live   # 读取 AC 自身的漫游记录",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a.trackWindow = cmd.Flags().Changed("since")
 			dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration}
@@ -104,7 +104,9 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 }
 
 func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Query, since time.Duration) error {
-	targets := wireless.Actionable(ix.Resolve(q))
+	// Keep each reporting controller visible for diagnosis. A handover can
+	// make the MAC unsafe to infer for a change while both tracks matter.
+	targets := slices.DeleteFunc(ix.Resolve(q), func(t wireless.Target) bool { return t.Hint })
 	if len(targets) == 0 {
 		if a.json {
 			if err := a.emitJSON([]roam.Track{}); err != nil {
@@ -114,6 +116,16 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 			a.printf(msgNotFound, q.String())
 		}
 		return errNotFound
+	}
+	views := make([]wireless.ClientView, len(targets))
+	for i, t := range targets {
+		if t.Ambiguous {
+			targets[i].Online = ix.Controllers(t.MAC)
+		}
+		views[i].Client = &wireless.Client{MAC: t.MAC}
+	}
+	if err := a.prepareTracks(cmd.Context(), since, views); err != nil {
+		return err
 	}
 	tracks := a.stationTracks(cmd.Context(), targets, since)
 	status := a.trackStatus(tracks)

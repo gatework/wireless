@@ -19,6 +19,7 @@ import (
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/sightings"
+	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -41,7 +42,7 @@ func snapshotRoot(t *testing.T) string {
 		c.Outputs = append(c.Outputs, capture.Output{Command: command, Raw: string(body),
 			RecordedAt: time.Date(2026, 11, 13, 7, 47, 0, 0, time.UTC)})
 	}
-	root := t.TempDir()
+	root := bootstrap.DataPath(t.TempDir())
 	st, err := snapshot.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +74,7 @@ func TestRun_queries(t *testing.T) {
 		{[]string{"find", "192.0.2.10"}, cli.ExitOK, []string{"AP-1F-01", "Corp", "alice", "802.1X"}},
 		{[]string{"find", "nobody-here"}, cli.ExitIncomplete, []string{"未找到"}},
 		{[]string{"client", "0200-5e10-0001"}, cli.ExitOK, []string{"授权VLAN 120", "corp-domain", "信道 44", "诊断", "利用率 82%"}},
-		{[]string{"client", "0600-5e10-0002"}, cli.ExitOK, []string{"PSK+MAC", "随机 MAC", "冲突"}},
+		{[]string{"client", "0600-5e10-0002"}, cli.ExitOK, []string{"PSK+MAC", "本地管理地址，可能启用了随机 MAC", "冲突"}},
 		{[]string{"ap", "AP-1F-01"}, cli.ExitOK, []string{"WA6330", "0200-5e20-0022", "终端（1"}},
 		{[]string{"auth", "--method", "dot1x"}, cli.ExitOK, []string{"alice", "corp-domain"}},
 		{[]string{"auth", "--vlan", "200-210"}, cli.ExitOK, []string{"staff-domain"}},
@@ -105,7 +106,7 @@ func TestActionOutputStreams(t *testing.T) {
 	t.Parallel()
 	src, ledger := snapshotRoot(t), t.TempDir()
 	plan := func(kind, input string, flags ...string) (int, string, string) {
-		args := []string{"change", "--plan", "--action", kind, input, "--cache-dir", src, "--offline", "--journal", ledger}
+		args := []string{"change", "--plan", "--action", kind, input, "--cache-dir", cacheRoot(src), "--offline", "--journal", ledger}
 		return run(t, append(args, flags...)...)
 	}
 	for _, tc := range []struct {
@@ -160,7 +161,7 @@ func TestActionOutputStreams(t *testing.T) {
 			t.Errorf("%v: code %d, stderr %q, remaining input %d", args, code, stderr.String(), input.Len())
 		}
 	}
-	if entries, err := os.ReadDir(ledger); err != nil || len(entries) != 1 || entries[0].Name() != "plans" {
+	if entries, err := os.ReadDir(bootstrap.DataPath(ledger)); err != nil || len(entries) != 1 || entries[0].Name() != "plans" {
 		t.Fatalf("execution store after rejected confirmations: %v, %v", entries, err)
 	}
 	for _, args := range [][]string{{"change", "--apply", id, "--save"}, {"change", "--plan", "--action", "kick", "alice", "--save"}, {"kick", "alice"}, {"block", "rm", "alice"}, {"block", "del", "alice"}, {"block", "remove", "alice"}, {"block", "add", "alice"}} {
@@ -267,6 +268,10 @@ func TestFindReportsUncachedTarget(t *testing.T) {
 		len(summary.Result.Controllers) != 1 || len(summary.Freshness.Controllers) != 2 {
 		t.Fatalf("partial fleet summary: exit %d, stderr %q", code, diag)
 	}
+	code, out, diag = labRun(t, home, "health", "--snapshot", id, "--json")
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &summary) != nil || len(summary.Result.Controllers) != 2 {
+		t.Fatalf("partial fleet assessment: exit %d, stderr %q", code, diag)
+	}
 }
 
 func TestSnapshotRejectsDirectory(t *testing.T) {
@@ -289,17 +294,17 @@ func TestRun_roamTimeline(t *testing.T) {
 	if err := sightings.Open(root, 0, nil).Append(t.Context(), obs); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := run(t, "roam", "alice", "--cache-dir", root)
+	code, out, errOut := run(t, "roam", "alice", "--cache-dir", cacheRoot(root))
 	if code != cli.ExitOK || !strings.Contains(out, "乒乓漫游：AP-1F-01↔AP-1F-02") || !strings.Contains(out, "漫游") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
-	code, out, _ = run(t, "health", "--cache-dir", root)
+	code, out, _ = run(t, "health", "--cache-dir", cacheRoot(root))
 	if code != cli.ExitOK || !strings.Contains(out, "终端乒乓漫游") {
 		t.Errorf("health exit %d:\n%s", code, out)
 	}
 	home := labHome(t, ac1)
 	id := importRuntime(t, home, root)
-	code, out, diag := labRun(t, home, "roam", "alice", "--snapshot", id, "--cache-dir", root)
+	code, out, diag := labRun(t, home, "roam", "alice", "--snapshot", id, "--cache-dir", cacheRoot(root))
 	if code != cli.ExitIncomplete || strings.Contains(out, "乒乓漫游：AP-1F-01↔AP-1F-02") || !strings.Contains(out, "没有") {
 		t.Fatalf("fixed roaming history: exit %d, stdout %s, stderr %s", code, out, diag)
 	}
@@ -654,7 +659,7 @@ func TestLocalControllerSelectionBeforeReadingEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--offline", "--settings", cfg, "--cache-dir", root, "--select", "site=hq,model=WX,role=wlc", "--exclude", "label:state=maintenance", "--json"}
+	args := []string{"--offline", "--settings", cfg, "--cache-dir", cacheRoot(root), "--select", "site=hq,model=WX,role=wlc", "--exclude", "label:state=maintenance", "--json"}
 	for _, query := range [][]string{{"find", "alice"}, {"status"}} {
 		code, out, diag := run(t, append(query, args...)...)
 		if code != cli.ExitOK || !strings.Contains(out, "198.51.100.1") || strings.Contains(out, "198.51.100.2") {
@@ -689,12 +694,11 @@ func TestRoamReplaysEachAssociatedController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This lab has no configured timezone. Match the local wall clock
-	// used to parse the timezone-free device timestamps in roamtrack.txt.
-	recordedAt := time.Date(2016, 6, 14, 11, 13, 0, 0, time.Local)
 	writeTrack := func(c capture.Capture, ap string) {
 		t.Helper()
-		c.Outputs = []capture.Output{{Command: h3c.RoamTrackCommand(mac), RecordedAt: recordedAt, Raw: strings.NewReplacer("ap1", ap, "5250-0012-0411", mac.H3C()).Replace(string(raw))}}
+		// The fixture has no zone. The lab reads its controller timestamps in time.Local.
+		observed := time.Date(2016, 6, 14, 11, 13, 0, 0, time.Local)
+		c.Outputs = []capture.Output{{Command: h3c.RoamTrackCommand(mac), RecordedAt: observed, Raw: strings.NewReplacer("ap1", ap, "5250-0012-0411", mac.H3C()).Replace(string(raw))}}
 		if _, e := st.Merge(t.Context(), c); e != nil {
 			t.Fatal(e)
 		}
@@ -751,4 +755,12 @@ func hasFailure(body, reason string) bool {
 		Issues []struct{ Code string }
 	}
 	return json.Unmarshal([]byte(body), &doc) == nil && string(doc.Result) == "null" && len(doc.Issues) > 0 && doc.Issues[0].Code == reason
+}
+
+// cacheRoot returns the configured root for a materialized fixture directory.
+func cacheRoot(path string) string {
+	if bootstrap.DataPath(path) == path {
+		return path
+	}
+	return filepath.Dir(path)
 }

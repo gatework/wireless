@@ -1,14 +1,11 @@
 package cli
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
-	"os"
 	"slices"
 	"strings"
 
@@ -21,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/change"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
@@ -34,12 +32,11 @@ import (
 	"github.com/gatework/wireless/action"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
-	"github.com/gatework/wireless/vendors/h3c"
 )
 
 // maxTargets bounds one invocation; a larger list is almost certainly a
 // mistake in a file.
-const maxTargets = 500
+const maxTargets = workflow.MaxStations
 
 func (a *app) blockCommand() *cobra.Command {
 	block := &cobra.Command{Use: "block", Short: shortBlock}
@@ -55,9 +52,9 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	if err != nil {
 		return err
 	}
-	root := cmp.Or(ledger, cfg.JournalDir)
+	root := cmp.Or(bootstrap.DataPath(ledger), cfg.JournalDir)
 	if evidence.Digest(ref).Valid() {
-		review, err := a.loadStationReview(ctx, cfg, root, ref)
+		review, err := a.loadStationReview(ctx, cfg, root, ref, false)
 		if err != nil {
 			return err
 		}
@@ -81,7 +78,10 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	if err != nil {
 		return err
 	}
-	review, err := a.loadStationReview(ctx, cfg, root, at.Plan)
+	if closer, ok := any(at).(io.Closer); ok {
+		defer closer.Close()
+	}
+	review, err := a.loadStationReview(ctx, cfg, root, at.Plan, false)
 	if err != nil {
 		return err
 	}
@@ -104,15 +104,12 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if cfg.Cache.Mode == workflow.ModeOffline {
 		return bootstrap.ErrOffline
 	}
-	root := cmp.Or(ledger, cfg.JournalDir)
-	review, err := bootstrap.LoadPlans(ctx, root, id, cfg.Vendor())
+	root := cmp.Or(bootstrap.DataPath(ledger), cfg.JournalDir)
+	review, err := a.loadStationReview(ctx, cfg, root, id, true)
 	if err != nil {
 		return err
 	}
 
-	if err := cfg.CheckStationScope(review); err != nil {
-		return err
-	}
 	d, err := cfg.Dialer(ctx)
 	if err != nil {
 		return err
@@ -121,43 +118,91 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if err != nil {
 		return err
 	}
-	at, err := journal.StartAttempt(ctx, root, id)
-	if err != nil {
-		return err
-	}
-	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
-	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, "started"); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
-		return err
-	}
+	layout := layoutFor(a.env)
 	locks, err := filelease.Open(layout.SharedDir(nboot.LeaseArea))
 	if err != nil {
 		return err
 	}
-	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now, lease.NewManager(locks, nil), operation.ManagedActor(ctx))
-	if err := a.renderAttempt("apply", rep); err != nil {
+	at, err := journal.StartAttempt(ctx, root, id)
+	if err != nil {
 		return err
 	}
-	return stationOutcome(rep, runErr)
+	if closer, ok := any(at).(io.Closer); ok {
+		defer closer.Close()
+	}
+	index := func(ctx context.Context, status string) error {
+		return environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, status)
+	}
+	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
+		return err
+	}
+	if err := index(ctx, "started"); err != nil {
+		return err
+	}
+	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now, lease.NewManager(locks, nil), operation.ManagedActor(ctx))
+	if errors.Is(runErr, bootstrap.ErrStationAuthorization) {
+		_ = term.Printf(a.env.Stderr, msgStationNoClaim)
+	}
+	if rep.Previous != "" {
+		msg := msgStationReadOnly
+		switch {
+		case errors.Is(runErr, bootstrap.ErrStationPending):
+			msg = msgStationPending
+		case errors.Is(runErr, bootstrap.ErrStationSpent):
+			msg = msgStationSpent
+		}
+		_ = term.Printf(a.env.Stderr, msg, rep.Previous)
+	}
+	for _, outcome := range rep.Outcomes {
+		a.changeSent = a.changeSent || outcome.Record.Sent()
+	}
+	result := a.finishStationChange(ctx, rep, runErr, index)
+	return errors.Join(result, a.renderAttempt("apply", rep))
 }
 
-func stationOutcome(rep bootstrap.AttemptReport, runErr error) error {
-	var incomplete bool
+func layoutFor(env Env) nboot.Env {
+	return nboot.Env{App: "wireless", Home: env.Home, Environ: nboot.Environ(env.Environ)}
+}
+
+// Index only a durable conclusion. Indexing errors must not turn a sent
+// command into a retryable precheck failure.
+func (a *app) finishStationChange(
+	ctx context.Context,
+	rep bootstrap.AttemptReport,
+	runErr error,
+	index func(context.Context, string) error,
+) error {
+	state, result := stationOutcome(rep, runErr)
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
+	defer cancel()
+	if err := index(persist, state); err != nil {
+		_ = term.Printf(a.env.Stderr, msgStationIndexFailure, rep.Execution)
+		_, result = stationOutcome(rep, errors.Join(runErr, err))
+	}
+	return result
+}
+
+func stationOutcome(rep bootstrap.AttemptReport, runErr error) (string, error) {
+	if errors.Is(runErr, bootstrap.ErrStationPending) {
+		return "unconfirmed", errors.Join(errChangeUndecided, runErr)
+	}
+	if errors.Is(runErr, bootstrap.ErrStationSpent) || errors.Is(runErr, bootstrap.ErrStationAuthorization) {
+		return "failed", errors.Join(errIncomplete, runErr)
+	}
+	incomplete := !rep.Finished || len(rep.Outcomes) == 0
 	for _, o := range rep.Outcomes {
-		if o.Record.Unconfirmed || o.Record.Sent() && (runErr != nil || !o.Succeeded()) {
-			return errors.Join(errChangeUndecided, runErr)
+		if o.Record.Unconfirmed || o.Record.Sent() && (!rep.Finished || runErr != nil || !o.Succeeded()) {
+			return "unconfirmed", errors.Join(errChangeUndecided, runErr)
 		}
 		incomplete = incomplete || !o.Succeeded()
 	}
 	if runErr != nil {
-		return runErr
+		return "failed", runErr
 	}
-	if incomplete || !rep.Finished {
-		return errIncomplete
+	if incomplete {
+		return "failed", errIncomplete
 	}
-	return nil
+	return "succeeded", nil
 }
 
 func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error {
@@ -168,20 +213,20 @@ func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error 
 	if cfg.Cache.Mode == workflow.ModeOffline {
 		return bootstrap.ErrOffline
 	}
-	root := cmp.Or(ledger, cfg.JournalDir)
+	root := cmp.Or(bootstrap.DataPath(ledger), cfg.JournalDir)
 	at, err := journal.OpenAttempt(ctx, root, id)
 	if err != nil {
 		return err
 	}
-	review, err := bootstrap.LoadPlans(ctx, root, at.Plan, cfg.Vendor())
+	if closer, ok := any(at).(io.Closer); ok {
+		defer closer.Close()
+	}
+	review, err := a.loadStationReview(ctx, cfg, root, at.Plan, true)
 	if err != nil {
 		return err
 	}
 	st, err := store.OpenExisting(root)
 	if err != nil {
-		return err
-	}
-	if err := cfg.CheckStationScope(review); err != nil {
 		return err
 	}
 	d, err := cfg.Dialer(ctx)
@@ -216,58 +261,53 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 	if err != nil {
 		return err
 	}
-	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
-	if err != nil && !errors.Is(err, errNotFound) {
+	scope, err := a.stationScope(ctx, cfg)
+	if err != nil {
 		return err
 	}
-	if cfg.Cache.Mode == workflow.ModeLive && ix != nil {
-		for _, snap := range ix.Snapshots() {
-			if !snap.Coverage().Complete(wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC) {
-				return fmt.Errorf("%w: 控制器 %s 的终端或认证证据不完整", errIncomplete, snap.Controller.Label())
-			}
-		}
+	targets, issues, err := scope.Resolve(inputs, all)
+	if errors.Is(err, workflow.ErrTooManyStations) {
+		return fmt.Errorf("%w: "+msgStationTooMany, ncli.ErrUsage, maxTargets)
 	}
-	if a.partialRead != nil {
+	if err != nil {
+		return err
+	}
+	if len(issues) > 0 {
+		for _, issue := range issues {
+			a.stationIssue(issue)
+		}
+		return errIncomplete
+	}
+	if a.partialRead != nil || cfg.Cache.Mode == workflow.ModeLive && len(scope.Incomplete) != 0 {
+		a.actionDiagnostic(msgStationLiveIncomplete)
 		return errors.Join(errIncomplete, a.partialRead)
 	}
-	targets, err := a.resolveTargets(ix, inputs, all)
-	if err != nil {
-		return err
-	}
-	plans, err := a.planTargets(ctx, kind, targets, ix)
-	if err != nil {
-		return err
-	}
-	selection := bootstrap.StationSelection{Inputs: inputs, Targets: targets}
-	if cfg.Environment != nil {
-		selection.Environment = cfg.Environment.Name
-	}
-	if cfg.Snapshot != "" {
-		selection.Snapshot = cfg.SnapshotSet.ID
-	}
-	if ix != nil {
-		for _, snap := range ix.Snapshots() {
-			for _, sources := range [][]evidence.SourceRef{snap.Clients.Sources, snap.Dot1X.Sources, snap.MAC.Sources} {
-				for _, src := range sources {
-					src.Device = snap.Controller.Host
-					selection.Sources = append(selection.Sources, src)
-				}
+	if kind == action.KindKick {
+		for _, t := range targets {
+			if len(t.Online) == 0 {
+				a.actionDiagnostic(msgNotOnline, t.MAC.H3C())
+				return errNotFound
 			}
 		}
 	}
-	id, err := bootstrap.SavePlans(ctx, cmp.Or(root, cfg.JournalDir), plans, save, selection)
+	plans, err := scope.StationPlans(kind, targets, cfg.Vendor(), a.env.Now().UTC(), stationAuthor(a.env))
 	if err != nil {
 		return err
 	}
-	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
+	selection := cfg.StationSelection(scope, inputs, targets)
+	id, err := bootstrap.SavePlans(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection)
+	if err != nil {
+		return err
+	}
+	layout := layoutFor(a.env)
 	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, "", ""); err != nil {
 		return err
 	}
 	return a.renderPlans("plan."+string(kind), id, plans, save, selection)
 }
 
-// operator names who runs the action, for the audit trail.
-func operator(env Env) string {
+// stationAuthor names who runs the action, for the audit trail.
+func stationAuthor(env Env) string {
 	for _, kv := range env.Environ {
 		if u, ok := strings.CutPrefix(kv, "USER="); ok {
 			return u
@@ -292,6 +332,7 @@ func (a *app) actionInputs(args []string, file string) ([]string, error) {
 	if len(inputs) > maxTargets {
 		return nil, fmt.Errorf("%w: %d targets exceed the limit of %d", ncli.ErrUsage, len(inputs), maxTargets)
 	}
+	slices.Sort(inputs)
 	return inputs, nil
 }
 
@@ -303,129 +344,44 @@ func (a *app) actionDiagnostic(format string, args ...any) {
 	_ = term.Printf(w, format, args...)
 }
 
-// resolveTargets turns each input into exactly one station, or into
-// several only with --all; anything ambiguous or unknown stops the run
-// before a command is planned.
-func (a *app) resolveTargets(ix *wireless.Index, inputs []string, all bool) ([]wireless.Target, error) {
+func (a *app) stationScope(ctx context.Context, cfg *bootstrap.Config) (workflow.StationScope, error) {
+	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
+	if err != nil && !errors.Is(err, errNotFound) {
+		return workflow.StationScope{}, err
+	}
 	if ix == nil {
 		ix = wireless.NewIndex()
 	}
-	var out []wireless.Target
-	failed := false
-	for _, in := range inputs {
-		q, err := wireless.ParseQuery(in)
-		if err != nil {
-			return nil, err
-		}
-		found := ix.Resolve(q)
+	if a.fresh == nil {
+		return workflow.StationScope{}, bootstrap.ErrNoTargets
+	}
+	scope := workflow.SelectStations(a.selected, *a.fresh, ix, cfg.Snapshot != "")
+	// Query renderers mark an empty offline response incomplete.
+	// A typed MAC can still be blocked in the explicit inventory.
+	if cfg.Cache.Mode != workflow.ModeLive && errors.Is(a.partialRead, errIncomplete) && len(ix.Snapshots()) == 0 {
+		a.partialRead = nil
+	}
+	if len(scope.Controllers) == 0 {
+		a.actionDiagnostic(msgStationNotSelected)
+		return workflow.StationScope{}, bootstrap.ErrNoTargets
+	}
+	return scope, nil
+}
+
+func (a *app) stationIssue(issue workflow.StationIssue) {
+	found := issue.Candidates
+	candidates := cmp.Or(targetsText(found), msgStationNoCandidate)
+	switch {
+	case issue.Ambiguous:
+		a.actionDiagnostic(msgStationAmbiguous, issue.Input, candidates)
+	case len(issue.Missing) != 0:
+		a.actionDiagnostic(msgStationMissing, issue.Input, strings.Join(issue.Missing, ", "), candidates)
+	case len(wireless.Actionable(found)) == 0:
+		a.actionDiagnostic(msgResolveNone, issue.Input, hintsText(found))
+	default:
 		act := wireless.Actionable(found)
-		switch {
-		case len(act) == 0:
-			a.actionDiagnostic(msgResolveNone, in, hintsText(found))
-			failed = true
-		case len(act) > 1 && !all:
-			a.actionDiagnostic(msgResolveMany, in, len(act), targetsText(act))
-			failed = true
-		default:
-			for _, t := range act {
-				if !slices.ContainsFunc(out, func(x wireless.Target) bool { return x.MAC == t.MAC }) {
-					out = append(out, t)
-				}
-			}
-		}
+		a.actionDiagnostic(msgResolveMany, issue.Input, len(act), targetsText(act))
 	}
-	if failed {
-		return nil, errNotFound
-	}
-	return out, nil
-}
-
-// planTargets plans each station: a kick where it is online, a block or
-// unblock on every selected controller.
-func (a *app) planTargets(ctx context.Context, kind action.Kind, targets []wireless.Target, ix *wireless.Index) ([]*change.Plan[action.State], error) {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return nil, err
-	}
-	fleet, err := a.fleet(ctx, ix)
-	if err != nil {
-		return nil, err
-	}
-	now := a.env.Now().UTC()
-	var plans []*change.Plan[action.State]
-	for _, t := range targets {
-		ctrls := fleet
-		if kind == action.KindKick {
-			ctrls = slices.DeleteFunc(slices.Clone(fleet), func(d device.Device) bool {
-				return !slices.ContainsFunc(t.Online, func(c wireless.Controller) bool { return c.Host == d.Mgmt.String() })
-			})
-			if len(ctrls) == 0 {
-				a.actionDiagnostic(msgNotOnline, t.MAC.H3C())
-				return nil, errNotFound
-			}
-		}
-		online := func(d device.Device) bool {
-			return slices.ContainsFunc(t.Online, func(c wireless.Controller) bool { return c.Host == d.Mgmt.String() })
-		}
-		meta := change.Meta{
-			ID:      fmt.Sprintf("%s-%s-%s", kind, now.Format("20060102T150405Z"), strings.ReplaceAll(t.MAC.H3C(), "-", "")),
-			Author:  operator(a.env),
-			Reason:  string(kind),
-			Created: now,
-		}
-		batch, err := action.Batch(meta, kind, t.MAC, ctrls, online, cfg.Vendor())
-		if err != nil {
-			return nil, err
-		}
-		plans = append(plans, batch...)
-	}
-	if len(plans) == 0 {
-		return nil, errNotFound
-	}
-	return plans, nil
-}
-
-// fleet returns the selected controllers: the configured ones, or, when
-// none are configured, those present in the snapshot.
-func (a *app) fleet(ctx context.Context, ix *wireless.Index) ([]device.Device, error) {
-	cfg, err := a.config(ctx)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := a.targets(ctx, cfg)
-	if err == nil {
-		if cfg.Snapshot != "" && ix != nil {
-			devices = slices.DeleteFunc(devices, func(d device.Device) bool {
-				return !slices.ContainsFunc(ix.Snapshots(), func(s *wireless.Snapshot) bool { return s.Controller.Host == d.Mgmt.String() })
-			})
-			if len(devices) == 0 {
-				return nil, bootstrap.ErrNoTargets
-			}
-		}
-		return devices, nil
-	}
-	if !errors.Is(err, bootstrap.ErrNoTargets) || ix == nil {
-		return nil, err
-	}
-	var out []device.Device
-	for _, s := range ix.Snapshots() {
-		if d, ok := controllerDevice(s.Controller); ok {
-			out = append(out, d)
-		}
-	}
-	if len(out) == 0 {
-		return nil, err
-	}
-	return out, nil
-}
-
-// controllerDevice converts a controller seen in a snapshot to a device.
-func controllerDevice(c wireless.Controller) (device.Device, bool) {
-	addr, err := netip.ParseAddr(c.Host)
-	if err != nil {
-		return device.Device{}, false
-	}
-	return device.Device{ID: addr.String(), Name: c.Name, Mgmt: addr, Platform: h3c.Platform, Version: c.Version}, true
 }
 
 type planRow struct {
@@ -460,9 +416,12 @@ func (a *app) renderPlans(schemaAction, id string, plans []*change.Plan[action.S
 		rows = append(rows, row)
 	}
 	if a.json {
-		return a.writeChangeResult(schemaAction, map[string]any{"plan_id": id, "steps": rows, "save": save, "selection": selection})
+		return a.writeChangeResult(schemaAction, stationPlan{ID: id, Steps: rows, Save: save, Selection: selection})
 	}
 	a.printf("计划 ID %s  保存启动配置 %t\n", id, save)
+	if len(selection.UnknownOnline) != 0 {
+		a.printf(msgStationUnknown, strings.Join(selection.UnknownOnline, ", "))
+	}
 	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
 		return err
 	}
@@ -482,8 +441,15 @@ func (a *app) renderAttempt(schemaAction string, rep bootstrap.AttemptReport) er
 		return a.writeChangeResult(schemaAction, rep)
 	}
 	a.printf("执行 %s  计划 %s\n", rep.Execution, rep.Plan)
+	if rep.Previous != "" {
+		a.printf(msgStationOriginal, rep.Previous)
+	}
 	for _, o := range rep.Outcomes {
-		a.printf("%s  %s  %s  saved=%t  %v\n", o.Device.Label(), o.Plan, statusText(string(o.Record.Status)), o.Saved, o.Codes)
+		state := statusText(string(o.Record.Status))
+		if o.Record.Unconfirmed || o.Record.Sent() && (!rep.Finished || !o.Succeeded()) {
+			state = msgStationUnconfirmed
+		}
+		a.printf("%s  %s  %s  saved=%t  %v\n", o.Device.Label(), o.Plan, state, o.Saved, o.Codes)
 	}
 	return nil
 }
@@ -498,36 +464,18 @@ func failureText(err error) string {
 	return strings.Join(out, "，")
 }
 
-// readTargets reads one target per line; blank lines and "#" comments
-// are skipped.
-func readTargets(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("cli: %w", err)
-	}
-	defer f.Close()
-	var out []string
-	sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
-	for sc.Scan() {
-		line, _, _ := strings.Cut(sc.Text(), "#")
-		if line = strings.TrimSpace(line); line != "" {
-			out = append(out, line)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("cli: %w", err)
-	}
-	return out, nil
-}
-
 func targetsText(ts []wireless.Target) string {
 	parts := make([]string, 0, len(ts))
 	for _, t := range ts {
-		where := "-"
-		if len(t.Online) > 0 {
-			where = t.Online[0].Label()
+		controllers := t.Online
+		if t.Ambiguous {
+			controllers = t.Sources
 		}
-		parts = append(parts, t.MAC.H3C()+"@"+where)
+		labels := make([]string, 0, len(controllers))
+		for _, controller := range controllers {
+			labels = append(labels, controller.Label())
+		}
+		parts = append(parts, t.MAC.H3C()+"@"+cmp.Or(strings.Join(labels, "/"), "-"))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -535,6 +483,9 @@ func targetsText(ts []wireless.Target) string {
 func hintsText(ts []wireless.Target) string {
 	if len(ts) == 0 {
 		return ""
+	}
+	if slices.ContainsFunc(ts, func(t wireless.Target) bool { return slices.Contains(t.Evidence, wireless.EvidenceBlocked) }) {
+		return fmt.Sprintf(msgStationHints, targetsText(ts))
 	}
 	return fmt.Sprintf(msgConflictHint, targetsText(ts))
 }

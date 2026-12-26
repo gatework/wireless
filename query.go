@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrEmptyQuery reports a query with no text.
@@ -11,7 +12,7 @@ var ErrEmptyQuery = errors.New("wireless: empty query")
 
 // Query is what an operator typed to locate something: an address, a
 // subnet, a full or partial MAC, a username or an AP name. One text may
-// mean several things — "18620346" is both a username and a MAC fragment —
+// mean several things — "10002001" is both a username and a MAC fragment —
 // so a query keeps every interpretation and a search unions them.
 type Query struct {
 	text    string
@@ -99,5 +100,10 @@ func (q Query) MatchName(name string) bool {
 		return false
 	}
 	folded := strings.ToLower(name)
-	return folded == q.folded || len(q.folded) >= 3 && strings.Contains(folded, q.folded)
+	return folded == q.folded || utf8.RuneCountInString(q.folded) >= 3 && strings.Contains(folded, q.folded)
+}
+
+// MatchSession reports whether the query identifies an authentication record.
+func (q Query) MatchSession(a *AuthSession) bool {
+	return q.MatchMAC(a.MAC) || q.MatchAddr(a.IPv4) || q.MatchAddr(a.IPv6) || q.MatchName(a.Username)
 }

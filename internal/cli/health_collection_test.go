@@ -11,18 +11,12 @@ import (
 
 	"github.com/gatework/wireless/health"
 	"github.com/gatework/wireless/internal/cli"
-	"github.com/gatework/wireless/vendors/h3c"
 )
 
 func TestCollectedHealthPublishesExactRuleOutcomes(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
-	all := session(
-		answer(t, h3c.CommandClients, "clients.txt"), answer(t, h3c.CommandDot1X, "dot1x.txt"),
-		answer(t, h3c.CommandMAC, "mac.txt"), answer(t, h3c.CommandAccessPoints, "aps.txt"),
-		answer(t, h3c.CommandBSS, "bss.txt"), answer(t, h3c.CommandConflicts, "conflicts.txt"),
-		answer(t, h3c.CommandBlocked, "blocked.txt"), answer(t, h3c.CommandConfiguration, "config.txt"),
-	)
+	all := fullSweep(t)
 	got := decode[health.Report](t, l.run(cli.ExitOK, [][]step{all}, "health", "--collect")).Result
 	if got.CollectionID == "" || len(got.Controllers) != 1 {
 		t.Fatalf("report %+v", got)

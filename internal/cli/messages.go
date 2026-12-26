@@ -88,13 +88,13 @@ var (
 	headBSS            = []string{"射频", "BSSID", "SSID", "模板", "VLAN", "AKM", "用户认证"}
 	headAPClients      = []string{"MAC", "IPv4", "账号", "SSID", "射频", "RSSI", "速率 Rx/Tx", "入网", "在线"}
 	headSummary        = []string{"控制器", "版本", "AP 在线/总", "License 余/总", "终端", "802.1X", "MAC", "冲突(7天)", "完整性"}
-	headSSID           = []string{"SSID", "终端", "2.4G", "5G", "入网方式", "平均RSSI", "弱信号"}
+	headSSID           = []string{"SSID", "终端", "2.4G", "5G", "6G", "入网方式", "RSSI 样本", "平均RSSI", "弱信号"}
 	headHealth         = []string{"级别", "规则", "对象", "实际", "说明"}
 	headHealthSummary  = []string{"级别", "规则", "数量", "控制器", "示例"}
 	headCollect        = []string{"控制器", "状态", "耗时", "维度", "错误"}
 	headStats          = []string{"维度", "取值", "会话数"}
 	headChannels       = []string{"控制器", "AP 组", "频段", "射频", "信道:数量", "忙碌", "高噪声", "功率"}
-	headAPQuality      = []string{"控制器", "AP", "终端", "2.4G/5G", "均分", "P10", "中差", "主因"}
+	headAPQuality      = []string{"控制器", "AP", "终端", "2.4G/5G/6G", "均分", "P10", "中差", "主因"}
 	headPolicy         = []string{"控制器", "AP", "射频", "问题"}
 	headPingPong       = []string{"MAC", "控制器", "往返 AP", "次数", "最快", "同频", "边界信号"}
 	headSticky         = []string{"MAC", "控制器", "AP", "RSSI", "置信度", "依据"}
@@ -105,70 +105,71 @@ var (
 
 // Messages.
 const (
-	msgNotFound         = "未找到匹配 %q 的记录\n"
-	msgNoCache          = "查询范围内没有运行回显（本地目录 %s）。可用 wireless cache import DIR --environment NAME 导入，或运行 wireless collect 采集。\n"
-	msgNoMatch          = "--select %s 没有匹配的控制器。可选控制器为 %s\n"
-	msgImported         = "已从 %[2]s 导入 %[1]d 台控制器的数据到本地缓存 %[3]s\n"
-	msgTargetsFailed    = "读取控制器清单失败，本次只用缓存：%v\n"
-	msgRefreshing       = "刷新 %s …\n"
-	msgHiddenOK         = "  （另有 %d 项正常，--verbose 显示）\n"
-	msgConflictPattern  = "  %s：%d 个 IP —— %s\n"
-	noteForeign         = "非本网常用网段（疑似私设/家用网段）"
-	noteBatch           = "%[2]d 个 MAC 同属 OUI %[1]s（同批设备）"
-	msgTruncated        = "（显示前 %d 条，共 %d 条；--limit 0 显示全部）\n"
-	msgImportResult     = "读取 %d 台控制器，更新 %d 台，缓存目录 %s\n"
-	msgPruned           = "已清理 %d 个临时目录\n"
-	msgSectionClients   = "终端（%d）\n"
-	msgSectionOrphans   = "仅有认证会话、当前未关联的终端（%d）\n"
-	msgSectionAPs       = "AP（%d）\n"
-	msgSectionConfl     = "IP 冲突（%d 个 IP）\n"
-	msgSectionBlocked   = "黑名单（%d）\n"
-	msgClientTitle      = "== 终端 %s @ %s ==\n"
-	msgLocation         = "位置    AP %s（%s %s）Radio %d  %s 信道 %d %s  BSSID %s\n"
-	msgNetwork          = "网络    SSID %s  VLAN %s  IPv4 %s  IPv6 %s  账号 %s\n"
-	msgAccess           = "入网    %s"
-	msgSession          = "认证    %s 会话：账号 %s  域 %s  方式 %s  初始VLAN %s → 授权VLAN %s  上线 %s（%s）\n"
-	msgNoSession        = "认证    无认证会话\n"
-	msgChain            = "链路    模板 %s  域 %s  方案 %s  服务器 %s%s\n"
-	msgPortal           = "  Portal %s"
-	msgLink             = "信号    RSSI %d%s  噪声 %s  信道利用率 %s  模式 %s %s  速率 Rx/Tx %.1f/%.1f Mbps  吞吐 %.1f/%.1f Kbps\n"
-	msgDBm              = " ≈ %d dBm"
-	msgOnline           = "在线    %s  漫游 %s  休眠计数 %d\n"
-	msgDiagnosis        = "诊断（%s）\n"
-	msgVerdict          = "结论    %s\n"
-	msgPlanTitle        = "执行计划（%d 条）\n"
-	msgResolveNone      = "%q 没有对应的终端%s\n"
-	msgResolveMany      = "%q 对应 %d 个 MAC：%s；确认全部处理请加 --all，或改用完整 MAC\n"
-	msgConflictHint     = "（IP 冲突记录中出现过：%s，未自动纳入）"
-	msgNotOnline        = "%s 当前没有在线关联记录，跳过踢下线。可用 wireless change --plan --action block 规划封堵。\n"
-	msgBlacklist        = "静态黑名单：%d 个 MAC，已取得 %d/%d 台控制器的完整回执\n"
-	msgConsistent       = "全网一致"
-	msgPartialBlock     = "已列入 %d 台，确认缺失 %d 台，未知 %d 台"
-	msgListFailed       = "读取 %s 失败：%v\n"
-	msgLookupHint       = "可输入：IP、网段（10.1.0.0/16）、完整或部分 MAC（d5c7、aa32*、*d5c7，任意分隔符/全角均可）、账号、AP 名\n"
-	msgRFChannels       = "信道规划（按 AP 组）\n"
-	msgRFQuality        = "\n终端质量最差的 AP（按 P10 升序，前 %d）\n"
-	msgRFPolicy         = "\n射频策略问题（%d）\n"
-	msgRoamPingPong     = "乒乓漫游：%d / %d 个终端（近 %s）\n"
-	msgRoamSticky       = "疑似粘滞终端（%d）\n"
-	msgNoTrack          = "当前数据中没有 %q 的漫游轨迹。可回放含该终端漫游记录的快照，或用实时查询读取控制器记录。\n"
-	msgTrackTitle       = "== %s：%d 次采样，跨度 %s，事件 %d ==\n"
-	msgTrackPingPong    = "乒乓漫游：%s 往返 %d 次，最快 %s\n"
-	msgTrackSparse      = "采样间隔过大，可能漏掉乒乓；缩短 watch 间隔\n"
-	msgWatchRound       = "第 %d 轮：%d 台控制器，%d 台完整，耗时 %s\n"
-	msgWatchFailed      = "第 %d 轮失败：%v\n"
-	msgEventUndelivered = "事件未送达：%v\n"
-	msgNoHistory        = "本次没有本地漫游采样，已跳过乒乓漫游检查。wireless watch 可为后续缓存查询积累轨迹。\n\n"
-	msgFactors          = "评分    %s\n"
-	msgFinding          = "  [%s] %-4s %s\n"
-	msgAPTitle          = "== AP %s @ %s ==\n"
-	msgAPInfo           = "状态 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %d/%d\n"
-	msgAPClientsTitle   = "终端（%d，按 RSSI 升序）\n"
-	msgStatsTitle       = "统计\n"
-	msgSSIDTitle        = "\nSSID 分布\n"
-	msgHealthDetailHint = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
-	msgHealthNone       = "未发现问题（%d 条规则运行，%d 条跳过）\n"
-	msgHealthSkipped    = "\n跳过的规则（证据不完整）：%s\n"
+	msgNotFound          = "未找到匹配 %q 的记录\n"
+	msgNoCache           = "查询范围内没有运行回显（本地目录 %s）。可用 wireless cache import DIR --environment NAME 导入，或运行 wireless collect 采集。\n"
+	msgNoMatch           = "--select %s 没有匹配的控制器。可选控制器为 %s\n"
+	msgImported          = "已从 %[2]s 导入 %[1]d 台控制器的数据到本地缓存 %[3]s\n"
+	msgTargetsFailed     = "读取控制器清单失败，本次只用缓存：%v\n"
+	msgRefreshing        = "刷新 %s …\n"
+	msgHiddenOK          = "  （另有 %d 项正常，--verbose 显示）\n"
+	msgConflictPattern   = "  %s：%d 个 IP —— %s\n"
+	noteForeign          = "未出现在本次完整终端表的常用网段中"
+	noteBatch            = "%[2]d 个 MAC 同属 OUI %[1]s（同批设备）"
+	msgTruncated         = "（显示前 %d 条，共 %d 条；--limit 0 显示全部）\n"
+	msgImportResult      = "读取 %d 台控制器，更新 %d 台，缓存目录 %s\n"
+	msgPruned            = "已清理 %d 个临时目录\n"
+	msgSectionClients    = "终端（%d）\n"
+	msgSectionOrphans    = "仅有认证会话、当前未关联的终端（%d）\n"
+	msgSectionAPs        = "AP（%d）\n"
+	msgSectionConfl      = "IP 冲突（%d 个 IP）\n"
+	msgSectionBlocked    = "黑名单（%d）\n"
+	msgClientTitle       = "== 终端 %s @ %s ==\n"
+	msgLocation          = "位置    AP %s（%s %s）Radio %d  %s 信道 %d %s  BSSID %s\n"
+	msgNetwork           = "网络    SSID %s  VLAN %s  IPv4 %s  IPv6 %s  账号 %s\n"
+	msgAccess            = "入网    %s"
+	msgSession           = "认证    %s 会话：账号 %s  域 %s  方式 %s  初始VLAN %s → 授权VLAN %s  上线 %s（%s）\n"
+	msgNoSession         = "认证    无认证会话\n"
+	msgChain             = "链路    模板 %s  域 %s  方案 %s  服务器 %s%s\n"
+	msgPortal            = "  Portal %s"
+	msgLink              = "信号    RSSI %s%s  噪声 %s  信道利用率 %s  模式 %s %s  速率 Rx/Tx %.1f/%.1f Mbps  吞吐 %.1f/%.1f Kbps\n"
+	msgDBm               = " ≈ %d dBm"
+	msgOnline            = "在线    %s  漫游 %s  休眠计数 %d\n"
+	msgDiagnosis         = "诊断（%s）\n"
+	msgVerdict           = "结论    %s\n"
+	msgPlanTitle         = "执行计划（%d 条）\n"
+	msgResolveNone       = "%q 没有对应的终端%s\n"
+	msgResolveMany       = "%q 对应 %d 个 MAC：%s；确认全部处理请加 --all，或改用完整 MAC\n"
+	msgConflictHint      = "（IP 冲突记录中出现过：%s，未自动纳入）"
+	msgNotOnline         = "%s 当前没有在线关联记录，跳过踢下线。可用 wireless change --plan --action block 规划封堵。\n"
+	msgBlacklist         = "静态黑名单：%d 个 MAC，已取得 %d/%d 台控制器的完整回执\n"
+	msgConsistent        = "全网一致"
+	msgPartialBlock      = "已列入 %d 台，确认缺失 %d 台，未知 %d 台"
+	msgListFailed        = "读取 %s 失败：%v\n"
+	msgLookupHint        = "可输入：IP、网段（192.0.2.0/24）、完整或部分 MAC（d5c7、aa32*、*d5c7，任意分隔符/全角均可）、账号、AP 名\n"
+	msgRFChannels        = "信道规划（按 AP 组）\n"
+	msgRFQuality         = "\n终端质量最差的 AP（按 P10 升序，前 %d）\n"
+	msgRFPolicy          = "\n射频策略问题（%d）\n"
+	msgRoamPingPong      = "乒乓漫游：%d / %d 个终端（近 %s）\n"
+	msgRoamSticky        = "疑似粘滞终端（%d）\n"
+	msgNoTrack           = "当前数据中没有 %q 的漫游轨迹。可回放含该终端漫游记录的快照，或用实时查询读取控制器记录。\n"
+	msgTrackTitle        = "== %s：%d 次采样，跨度 %s，事件 %d ==\n"
+	msgTrackPingPong     = "乒乓漫游：%s 往返 %d 次，最快 %s\n"
+	msgTrackSparse       = "采样间隔过大，可能漏掉乒乓；缩短 watch 间隔\n"
+	msgWatchRun          = "watch %s 第 %d 轮 %s，%s，耗时 %s\n"
+	msgHistoryFailed     = "watch %s 作业历史写入失败，请检查存储及权限。\n"
+	msgEventUndelivered  = "事件未送达：%v\n"
+	msgCollectionStorage = "采集存储或临时文件清理失败，请检查空间、权限及本次采集 ID。\n"
+	msgNoHistory         = "本次没有本地漫游采样，已跳过乒乓漫游检查。wireless watch 可为后续缓存查询积累轨迹。\n\n"
+	msgFactors           = "评分    %s\n"
+	msgFinding           = "  [%s] %-4s %s\n"
+	msgAPTitle           = "== AP %s @ %s ==\n"
+	msgAPInfo            = "状态 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %d/%d\n"
+	msgAPClientsTitle    = "终端（%d，按 RSSI 升序）\n"
+	msgStatsTitle        = "统计\n"
+	msgSSIDTitle         = "\nSSID 分布\n"
+	msgHealthDetailHint  = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
+	msgHealthNone        = "未发现问题（%d 条规则运行，%d 条跳过）\n"
+	msgHealthSkipped     = "\n跳过的规则（证据不完整）：%s\n"
 )
 
 // outcomeWords name execution results.
@@ -282,6 +283,7 @@ const (
 const (
 	errPrefix       = "错误："
 	errEmptyQuery   = "错误：查询内容为空，请输入 IP、MAC、账号或 AP 名"
+	errInvalidIP    = "--ip 需要有效的 IP 地址或网段"
 	errInvalidMAC   = "错误：无法识别的 MAC 地址；支持 aabb-ccdd-eeff、aa:bb:cc:dd:ee:ff、aabb.ccdd.eeff 等写法"
 	errNoLogin      = "错误：未配置设备凭据：设置 NC_H3C_WIRELESS_USERNAME/PASSWORD（或 NC_DEVICE_*），可写在配置同目录的 0600 .env 中"
 	errConfigPrefix = "配置错误："
@@ -291,3 +293,27 @@ const (
 
 // panelWidth is the width long finding lines wrap at.
 const panelWidth = 110
+
+const (
+	shortTrend       = "只读分析历史采集，比较容量与终端体验"
+	exampleTrend     = "  wireless trend --group-by site --since 24h\n  wireless trend --group-by ssid --top 10 --json"
+	errTrendGroup    = "--group-by 仅支持 site、ssid 或 ap"
+	errTrendSource   = "趋势分析仅读取采集历史，不能使用 --live 或 --snapshot"
+	flagTrendGroup   = "分组维度（site、ssid、ap）"
+	flagTrendSince   = "当前窗口时长，基线为此前等长窗口"
+	flagTrendTop     = "最多显示的分组数（0 为全部）"
+	trendCurrent     = "本期"
+	trendPrevious    = "上期"
+	trendUnknown     = "未标注"
+	msgTrendCoverage = "%s %s 至 %s  %d 批次 %d 台 AC  终端采样 %d 次  AP 采样 %d 次  %s\n"
+	msgTrendEmpty    = "所选范围无可用历史。趋势仅使用已保存的 collect 或 watch 批次。\n"
+	msgTrendFoot     = "显示 %d/%d 组。弱覆盖变化单位为百分点，漫游率按每百终端小时计算。- 表示缺少可比证据。\n"
+)
+
+var headTrend = []string{"分组", "峰值", "P95", "弱覆盖", "弱覆盖变化", "质量P10", "忙碌", "拥塞", "漫游率", "本期缺测"}
+var trendWords = map[string]string{
+	"no_client_samples": "缺终端采样", "no_ap_samples": "缺 AP 采样", "no_samples": "无采样", "no_rssi": "缺 RSSI",
+	"no_radio_measurements": "缺射频测量", "no_paired_load": "缺同期负载", "insufficient_track": "轨迹不足",
+	"missing_controller": "部分 AC 未采到", "collection_failed": "采集失败", "incomplete_dimension": "维度不完整",
+	"missing_command": "回显缺失", "incomplete_aps": "AP 表不完整", "incomplete_clients": "终端表不完整", "ambiguous_station": "多处关联",
+}

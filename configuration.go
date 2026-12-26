@@ -26,32 +26,21 @@ type Configuration struct {
 	StaticBlacklist []MAC `json:"static_blacklist,omitzero"`
 }
 
-// TemplateForSSID returns the enabled template advertising ssid. Several
-// templates may share an SSID; the first in name order wins and ok reports
-// whether any matched.
+// TemplateForSSID returns a template only when one enabled template
+// advertises the given SSID. Use the BSS binding to resolve a shared SSID.
 func (c *Configuration) TemplateForSSID(ssid string) (ServiceTemplate, bool) {
-	names := make([]string, 0, len(c.Templates))
-	for name := range c.Templates {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	var fallback *ServiceTemplate
-	for _, name := range names {
-		t := c.Templates[name]
-		if t.SSID != ssid {
+	var match ServiceTemplate
+	found := false
+	for _, t := range c.Templates {
+		if !t.Enabled || ssid == "" || t.SSID != ssid {
 			continue
 		}
-		if t.Enabled {
-			return t, true
+		if found {
+			return ServiceTemplate{}, false
 		}
-		if fallback == nil {
-			fallback = &t
-		}
+		match, found = t, true
 	}
-	if fallback != nil {
-		return *fallback, true
-	}
-	return ServiceTemplate{}, false
+	return match, found
 }
 
 // Chain resolves the authentication path for a template: the domain used
@@ -61,6 +50,9 @@ func (c *Configuration) Chain(t ServiceTemplate) AuthChain {
 	chain.Domain = t.Domain()
 	if chain.Domain == "" {
 		chain.Domain = c.DefaultDomain
+	}
+	if t.Portal {
+		chain.PortalURL = c.PortalServers[t.PortalWebServer]
 	}
 	d, ok := c.Domains[chain.Domain]
 	if !ok {
@@ -73,9 +65,6 @@ func (c *Configuration) Chain(t ServiceTemplate) AuthChain {
 	chain.Scheme = d.Authentication[service]
 	if r, ok := c.Radius[chain.Scheme]; ok {
 		chain.Servers = slices.Clone(r.Authentication)
-	}
-	if t.Portal {
-		chain.PortalURL = c.PortalServers[t.PortalWebServer]
 	}
 	return chain
 }

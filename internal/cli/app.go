@@ -20,6 +20,7 @@ import (
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -51,28 +52,31 @@ type Env struct {
 
 // app holds global flags and lazily built resources for one invocation.
 type app struct {
-	invocation  *ncli.Invocation
-	env         Env
-	noSettings  bool
-	configPath  string
-	envPath     string
-	environment string
-	snapshot    string
-	json        bool
-	live        bool
-	offline     bool
-	cacheDir    string
-	limit       int
-	verbose     bool
-	controllers []string
-	exclude     bool
-	selector    device.Selector
-	known       map[netip.Addr]device.Device
-	cfg         *bootstrap.Config
-	station     *stationRead
-	trackWindow bool
-	partialRead error
-	fresh       *workflow.Freshness
+	invocation    *ncli.Invocation
+	env           Env
+	noSettings    bool
+	configPath    string
+	envPath       string
+	environment   string
+	snapshot      string
+	json          bool
+	live          bool
+	offline       bool
+	cacheDir      string
+	limit         int
+	verbose       bool
+	controllers   []string
+	exclude       bool
+	selector      device.Selector
+	selected      map[netip.Addr]device.Device
+	known         map[netip.Addr]device.Device
+	cfg           *bootstrap.Config
+	station       *stationRead
+	trackWindow   bool
+	journalTracks map[wireless.MAC]roam.Track
+	partialRead   error
+	changeSent    bool
+	fresh         *workflow.Freshness
 }
 
 // Run executes the command line and returns the exit code.
@@ -82,9 +86,16 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	}
 	out := ncli.CheckedWriter(env.Stdout)
 	output := term.NewCommandOutput(out)
-	defer output.Finish(&exitCode)
 	env.Stdout = output
 	a := &app{env: env}
+	defer func() {
+		// Failure to deliver an execution receipt must not invite a retry.
+		undecided := exitCode == term.ExitUndecided
+		output.Finish(&exitCode)
+		if undecided || a.changeSent && out.Err() != nil {
+			exitCode = term.ExitUndecided
+		}
+	}()
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	a.invocation = ncli.Configure(root)
 	root.SetArgs(args)
@@ -93,6 +104,9 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
 	ncli.ConfigureFailure(output, cmd, args, err)
+	if errors.Is(err, errChangeUndecided) {
+		return term.ExitUndecided
+	}
 	if writeErr := out.Err(); writeErr != nil {
 		fmt.Fprintln(env.Stderr, output.Diagnostic(ncli.ExitCode(writeErr), writeErr.Error()))
 		return ncli.ExitCode(writeErr)
@@ -110,8 +124,6 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	case errors.Is(err, ncli.ErrNoData):
 		fmt.Fprintln(a.env.Stderr, output.Diagnostic(ExitIncomplete, term.SingleLine(err.Error())))
 		return ExitIncomplete
-	case errors.Is(err, errChangeUndecided):
-		return term.ExitUndecided
 	case errors.Is(err, errFindings):
 		return ExitFindings
 	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, term.ErrAborted):
@@ -180,11 +192,11 @@ func (a *app) root() *cobra.Command {
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
-		a.rfCommand(), a.roamCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
+		a.rfCommand(), a.roamCommand(), a.trendCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
 	)
 	ncli.ApplySections(root,
 		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts"}},
-		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam"}},
+		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam", "trend"}},
 		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status"}},
 		ncli.Section{ID: "changes", Title: "终端处置与黑名单：", Commands: []string{"change", "block"}},
 		ncli.Section{ID: "settings", Title: "工具设置：", Commands: []string{"settings"}},
@@ -261,7 +273,7 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 		return nil, err
 	}
 	if a.cacheDir != "" {
-		cfg.CacheDir = a.cacheDir
+		cfg.CacheDir = bootstrap.DataPath(a.cacheDir)
 	}
 	switch {
 	case opts.Offline:
@@ -282,6 +294,10 @@ func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Devi
 	a.known = make(map[netip.Addr]device.Device, len(ds))
 	selected := make([]device.Device, 0, len(ds))
 	allow := native.DeviceAuthorization(ctx)
+	a.selected = nil
+	if len(ds) > 0 || allow != nil || cfg.Environment != nil || cfg.Snapshot != "" {
+		a.selected = make(map[netip.Addr]device.Device, len(ds))
+	}
 	for _, d := range ds {
 		if allow != nil && !allow("wireless", d) {
 			continue
@@ -289,6 +305,7 @@ func (a *app) targets(ctx context.Context, cfg *bootstrap.Config) ([]device.Devi
 		a.known[d.Mgmt] = d
 		if a.selector.Match(d) {
 			selected = append(selected, d)
+			a.selected[d.Mgmt] = d
 		}
 	}
 	if len(selected) == 0 {

@@ -24,7 +24,7 @@ func checkAssociation(_ *Diagnoser, s *subject) []Finding {
 		}
 		out = append(out, newFinding(LayerAssociation, LevelWarn, CodeElsewhere, strings.Join(labels, ", ")))
 	}
-	if v.Client.MAC.Randomized() {
+	if v.Client.MAC.LocallyAdministered() {
 		switch v.Access {
 		case wireless.AccessPSKMAC, wireless.AccessMAC, wireless.AccessMACPortal:
 			out = append(out, newFinding(LayerAssociation, LevelWarn, CodeRandomizedMACAuth))
@@ -59,7 +59,7 @@ func checkPHY(_ *Diagnoser, s *subject) []Finding {
 	case "802.11b", "802.11g", "802.11a":
 		out = append(out, newFinding(LayerRadio, LevelWarn, CodeLegacyPHY, v.Client.Mode))
 	}
-	if v.Client.Band() == wireless.Band2G4 && v.AP != nil && slices.ContainsFunc(v.AP.Radios, func(r wireless.Radio) bool {
+	if v.Band() == wireless.Band2G4 && v.AP != nil && slices.ContainsFunc(v.AP.Radios, func(r wireless.Radio) bool {
 		return r.Up && r.Band() == wireless.Band5G
 	}) {
 		out = append(out, newFinding(LayerRadio, LevelInfo, CodeBand24))
@@ -74,8 +74,11 @@ func checkAccess(_ *Diagnoser, s *subject) []Finding {
 	if v.Access == wireless.AccessPSK {
 		out = append(out, newFinding(LayerAuth, LevelInfo, CodeSharedKey))
 	}
-	if want, ok := sessionKind(v.Access); ok && len(v.Sessions) == 0 && s.complete(sessionDimension(want)) {
+	if want, ok := v.Access.Authenticator(); ok && len(v.MatchingSessions()) == 0 && s.complete(sessionDimension(want)) {
 		out = append(out, newFinding(LayerAuth, LevelWarn, CodeNoSession, want.String()))
+	}
+	if len(v.MatchingSessions()) > 1 {
+		out = append(out, newFinding(LayerAuth, LevelInfo, CodeAmbiguousSession))
 	}
 	if v.Template != nil && v.Template.Legacy() {
 		out = append(out, newFinding(LayerAuth, LevelWarn, CodeLegacySecurity, v.Template.Name))
@@ -111,20 +114,16 @@ func checkAddress(d *Diagnoser, s *subject) []Finding {
 	case c.IPv4.IsLinkLocalUnicast():
 		return []Finding{newFinding(LayerAddress, LevelFail, CodeLinkLocal, c.IPv4)}
 	}
-	q, err := wireless.ParseQuery(c.IPv4.String())
-	if err != nil {
-		return nil
-	}
 	var others []string
-	for _, o := range s.index.Find(q).Clients {
-		if o.Client.MAC != c.MAC {
-			others = append(others, o.Client.MAC.H3C()+"@"+o.Controller.Label())
+	for ctrl, other := range s.index.IPv4Owners(c.IPv4) {
+		if other.MAC != c.MAC {
+			others = append(others, other.MAC.H3C()+"@"+ctrl.Label())
 		}
 	}
 	if len(others) == 0 {
 		return nil
 	}
-	return []Finding{newFinding(LayerAddress, LevelFail, CodeDuplicateIP, c.IPv4, strings.Join(others, ", "))}
+	return []Finding{newFinding(LayerAddress, LevelWarn, CodeDuplicateIP, c.IPv4, strings.Join(others, ", "))}
 }
 
 func checkConflicts(_ *Diagnoser, s *subject) []Finding {
@@ -166,20 +165,6 @@ func checkAP(d *Diagnoser, s *subject) []Finding {
 // complete reports whether the station's controller observed dim fully.
 func (s *subject) complete(dim evidence.Dimension) bool {
 	return s.snapshot != nil && s.snapshot.Coverage().Status(dim) == evidence.StatusComplete
-}
-
-// sessionKind is the authenticator an access method must have a session
-// with, if any.
-func sessionKind(a wireless.AccessMethod) (wireless.AuthKind, bool) {
-	switch a {
-	case wireless.AccessDot1X:
-		return wireless.AuthDot1X, true
-	case wireless.AccessPSKMAC, wireless.AccessMAC, wireless.AccessMACPortal:
-		return wireless.AuthMAC, true
-	case wireless.AccessUnknown, wireless.AccessPSK, wireless.AccessPortal, wireless.AccessOpen:
-		return "", false
-	}
-	return "", false
 }
 
 func sessionDimension(k wireless.AuthKind) evidence.Dimension {

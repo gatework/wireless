@@ -58,9 +58,9 @@ func (c *Client) Band() Band { return BandOfChannel(c.Channel) }
 
 // SignalDBm estimates the received signal strength from the vendor RSSI
 // and the serving radio's noise floor. It reports false when the noise
-// floor is unknown (zero).
+// floor or RSSI is unknown.
 func (c *Client) SignalDBm(noiseFloor int) (int, bool) {
-	if noiseFloor == 0 {
+	if c.RSSI <= 0 || noiseFloor < minNoiseFloor || noiseFloor > maxNoiseFloor {
 		return 0, false
 	}
 	return noiseFloor + c.RSSI, true

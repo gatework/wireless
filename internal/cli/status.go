@@ -17,6 +17,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/job"
+	native "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/snapshot"
 	"github.com/gatework/netops/term"
 
@@ -67,16 +68,19 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	}
 	captures = a.statusMembers(captures, targets)
 	targetCount := len(targets)
-	var days []string
-	if cfg.Snapshot == "" {
+	days := []string{}
+	recent := []job.Run{}
+	// Journal days and scheduler summaries describe the entire environment.
+	// They cannot be filtered to an operator's permitted device subset.
+	if cfg.Snapshot == "" && native.DeviceAuthorization(ctx) == nil {
 		days, err = cfg.Sightings().Days()
 		if err != nil {
 			return err
 		}
-	}
-	recent, err := cfg.RecentRuns(ctx, jobClients, jobSweep)
-	if err != nil {
-		return err
+		recent, err = cfg.RecentRuns(ctx, jobClients, jobSweep)
+		if err != nil {
+			return err
+		}
 	}
 	if a.json {
 		return a.statusJSON(ctx, cfg, status, captures, days, targetCount, recent)
@@ -161,7 +165,10 @@ func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets
 			return cache.Status{}, false, ctx.Err()
 		}, nil
 	}
-	if len(targets) > 0 || cfg.Environment == nil && a.selector.Empty() {
+	if len(targets) == 0 && native.DeviceAuthorization(ctx) != nil {
+		return nil, nil, bootstrap.ErrNoTargets
+	}
+	if len(targets) > 0 || a.selected == nil && a.selector.Empty() {
 		captures, f, known, err := a.storedControllers(ctx, cfg, targets, nil)
 		if err != nil {
 			return nil, nil, err
@@ -212,6 +219,9 @@ func (a *app) flatStatus(ctx context.Context, cfg *bootstrap.Config, flat *snaps
 }
 
 func (a *app) statusTargets(ctx context.Context, cfg *bootstrap.Config, flat *snapshot.Store, targets []device.Device) ([]device.Device, error) {
+	if native.DeviceAuthorization(ctx) != nil {
+		return targets, nil
+	}
 	extra, err := a.cacheOnly(ctx, cfg, flat)
 	if err != nil {
 		return nil, err

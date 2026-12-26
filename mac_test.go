@@ -36,10 +36,21 @@ func TestParseMAC(t *testing.T) {
 	}
 }
 
+func TestMACLocallyAdministered(t *testing.T) {
+	t.Parallel()
+	for first := range 256 {
+		m := wireless.MAC{byte(first)}
+		want := first&2 != 0
+		if m.LocallyAdministered() != want || m.Randomized() != want {
+			t.Fatalf("local bit for %02x: want %v", first, want)
+		}
+	}
+}
+
 func TestMAC_forms(t *testing.T) {
 	t.Parallel()
 	m, _ := wireless.ParseMAC("06:00:5e:10:00:02")
-	if m.H3C() != "0600-5e10-0002" || m.Hex() != "06005e100002" || !m.Randomized() || !m.Unicast() || m.IsZero() {
+	if m.H3C() != "0600-5e10-0002" || m.Hex() != "06005e100002" || !m.LocallyAdministered() || !m.Unicast() || m.IsZero() {
 		t.Errorf("forms of %v", m)
 	}
 	b, err := json.Marshal(m)

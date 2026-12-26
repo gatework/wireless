@@ -33,7 +33,7 @@ func (a *app) clientCommand() *cobra.Command {
 	var since time.Duration
 	cmd := &cobra.Command{
 		Use: "client <MAC|IP|账号>", Short: shortClient, Args: cobra.ExactArgs(1),
-		Example: "  wireless client aa32-ed65-d5c7\n  wireless client 10.158.8.247 --live",
+		Example: "  wireless client 0200-5e10-0001\n  wireless client 192.0.2.10 --live",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a.trackWindow = cmd.Flags().Changed("since")
 			q, err := wireless.ParseQuery(args[0])
@@ -63,6 +63,9 @@ func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wirel
 	}
 	d, err := cfg.Diagnoser()
 	if err != nil {
+		return err
+	}
+	if err := a.prepareTracks(ctx, since, views); err != nil {
 		return err
 	}
 	reports := make([]clientReport, 0, len(views))
@@ -99,7 +102,7 @@ func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
 	if v.AP != nil {
 		model, apIP = dash(v.AP.Model), addrCell(v.AP.IP)
 	}
-	a.printf(msgLocation, c.APName, model, apIP, c.RadioID, c.Band(), c.Channel, dash(c.Bandwidth), macCell(c.BSSID))
+	a.printf(msgLocation, c.APName, model, apIP, c.RadioID, dash(v.Band().String()), c.Channel, dash(c.Bandwidth), macCell(c.BSSID))
 	a.printf(msgNetwork, c.SSID, intCell(c.VLAN), addrCell(c.IPv4), addrCell(c.IPv6), dash(c.Username))
 	a.printf(msgAccess+"\n", dash(v.Access.String()))
 	if len(v.Sessions) == 0 {
@@ -125,11 +128,7 @@ func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
 	if sig.NoiseFloor != 0 {
 		noise = fmt.Sprintf("%d dBm", sig.NoiseFloor)
 	}
-	usage := "-"
-	if v.Radio != nil {
-		usage = percentCell(v.Radio.Usage)
-	}
-	a.printf(msgLink, c.RSSI, dbm, noise, usage, dash(c.Mode), dash(c.Bandwidth), c.RxRate, c.TxRate, c.RxKbps, c.TxKbps)
+	a.printf(msgLink, rssiCell(c.RSSI), dbm, noise, usageCell(v.Radio), dash(c.Mode), dash(c.Bandwidth), c.RxRate, c.TxRate, c.RxKbps, c.TxKbps)
 	if len(rep.Quality.Factors) > 0 {
 		a.printf(msgFactors, factorsText(rep.Quality))
 	}
@@ -147,6 +146,20 @@ func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
 	if hidden > 0 {
 		a.printf(msgHiddenOK, hidden)
 	}
+}
+
+func rssiCell(rssi int) string {
+	if rssi <= 0 {
+		return "-"
+	}
+	return fmt.Sprint(rssi)
+}
+
+func usageCell(r *wireless.Radio) string {
+	if r == nil || !r.Measured() {
+		return "-"
+	}
+	return percentCell(r.Usage)
 }
 
 // wrap breaks s into lines of at most width columns, indenting

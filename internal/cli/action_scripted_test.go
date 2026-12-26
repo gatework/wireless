@@ -1,0 +1,107 @@
+//go:build scripted
+
+package cli_test
+
+import (
+	"bytes"
+	"database/sql"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gatework/net-connector/connectortest"
+	"github.com/gatework/netops/apply"
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/term"
+
+	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/cli"
+)
+
+func newKickPlan(t *testing.T) (*lab, string, []string) {
+	t.Helper()
+	l := newLab(t, true)
+	plan := decode[struct {
+		ID string `json:"plan_id"`
+	}](t, l.run(cli.ExitOK, [][]step{authDialogue(t)}, "change", "--plan", "--action", "kick", "alice", "--live")).Result
+	return l, plan.ID, []string{"change", "--apply", plan.ID, "--confirm", plan.ID}
+}
+
+func TestLive_stationAttemptIndex(t *testing.T) {
+	t.Parallel()
+	kick := plain("reset wlan client mac-address " + stationMAC)
+	success := session(oneStation(readStation), kick, plain(readStation, "Total number of clients: 0"))
+	for _, tc := range []struct {
+		script []step
+		exit   int
+		state  string
+	}{
+		{success, cli.ExitOK, "succeeded"},
+		{session(plain(readStation, "bad reply")), cli.ExitIncomplete, "failed"},
+		{session(oneStation(readStation), kick, oneStation(readStation)), term.ExitUndecided, "unconfirmed"},
+	} {
+		l, id, args := newKickPlan(t)
+		layout := nboot.Env{App: "wireless", Home: l.home}
+		path, err := environment.Path(layout.DataRoot(), "lab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := decode[bootstrap.AttemptReport](t, l.run(tc.exit, [][]step{tc.script}, args...)).Result
+		var state string
+		err = environment.Read(t.Context(), path, func(db *sql.DB) error {
+			return db.QueryRowContext(t.Context(), "SELECT status FROM v1_attempts WHERE attempt_id=? AND plan_id=?", rep.Execution, id).Scan(&state)
+		})
+		if err != nil || state != tc.state {
+			t.Fatal("attempt index", state, tc.state, err)
+		}
+		if tc.state == "succeeded" {
+			// A fresh association with the same MAC must never be kicked by
+			// replaying the old authorization.
+			repeat := decode[bootstrap.AttemptReport](t, l.run(cli.ExitIncomplete, [][]step{session(oneStation(readStation))}, args...)).Result
+			if repeat.Previous != rep.Execution || len(repeat.Outcomes) != 1 || repeat.Outcomes[0].Record.Mode != apply.ModeDryRun ||
+				repeat.Outcomes[0].Record.Sent() || repeat.Outcomes[0].Succeeded() {
+				t.Fatalf("replay wrote or reported success for changed state: %+v", repeat)
+			}
+			l.run(cli.ExitOK, nil, "change", "--show", repeat.Execution)
+		} else {
+			repeat := decode[bootstrap.AttemptReport](t, l.run(tc.exit, nil, args...)).Result
+			if repeat.Previous != rep.Execution || repeat.Finished || len(repeat.Outcomes) != 0 {
+				t.Fatalf("retry started after failure: %+v", repeat)
+			}
+		}
+	}
+	l, _, args := newKickPlan(t)
+	// Losing stdout after a write cannot turn it into a retryable failure.
+	d := connectortest.NewDialer(t, success)
+	r, w := io.Pipe()
+	_ = r.Close()
+	defer w.Close()
+	var diag bytes.Buffer
+	code := cli.Run(t.Context(), append(args, "--settings", l.settings, "--json"), cli.Env{
+		Home: l.home, Stdin: strings.NewReader(""), Stdout: w, Stderr: &diag,
+		Configure: func(o *bootstrap.Options) { o.Transport, o.DisableRecording = d, true },
+	})
+	if code != term.ExitUndecided || len(d.Auth) != 1 || !strings.Contains(diag.String(), "执行 ID") {
+		t.Fatal("lost receipt", code, diag.String())
+	}
+}
+
+// An older plan or a copied plan without the write authorization remains
+// reviewable. Historical verification is read-only and may not re-arm it.
+func TestLive_stationMissingClaim(t *testing.T) {
+	t.Parallel()
+	l, id, args := newKickPlan(t)
+	absent := plain(readStation, "Total number of clients: 0")
+	rep := decode[bootstrap.AttemptReport](t, l.run(cli.ExitOK, [][]step{session(absent)}, args...)).Result
+	layout := nboot.Env{App: "wireless", Home: l.home}
+	if err := os.Remove(filepath.Join(layout.ToolDir("lab"), "actions", "plans", "claims", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	l.run(cli.ExitOK, nil, "change", "--show", id)
+	l.run(cli.ExitOK, nil, "change", "--show", rep.Execution)
+	l.run(cli.ExitOK, [][]step{session(absent)}, "change", "--verify", rep.Execution)
+	l.run(cli.ExitIncomplete, nil, args...)
+}

@@ -14,7 +14,7 @@ func (a *app) apCommand() *cobra.Command {
 	var weak int
 	cmd := &cobra.Command{
 		Use: "ap [AP名|IP|MAC|序列号]", Short: shortAP, Args: cobra.MaximumNArgs(1),
-		Example: "  wireless ap                 # 全部 AP\n  wireless ap 6FAP06          # 详情、射频、BSS 与终端\n  wireless ap 6FAP06 --weak 20",
+		Example: "  wireless ap                 # 全部 AP\n  wireless ap AP-1F-01          # 详情、射频、BSS 与终端\n  wireless ap AP-1F-01 --weak 20",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ix, err := a.index(cmd.Context(), wireless.DimensionAccessPoints, wireless.DimensionBSS, wireless.DimensionClients)
 			if err != nil {
@@ -29,8 +29,7 @@ func (a *app) apCommand() *cobra.Command {
 			}
 			views := ix.Find(q).APs
 			if len(views) == 0 {
-				a.printf(msgNotFound, q.String())
-				return errNotFound
+				return a.noMatches(q.String(), []apDetail{})
 			}
 			details := make([]apDetail, 0, len(views))
 			for _, v := range views {
@@ -61,7 +60,8 @@ func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index) error {
 	}
 	// Problems first: APs that are not running, then by load.
 	slices.SortStableFunc(views, func(x, y wireless.APView) int {
-		return cmp.Or(cmp.Compare(boolRank(x.AP.Running()), boolRank(y.AP.Running())), cmp.Compare(y.Clients, x.Clients))
+		return cmp.Or(cmp.Compare(boolRank(x.AP.Running()), boolRank(y.AP.Running())), cmp.Compare(y.Clients, x.Clients),
+			cmp.Compare(x.Controller.Host, y.Controller.Host), cmp.Compare(x.AP.Name, y.AP.Name))
 	})
 	if a.json {
 		// Preserve complete historical exports unless the caller asks for a limit.
@@ -91,11 +91,13 @@ func newAPDetail(ix *wireless.Index, v wireless.APView, weak int) apDetail {
 		}
 	}
 	for c := range ix.Clients() {
-		if c.Controller.Host == v.Controller.Host && c.Client.APName == v.AP.Name && (weak <= 0 || c.Client.RSSI < weak) {
+		if c.Controller.Host == v.Controller.Host && c.Client.APName == v.AP.Name && (weak <= 0 || c.Client.RSSI > 0 && c.Client.RSSI < weak) {
 			d.Clients = append(d.Clients, c)
 		}
 	}
-	slices.SortFunc(d.Clients, func(x, y wireless.ClientView) int { return cmp.Compare(x.Client.RSSI, y.Client.RSSI) })
+	slices.SortStableFunc(d.Clients, func(x, y wireless.ClientView) int {
+		return cmp.Or(cmp.Compare(boolRank(x.Client.RSSI <= 0), boolRank(y.Client.RSSI <= 0)), cmp.Compare(x.Client.RSSI, y.Client.RSSI))
+	})
 	return d
 }
 
@@ -115,11 +117,11 @@ func (a *app) renderAP(d apDetail) error {
 			channel += "(" + r.ChannelMode + ")"
 		}
 		noise := "-"
-		if r.NoiseFloor != 0 {
-			noise = fmt.Sprintf("%d dBm", r.NoiseFloor)
+		if n, ok := r.Noise(); ok {
+			noise = fmt.Sprintf("%d dBm", n)
 		}
 		radios.add(fmt.Sprint(r.ID), state, dash(r.Type), channel, dash(r.Bandwidth), fmt.Sprintf("%d dBm", r.MaxPower),
-			percentCell(r.Usage), noise, macCell(r.BSSID))
+			usageCell(&r), noise, macCell(r.BSSID))
 	}
 	a.printf("\n")
 	if err := radios.render(a.env.Stdout); err != nil {
@@ -139,8 +141,8 @@ func (a *app) renderAP(d apDetail) error {
 	t := newTable(headAPClients...)
 	for _, v := range d.Clients {
 		c := v.Client
-		t.add(macCell(c.MAC), addrCell(c.IPv4), dash(username(v)), c.SSID, fmt.Sprintf("R%d/%s", c.RadioID, c.Band()),
-			intCell(c.RSSI), fmt.Sprintf("%.0f/%.0f", c.RxRate, c.TxRate), dash(v.Access.String()), durationCell(c.Online))
+		t.add(macCell(c.MAC), addrCell(c.IPv4), dash(username(v)), c.SSID, fmt.Sprintf("R%d/%s", c.RadioID, dash(v.Band().String())),
+			rssiCell(c.RSSI), fmt.Sprintf("%.0f/%.0f", c.RxRate, c.TxRate), dash(v.Access.String()), durationCell(c.Online))
 	}
 	return a.list(t)
 }

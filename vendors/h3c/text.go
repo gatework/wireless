@@ -1,13 +1,12 @@
 package h3c
 
 import (
-	"context"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/gatework/netops/capture"
 
 	"github.com/gatework/netops/parse"
 
@@ -15,25 +14,11 @@ import (
 )
 
 var (
-	promptLine   = regexp.MustCompile(`^[<\[][^<>\[\]]+[>\]]$`)
+	promptLine   = regexp.MustCompile(`^(?:<[^<>\[\][:space:][:cntrl:]]+>|\[[^<>\[\][:space:][:cntrl:]]+\])$`)
 	separator    = regexp.MustCompile(`^-{5,}$`)
 	durationPart = regexp.MustCompile(`(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)`)
 	leadingInt   = regexp.MustCompile(`^-?\d+`)
 )
-
-// body returns the response lines between the command echo and the final
-// prompt, with CR and NUL bytes removed. Line numbers stay those of the
-// raw response so issues point at the device output.
-func body(o capture.Output) []parse.Line { return bodyContext(context.Background(), o) }
-
-// bodyContext is body for callers that hold a context.
-func bodyContext(ctx context.Context, o capture.Output) []parse.Line {
-	lines, err := o.Body(ctx, promptLine.MatchString)
-	if err != nil {
-		return nil
-	}
-	return lines
-}
 
 // entryKind classifies one response line.
 type entryKind uint8
@@ -57,7 +42,7 @@ type entry struct {
 
 func classify(l parse.Line) entry {
 	text := strings.TrimRight(l.Text, " \t")
-	trimmed := strings.TrimLeft(text, " ")
+	trimmed := strings.TrimLeft(text, " \t")
 	e := entry{Line: l, indent: len(text) - len(trimmed)}
 	switch {
 	case trimmed == "":
@@ -85,6 +70,7 @@ type record struct {
 	// lastKey and lastExtra locate the field a continuation line extends.
 	lastKey   string
 	lastExtra bool
+	wrapped   strings.Builder
 }
 
 func newRecord(line int) *record {
@@ -92,14 +78,45 @@ func newRecord(line int) *record {
 }
 
 func (r *record) set(table *parse.LabelTable, label, value string) {
+	r.wrapped.Reset()
 	if key, ok := table.Field(label); ok {
 		r.values[key], r.lastKey, r.lastExtra = value, key, false
+		return
+	}
+	if sensitiveLabel(label) {
+		// A wrapped credential must not extend the preceding public field.
+		r.lastKey = ""
 		return
 	}
 	r.extra[label], r.lastKey, r.lastExtra = value, label, true
 }
 
+// Unrecognized fields can be reported as metadata. Drop credential-bearing
+// labels, including nested radio fields, before saving the value.
+func sensitiveLabel(text string) bool {
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '-' || r == '_' || r == '/' || r == ':' || r == '='
+	}) {
+		switch strings.ToLower(word) {
+		case "password", "key", "passphrase", "secret", "token", "psk":
+			return true
+		}
+	}
+	return false
+}
+
+func blockDetail(fields []string) string {
+	if slices.ContainsFunc(fields, sensitiveLabel) {
+		return ""
+	}
+	return strings.Join(fields, " ")
+}
+
 func (r *record) extend(text string) {
+	if sensitiveSetting(text) {
+		r.lastKey = ""
+		return
+	}
 	if r.lastKey == "" {
 		return
 	}
@@ -107,11 +124,16 @@ func (r *record) extend(text string) {
 	if r.lastExtra {
 		target = r.extra
 	}
-	if target[r.lastKey] == "" {
-		target[r.lastKey] = text
-		return
+	// Long wrapped fields can span many lines. Grow once rather than
+	// copying the entire prefix for every continuation.
+	if r.wrapped.Len() == 0 {
+		r.wrapped.WriteString(target[r.lastKey])
 	}
-	target[r.lastKey] += " " + text
+	if r.wrapped.Len() != 0 {
+		r.wrapped.WriteByte(' ')
+	}
+	r.wrapped.WriteString(text)
+	target[r.lastKey] = r.wrapped.String()
 }
 
 // str returns a field's value with device placeholders mapped to empty.
@@ -173,21 +195,56 @@ func number(text string) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(digits)
-	return n, err == nil
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
-// pair parses "143.4/108.3 Mbps" or "16.532/588.672Kbps" into two values.
-func pair(text string) (float64, float64, bool) {
+const (
+	kbps = 1_000
+	mbps = 1_000_000
+	gbps = 1_000_000_000
+)
+
+// pair interprets a shared unit suffix on a receive/transmit pair.
+// Unitless values use the native unit of their field.
+func pair(text string, unit float64) (float64, float64, bool) {
 	first, second, ok := strings.Cut(text, "/")
 	if !ok {
 		return 0, 0, false
 	}
+	second = strings.TrimSpace(second)
+	factor := 1.0
+	if strings.HasSuffix(strings.ToLower(second), "bps") {
+		scale := 1.0
+		second = second[:len(second)-3]
+		if n := len(second); n > 0 {
+			switch second[n-1] {
+			case 'G', 'g':
+				scale = gbps
+			case 'M', 'm':
+				scale = mbps
+			case 'K', 'k':
+				scale = kbps
+			}
+			if scale != 1 {
+				second = second[:n-1]
+			}
+		}
+		factor = scale / unit
+	}
 	a, errA := strconv.ParseFloat(strings.TrimSpace(first), 64)
-	b, errB := strconv.ParseFloat(strings.TrimRight(strings.TrimSpace(second), "MKGbps "), 64)
-	if errA != nil || errB != nil {
+	b, errB := strconv.ParseFloat(strings.TrimSpace(second), 64)
+	a, b = a*factor, b*factor
+	if errA != nil || errB != nil || !finiteRate(a) || !finiteRate(b) {
 		return 0, 0, false
 	}
 	return a, b, true
+}
+
+func finiteRate(n float64) bool {
+	return n >= 0 && !math.IsInf(n, 0)
 }
 
 // duration parses the three spellings Comware uses for elapsed time:
@@ -198,7 +255,7 @@ func duration(text string) (time.Duration, bool) {
 	if len(matches) == 0 || strings.TrimSpace(durationPart.ReplaceAllString(text, "")) != "" {
 		return 0, false
 	}
-	var total time.Duration
+	var total, previous time.Duration
 	for _, m := range matches {
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
@@ -217,9 +274,10 @@ func duration(text string) (time.Duration, bool) {
 		default:
 			return 0, false
 		}
-		if int64(n) > (int64(1<<63-1)-int64(total))/int64(unit) {
+		if previous != 0 && unit >= previous || int64(n) > (int64(1<<63-1)-int64(total))/int64(unit) {
 			return 0, false
 		}
+		previous = unit
 		total += time.Duration(n) * unit
 	}
 	return total, true

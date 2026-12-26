@@ -1,7 +1,9 @@
 package h3c
 
 import (
+	"context"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/gatework/netops/capture"
@@ -20,10 +22,11 @@ var (
 // levels by indentation: AP fields at column 0, "Radio N:" sections whose
 // fields are indented, and rate/MCS subsections indented further.
 type apParser struct {
-	sc      *parse.Scanner
-	header  map[string]string
-	aps     []*apRecord
-	current *apRecord
+	sc       *parse.Scanner
+	header   map[string]string
+	declared total
+	aps      []*apRecord
+	current  *apRecord
 	// radio is the open radio section; section is the open subsection
 	// label inside it, and sectionIndent the indent of its header.
 	radio         *record
@@ -37,18 +40,29 @@ type apRecord struct {
 }
 
 // parseAccessPoints decodes the AP list and the license header.
-func parseAccessPoints(o capture.Output) (evidence.Observation[wireless.AccessPoint], wireless.APCapacity) {
-	var sc parse.Scanner
-	p := &apParser{sc: &sc, header: map[string]string{}}
-	for _, l := range body(o) {
+func parseAccessPoints(ctx context.Context, o capture.Output) (evidence.Observation[wireless.AccessPoint], wireless.APCapacity) {
+	reply := newReply(o)
+	p := &apParser{sc: reply.sc, header: map[string]string{}}
+	for _, l := range reply.body(ctx) {
+		if reply.cancelled(ctx) {
+			break
+		}
 		p.line(classify(l))
 	}
 	aps := make([]wireless.AccessPoint, 0, len(p.aps))
 	for _, r := range p.aps {
-		aps = append(aps, r.accessPoint())
+		if reply.cancelled(ctx) {
+			break
+		}
+		ap := r.accessPoint()
+		if ap.Name == "" {
+			p.sc.Issue("missing_ap_name", r.fields.line)
+			continue
+		}
+		aps = append(aps, ap)
 	}
-	capacity := p.capacity()
-	return observe(wireless.DimensionAccessPoints, o, aps, &sc, countCheck(capacity.Total, p.has("total number of aps"), len(aps))...), capacity
+	p.declared.check(p.sc, len(p.aps))
+	return observe(wireless.DimensionAccessPoints, reply, aps), p.capacity()
 }
 
 func (p *apParser) line(e entry) {
@@ -70,7 +84,11 @@ func (p *apParser) field(e entry) {
 		p.radio, p.section = nil, ""
 	}
 	if p.current == nil {
-		p.header[parse.NormalizeLabel(e.label)] = e.value
+		name := parse.NormalizeLabel(e.label)
+		if name == "total number of aps" {
+			p.declared.read(p.sc, e.Number, e.value)
+		}
+		p.header[name] = e.value
 		return
 	}
 	if m := radioHeader.FindStringSubmatch(e.label); m != nil && e.indent == 0 && e.value == "" {
@@ -104,18 +122,13 @@ func (p *apParser) radioField(e entry) {
 
 func (p *apParser) text(e entry) {
 	switch {
-	case p.radio != nil:
+	case p.radio != nil && e.indent > 0:
 		p.radio.extend(e.value)
-	case p.current != nil:
+	case p.current != nil && e.indent > 0:
 		p.current.fields.extend(e.value)
 	default:
 		p.sc.Issue(parse.IssueUnparsed, e.Number)
 	}
-}
-
-func (p *apParser) has(label string) bool {
-	_, ok := p.header[label]
-	return ok
 }
 
 func (p *apParser) count(label string) int {
@@ -163,15 +176,18 @@ func (r *apRecord) accessPoint() wireless.AccessPoint {
 func radio(r *record) wireless.Radio {
 	channel := r.str("channel")
 	rd := wireless.Radio{
-		ID:         r.num("id"),
-		BSSID:      r.mac("bssid"),
-		Up:         strings.EqualFold(r.str("state"), "up"),
-		Type:       r.str("type"),
-		Bandwidth:  r.str("bandwidth"),
-		Usage:      r.num("usage"),
-		MaxPower:   r.num("power"),
-		NoiseFloor: r.num("noise"),
-		Extra:      r.extras(),
+		ID:           r.num("id"),
+		BSSID:        r.mac("bssid"),
+		Up:           strings.EqualFold(r.str("state"), "up"),
+		Type:         r.str("type"),
+		Bandwidth:    r.str("bandwidth"),
+		UsageUnknown: true,
+		MaxPower:     r.num("power"),
+		NoiseFloor:   r.num("noise"),
+		Extra:        r.extras(),
+	}
+	if usage, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(r.str("usage"), "%"))); err == nil && usage >= 0 && usage <= 100 {
+		rd.Usage, rd.UsageUnknown = usage, false
 	}
 	rd.Channel, _ = number(channel)
 	if m := channelMode.FindStringSubmatch(channel); m != nil {

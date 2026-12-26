@@ -139,3 +139,12 @@ func (s *Snapshot) Observed(d evidence.Dimension) (evidence.Status, int, []evide
 func summary[T any](o evidence.Observation[T]) (evidence.Status, int, []evidence.Issue) {
 	return o.Status, len(o.Facts), o.Issues
 }
+
+// ConflictTime is the conflict table's time basis. A newer unrelated
+// command in a merged snapshot must not age out a historical conflict.
+func (s *Snapshot) ConflictTime() time.Time {
+	if !s.Conflicts.ObservedAt.IsZero() {
+		return s.Conflicts.ObservedAt
+	}
+	return s.CollectedAt
+}

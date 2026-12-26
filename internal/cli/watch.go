@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/batch"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
@@ -33,8 +32,8 @@ func (a *app) watchCommand() *cobra.Command {
 		Use: "watch", Short: shortWatch, Args: cobra.NoArgs,
 		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if interval != 0 && interval < bootstrap.MinWatchInterval {
-				return fmt.Errorf("%w: --interval must be at least %s", ncli.ErrUsage, bootstrap.MinWatchInterval)
+			if interval != 0 && !bootstrap.ValidWatchInterval(interval) {
+				return fmt.Errorf("%w: invalid --interval (minimum %s)", ncli.ErrUsage, bootstrap.MinWatchInterval)
 			}
 			return a.watch(cmd.Context(), interval, rounds)
 		},
@@ -67,96 +66,44 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 	if err != nil {
 		return err
 	}
-	notify := ops.Notify{Publisher: bus, Tool: "wireless", OnError: func(err error) {
-		fmt.Fprintf(a.env.Stderr, msgEventUndelivered, failureText(err))
-	}}
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	every, err := job.Every(interval)
-	if err != nil {
-		return err
-	}
-	n, failed := 0, 0
-	clients := job.Job{Name: jobClients, Spec: every, Timeout: 2 * interval, Run: func(ctx context.Context) (string, error) {
-		n++
-		summary, err := a.watchRound(ctx, n, []evidence.Dimension{wireless.DimensionClients}, notify)
-		if err != nil && ctx.Err() == nil {
-			failed++
+	schedule := cfg.Watch
+	schedule.Interval = interval
+	log := &watchLog{History: history, events: bus, stderr: a.env.Stderr}
+	notify := ops.Notify{Publisher: log, Tool: "wireless"}
+	result, err := runWatch(parent, schedule, rounds, log, a.env.Now, func(ctx context.Context, name string) (string, error) {
+		var dims []evidence.Dimension
+		if name == jobClients {
+			dims = []evidence.Dimension{wireless.DimensionClients}
 		}
-		if rounds > 0 && n >= rounds {
-			cancel()
+		res, err := a.collectNotify(ctx, dims, 0, true, notify)
+		if ctx.Err() != nil {
+			err = errors.Join(ctx.Err(), err)
 		}
-		return summary, err
-	}}
-	jobs := []job.Job{clients}
-	if cfg.Watch.Sweep != nil {
-		jobs = append(jobs, job.Job{Name: jobSweep, Spec: *cfg.Watch.Sweep, Run: func(ctx context.Context) (string, error) {
-			return a.watchRound(ctx, 0, nil, notify)
-		}})
-	}
-	s, err := job.NewScheduler(jobs, job.Options{History: history, Events: bus, Source: "wireless", Now: a.env.Now})
-	if err != nil {
-		return err
-	}
-	s.RunNow(ctx, clients)
-	if ctx.Err() == nil {
-		if err := s.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			return err
-		}
-	}
-	return a.finishWatch(parent, n, failed)
-}
-
-func (a *app) finishWatch(ctx context.Context, rounds, failed int) error {
-	status := job.StatusSucceeded
-	var err error
-	switch {
-	case ctx.Err() != nil:
-		status, err = job.StatusCancelled, ctx.Err()
-	case failed > 0:
-		status, err = job.StatusFailed, errIncomplete
-	}
-	if a.json {
-		if writeErr := a.emitJSON(map[string]any{"status": status, "rounds": rounds, "failed": failed}); writeErr != nil {
+		return watchOutcome(res.Summary, err)
+	})
+	if a.json && result.Status != "" {
+		if writeErr := a.emitJSON(result); writeErr != nil {
 			return writeErr
 		}
 	}
 	return err
 }
 
-// watchRound collects dims (every dimension when nil) and reports the round
-// on stderr. It fails only when no controller could be read.
-func (a *app) watchRound(ctx context.Context, n int, dims []evidence.Dimension, notify ops.Notify) (string, error) {
-	started := a.env.Now()
-	res, err := a.collectNotify(ctx, dims, 0, true, notify)
-	ok := res.Summary.Counts[batch.StateSucceeded]
-	summary := fmt.Sprintf("%d/%d controllers complete", ok, len(res.Summary.Devices))
-	switch {
-	case ctx.Err() != nil:
-		return summary, ctx.Err()
-	case err != nil && len(res.Summary.Devices) == 0:
-		fmt.Fprintf(a.env.Stderr, msgWatchFailed, n, failureText(err))
-		return "", err
-	case len(res.Summary.Devices) > 0 && ok == 0:
-		fmt.Fprintf(a.env.Stderr, msgWatchRound, n, len(res.Summary.Devices), ok, durationCell(a.env.Now().Sub(started)))
-		return summary, failure.New(firstCode(res, err), "watch: no controller answered")
-	}
-	fmt.Fprintf(a.env.Stderr, msgWatchRound, n, len(res.Summary.Devices), ok, durationCell(a.env.Now().Sub(started)))
-	return summary, nil
-}
+// The scheduler serializes each job separately. Both jobs use the same
+// selection, output and journal, so the entire round is the critical section.
+type roundGate chan struct{}
 
-// firstCode names why a round read nothing: the first controller's code,
-// else the run error's.
-func firstCode(res workflow.Collected, err error) failure.Code {
-	for _, d := range res.Summary.Devices {
-		if len(d.Codes) > 0 {
-			return d.Codes[0]
-		}
+func (g roundGate) run(ctx context.Context, collect func() (string, error)) (string, error) {
+	select {
+	case g <- struct{}{}:
+		defer func() { <-g }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	if c := failure.Primary(err); c != failure.CodeUnset {
-		return c
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return failure.CodeUnreachable
+	return collect()
 }
 
 // watchStatus prints the last run of each watch job.

@@ -19,7 +19,7 @@ import (
 func (a *app) findCommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "find <IP|网段|MAC|MAC片段|账号|AP名>", Short: shortFind, Args: cobra.ExactArgs(1),
-		Example: "  wireless find 10.158.152.184\n  wireless find d5c7\n  wireless find 10.158.8.0/24\n  wireless find 18620346\n  wireless find 6FAP06",
+		Example: "  wireless find 192.0.2.10\n  wireless find d5c7\n  wireless find 192.0.2.0/24\n  wireless find 10002001\n  wireless find AP-1F-01",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
@@ -49,6 +49,18 @@ func (a *app) writeMatches(q wireless.Query, r wireless.Result) error {
 		return errNotFound
 	}
 	return nil
+}
+
+// noMatches preserves a command's typed, empty result in machine output.
+func (a *app) noMatches(query string, empty any) error {
+	if a.json {
+		if err := a.emitJSON(empty); err != nil {
+			return err
+		}
+	} else {
+		a.printf(msgNotFound, query)
+	}
+	return errNotFound
 }
 
 func (a *app) renderResult(r wireless.Result) error {
@@ -85,9 +97,9 @@ func clientsTable(views []wireless.ClientView) *table {
 	t := newTable(headFindClients...)
 	for _, v := range views {
 		c := v.Client
-		t.add(v.Controller.Label(), c.APName, fmt.Sprintf("R%d/%s ch%d", c.RadioID, c.Band(), c.Channel), c.SSID,
+		t.add(v.Controller.Label(), c.APName, fmt.Sprintf("R%d/%s ch%d", c.RadioID, dash(v.Band().String()), c.Channel), c.SSID,
 			intCell(c.VLAN), addrCell(c.IPv4), macCell(c.MAC), dash(username(v)), dash(v.Access.String()),
-			intCell(c.RSSI), durationCell(c.Online))
+			rssiCell(c.RSSI), durationCell(c.Online))
 	}
 	return t
 }
@@ -176,25 +188,27 @@ func (a *app) conflictsCommand() *cobra.Command {
 	var days int
 	cmd := &cobra.Command{
 		Use: "conflicts", Short: shortConflicts, Args: cobra.NoArgs,
-		Example: "  wireless conflicts --days 7\n  wireless conflicts --ip 10.158.0.0/16",
+		Example: "  wireless conflicts --days 7\n  wireless conflicts --ip 192.0.2.0/24",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var q *wireless.Query
+			if cmd.Flags().Changed("ip") {
+				parsed, err := wireless.ParseQuery(ip)
+				_, address := parsed.Addr()
+				_, prefix := parsed.Prefix()
+				if err != nil || !address && !prefix {
+					return fmt.Errorf("%w: %s", ncli.ErrUsage, errInvalidIP)
+				}
+				q = &parsed
+			}
 			ix, err := a.index(cmd.Context(), wireless.DimensionConflicts, wireless.DimensionClients)
 			if err != nil {
 				return err
-			}
-			var q *wireless.Query
-			if ip != "" {
-				parsed, err := wireless.ParseQuery(ip)
-				if err != nil {
-					return err
-				}
-				q = &parsed
 			}
 			var groups []conflict.Group
 			for _, s := range ix.Snapshots() {
 				var since time.Time
 				if days > 0 {
-					since = s.CollectedAt.AddDate(0, 0, -days)
+					since = s.ConflictTime().AddDate(0, 0, -days)
 				}
 				for _, g := range conflict.Analyze(s, since) {
 					if q == nil || q.MatchAddr(g.IP) {
@@ -202,13 +216,15 @@ func (a *app) conflictsCommand() *cobra.Command {
 					}
 				}
 			}
-			slices.SortStableFunc(groups, func(x, y conflict.Group) int { return cmp.Compare(y.Count, x.Count) })
+			if len(groups) == 0 {
+				return a.noMatches(ip, []conflict.Group{})
+			}
+			slices.SortStableFunc(groups, func(x, y conflict.Group) int {
+				return cmp.Or(cmp.Compare(y.Count, x.Count), y.Latest.Compare(x.Latest),
+					cmp.Compare(x.Controller.Host, y.Controller.Host), x.IP.Compare(y.IP))
+			})
 			if a.json {
 				return a.emitJSON(groups)
-			}
-			if len(groups) == 0 {
-				a.printf(msgNotFound, ip)
-				return errNotFound
 			}
 			return a.renderConflicts(groups)
 		},
@@ -259,31 +275,20 @@ func (a *app) authCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "auth", Short: shortAuth, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			vlanSet, err := set.Parse[uint16](vlans)
-			if err != nil {
+			filter := sessionFilter{method: method, user: strings.ToLower(user), ssid: ssid}
+			if err := filter.vlans.UnmarshalText([]byte(vlans)); err != nil {
 				return fmt.Errorf("%w: --vlan: %w", ncli.ErrUsage, err)
 			}
 			ix, err := a.index(cmd.Context(), wireless.DimensionDot1X, wireless.DimensionMAC)
 			if err != nil {
 				return err
 			}
-			filter := sessionFilter{method: method, user: strings.ToLower(user), ssid: ssid, vlans: vlanSet}
-			var views []wireless.SessionView
-			for _, s := range ix.Snapshots() {
-				for _, list := range [][]wireless.AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
-					for i := range list {
-						if filter.match(&list[i]) {
-							views = append(views, wireless.SessionView{Controller: s.Controller, Session: &list[i]})
-						}
-					}
-				}
+			views := filter.views(ix.Snapshots())
+			if len(views) == 0 {
+				return a.noMatches(strings.TrimSpace(method+" "+user+" "+ssid+" "+vlans), []wireless.SessionView{})
 			}
 			if a.json {
 				return a.emitJSON(views)
-			}
-			if len(views) == 0 {
-				a.printf(msgNotFound, strings.TrimSpace(method+" "+user+" "+ssid+" "+vlans))
-				return errNotFound
 			}
 			if err := a.list(sessionsTable(views)); err != nil {
 				return err
@@ -311,6 +316,23 @@ func (f sessionFilter) match(s *wireless.AuthSession) bool {
 		(f.user == "" || strings.Contains(strings.ToLower(s.Username), f.user)) &&
 		(f.ssid == "" || s.SSID == f.ssid) &&
 		(f.vlans.IsEmpty() || s.AuthorizedVLAN > 0 && s.AuthorizedVLAN <= 4094 && f.vlans.Contains(uint16(s.AuthorizedVLAN)))
+}
+
+// views keeps controller order and emits 802.1X before MAC on each controller.
+func (f sessionFilter) views(snapshots []*wireless.Snapshot) []wireless.SessionView {
+	var views []wireless.SessionView
+	appendMatches := func(controller wireless.Controller, sessions []wireless.AuthSession) {
+		for i := range sessions {
+			if f.match(&sessions[i]) {
+				views = append(views, wireless.SessionView{Controller: controller, Session: &sessions[i]})
+			}
+		}
+	}
+	for _, s := range snapshots {
+		appendMatches(s.Controller, s.Dot1X.Facts)
+		appendMatches(s.Controller, s.MAC.Facts)
+	}
+	return views
 }
 
 // sessionStats counts sessions by authenticator, domain and authorized

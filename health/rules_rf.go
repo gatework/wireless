@@ -64,21 +64,10 @@ func rfRules() []assess.Rule[Controller] {
 	}
 }
 
-// clientViews returns the views of this controller's clients.
-func (c Controller) clientViews() []wireless.ClientView {
-	var out []wireless.ClientView
-	for v := range c.Index.Clients() {
-		if v.Controller.Host == c.Snapshot.Controller.Host {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 func stickyClients(in assess.Input[Controller]) []assess.Finding {
 	per := map[string][]string{}
 	var order []string
-	for _, v := range in.Model.clientViews() {
+	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
 		if st := in.Model.Roaming.Sticky(in.Model.Index, &v); st.Suspected {
 			if per[v.Client.APName] == nil {
 				order = append(order, v.Client.APName)
@@ -102,8 +91,11 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	}
 	per := map[string]*tally{}
 	var order []string
-	for _, v := range in.Model.clientViews() {
+	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
 		s := in.Model.Quality.Assess(quality.InputOf(&v))
+		if s.Grade == quality.GradeUnknown {
+			continue
+		}
 		t, ok := per[v.Client.APName]
 		if !ok {
 			t = &tally{causes: map[quality.Cause]int{}}
@@ -215,14 +207,19 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 	navigation := cfg != nil && cfg.RRM.BandNavigation
 	type tally struct{ total, low int }
 	per := map[string]*tally{}
-	for _, c := range in.Model.Snapshot.Clients.Facts {
+	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		c := v.Client
+		band := v.Band()
+		if band != wireless.Band2G4 && band != wireless.Band5G {
+			continue
+		}
 		t, ok := per[c.APName]
 		if !ok {
 			t = &tally{}
 			per[c.APName] = t
 		}
 		t.total++
-		if c.Band() == wireless.Band2G4 {
+		if band == wireless.Band2G4 {
 			t.low++
 		}
 	}
@@ -290,7 +287,7 @@ func policyConflict(in assess.Input[Controller]) []assess.Finding {
 func pingPong(in assess.Input[Controller]) []assess.Finding {
 	var items []string
 	for _, t := range in.Model.Tracks {
-		if t.PingPong != nil && t.Host == in.Model.Snapshot.Controller.Host {
+		if !t.Insufficient && t.Sightings >= 2 && t.PingPong != nil && t.Host == in.Model.Snapshot.Controller.Host {
 			items = append(items, fmt.Sprintf("%s[%s×%d]", t.MAC.H3C(), strings.Join(t.PingPong.APs, "↔"), t.PingPong.Bounces))
 		}
 	}

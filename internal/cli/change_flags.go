@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -150,4 +152,33 @@ func (o *changeOptions) validatePlan(cmd *cobra.Command, args []string) error {
 // NetOps journal attempts use the canonical lowercase hex of a 16-byte ID.
 func validAttemptID(s string) bool {
 	return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// readTargets refuses oversized files before interpreting any prefix as
+// a complete station or list. Exactly one MiB is valid.
+func readTargets(path string) ([]string, error) {
+	const maxBytes = 1 << 20
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("cli: %w", err)
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("cli: %w", err)
+	}
+	if len(body) > maxBytes {
+		return nil, fmt.Errorf("%w: %s", ncli.ErrUsage, msgStationFileTooLarge)
+	}
+	var out []string
+	for raw := range strings.SplitSeq(string(body), "\n") {
+		line, _, _ := strings.Cut(raw, "#")
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+			if len(out) > maxTargets {
+				return nil, fmt.Errorf("%w: "+msgStationTooMany, ncli.ErrUsage, maxTargets)
+			}
+		}
+	}
+	return out, nil
 }
