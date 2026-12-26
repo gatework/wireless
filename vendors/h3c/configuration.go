@@ -14,6 +14,7 @@ import (
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
+	"github.com/gatework/netparse/comware"
 
 	"github.com/gatework/wireless"
 )
@@ -24,11 +25,8 @@ var timezone = regexp.MustCompile(`^clock timezone (\S+) (add|minus) (\d{1,2}):(
 // section is one top-level configuration block: its header line and the
 // indented lines below it, up to the next "#" or top-level line.
 type section struct {
-	line   int
 	header string
 	lines  []string
-	// indents holds the leading spaces of each line, for nested blocks.
-	indents []int
 }
 
 // parseConfigurationContext decodes the admission-related part of
@@ -52,7 +50,14 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 	if r.rejected || r.sc.Status(true) == evidence.StatusFailed {
 		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
 	}
-	cfg, loc := configuration(ctx, content, r.sc)
+	admission := comware.DecodeWLAN(content)
+	if !admission.Complete {
+		complete = false
+		if admission.IssueLine > 0 {
+			r.sc.Issue("invalid_wireless_configuration", admission.IssueLine)
+		}
+	}
+	cfg, loc := configuration(ctx, content, admission)
 	if r.cancelled(ctx) {
 		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
 	}
@@ -69,7 +74,7 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 	return observe(wireless.DimensionConfiguration, r, []wireless.Configuration{cfg}), loc
 }
 
-func configuration(ctx context.Context, content *parse.Content, sc *parse.Scanner) (wireless.Configuration, *time.Location) {
+func configuration(ctx context.Context, content *parse.Content, admission comware.WLAN) (wireless.Configuration, *time.Location) {
 	cfg := wireless.Configuration{
 		StaticBlacklist: []wireless.MAC{},
 		Templates:       map[string]wireless.ServiceTemplate{},
@@ -78,6 +83,19 @@ func configuration(ctx context.Context, content *parse.Content, sc *parse.Scanne
 		PortalServers:   map[string]string{},
 		Groups:          map[string]wireless.APGroup{},
 		APs:             map[string]wireless.APConfig{},
+	}
+	cfg.DefaultDomain = admission.DefaultDomain
+	for _, t := range admission.Templates {
+		cfg.Templates[t.Name] = wireless.ServiceTemplate{
+			Name: t.Name, SSID: t.SSID, VLAN: t.VLAN, Enabled: t.Enabled,
+			AKM: t.AKM, CipherSuites: t.CipherSuites, SecurityIEs: t.SecurityIEs,
+			ClientSecurity: t.ClientSecurity, IgnoreAuthentication: t.IgnoreAuthentication,
+			Dot1XDomain: t.Dot1XDomain, MACDomain: t.MACDomain, Portal: t.Portal,
+			PortalDomain: t.PortalDomain, PortalWebServer: t.PortalWebServer, BTM: t.BTM,
+		}
+	}
+	for _, profile := range admission.Profiles {
+		applyProfile(&cfg, content, profile)
 	}
 	var loc *time.Location
 	for s := range sections(ctx, content.Cursor()) {
@@ -90,23 +108,12 @@ func configuration(ctx context.Context, content *parse.Content, sc *parse.Scanne
 			}
 		}
 		switch kind, name := sectionName(s.header); kind {
-		case "wlan service-template":
-			cfg.Templates[name] = serviceTemplate(name, s.lines)
 		case "domain":
 			cfg.Domains[name] = domain(name, s.lines)
 		case "radius scheme":
 			cfg.Radius[name] = radiusScheme(name, s.lines)
 		case "portal web-server":
 			cfg.PortalServers[name] = portalURL(firstValue(s.lines, "url "))
-		case "wlan ap-group":
-			cfg.Groups[name] = apGroup(name, s)
-		case "wlan ap":
-			if name == "" {
-				sc.Issue("missing_ap_name", s.line)
-				continue
-			}
-			ap := apConfig(name, s)
-			cfg.APs[ap.Name] = ap
 		case "wlan global-configuration":
 			rrm(&cfg.RRM, s.lines)
 		case "other":
@@ -230,14 +237,13 @@ func sections(ctx context.Context, c *parse.Cursor) func(yield func(section) boo
 				if !flush() {
 					return
 				}
-				cur.header, cur.line = text, line.Number
+				cur.header = text
 			default:
 				trimmed := strings.TrimSpace(text)
 				if sensitiveSetting(trimmed) {
 					continue
 				}
 				cur.lines = append(cur.lines, trimmed)
-				cur.indents = append(cur.indents, len(text)-len(strings.TrimLeft(text, " \t")))
 			}
 		}
 		flush()
@@ -276,45 +282,6 @@ func sectionName(header string) (kind, name string) {
 		}
 	}
 	return "other", ""
-}
-
-func serviceTemplate(name string, lines []string) wireless.ServiceTemplate {
-	t := wireless.ServiceTemplate{Name: name}
-	for _, l := range lines {
-		switch {
-		case strings.HasPrefix(l, "ssid "):
-			t.SSID = strings.TrimPrefix(l, "ssid ")
-		case strings.HasPrefix(l, "vlan "):
-			t.VLAN, _ = strconv.Atoi(strings.TrimPrefix(l, "vlan "))
-		case strings.HasPrefix(l, "akm mode "):
-			t.AKM = strings.TrimPrefix(l, "akm mode ")
-		case strings.HasPrefix(l, "cipher-suite "):
-			t.CipherSuites = append(t.CipherSuites, strings.TrimPrefix(l, "cipher-suite "))
-		case strings.HasPrefix(l, "security-ie "):
-			t.SecurityIEs = append(t.SecurityIEs, strings.TrimPrefix(l, "security-ie "))
-		case strings.HasPrefix(l, "client-security authentication-mode "):
-			t.ClientSecurity = strings.TrimPrefix(l, "client-security authentication-mode ")
-		case l == "client-security ignore-authentication":
-			t.IgnoreAuthentication = true
-		case strings.HasPrefix(l, "dot1x domain "):
-			t.Dot1XDomain = strings.TrimPrefix(l, "dot1x domain ")
-		case strings.HasPrefix(l, "mac-authentication domain "):
-			t.MACDomain = strings.TrimPrefix(l, "mac-authentication domain ")
-		case strings.HasPrefix(l, "portal enable"):
-			t.Portal = true
-		case strings.HasPrefix(l, "portal domain "):
-			t.PortalDomain = strings.TrimPrefix(l, "portal domain ")
-		case strings.HasPrefix(l, "portal apply web-server "):
-			t.PortalWebServer = strings.TrimPrefix(l, "portal apply web-server ")
-		case l == "service-template enable":
-			t.Enabled = true
-		case l == "bss transition-management enable":
-			t.BTM = true
-		case l == "undo bss transition-management enable":
-			t.BTM = false
-		}
-	}
-	return t
 }
 
 // domain reads "authentication <service> radius-scheme <name>" lines.
@@ -367,8 +334,6 @@ func globals(cfg *wireless.Configuration, lines []string, loc **time.Location) {
 			cfg.Sysname = strings.TrimPrefix(l, "sysname ")
 		case strings.HasPrefix(l, "version "):
 			cfg.Version = strings.TrimPrefix(l, "version ")
-		case strings.HasPrefix(l, "domain default enable "):
-			cfg.DefaultDomain = strings.TrimPrefix(l, "domain default enable ")
 		case strings.HasPrefix(l, "clock timezone "):
 			if z, ok := zone(l); ok {
 				*loc = z

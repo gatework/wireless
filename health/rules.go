@@ -99,6 +99,9 @@ func rules() []assess.Rule[Controller] {
 func apNotRunning(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
+		if ap.State != "" && ap.Name != "" {
+			in.Model.evaluated(RuleAPNotRunning, in.Model.ap(ap.Name))
+		}
 		if ap.Running() {
 			continue
 		}
@@ -133,7 +136,11 @@ func apEchoLoss(in assess.Input[Controller]) []assess.Finding {
 	minRequests := in.Params.Integer("min_requests")
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if ap.EchoRequests >= minRequests && ap.EchoLoss() > limit {
+		if ap.EchoRequests < minRequests {
+			continue
+		}
+		in.Model.evaluated(RuleAPEchoLoss, in.Model.ap(ap.Name))
+		if ap.EchoLoss() > limit {
 			out = append(out, assess.Finding{Subject: in.Model.ap(ap.Name), Actual: fmt.Sprintf("%.2f%%", ap.EchoLoss()*100),
 				Detail: fmt.Sprintf(detailEchoLoss, ap.EchoRequests, ap.LostEchoes)})
 		}
@@ -170,7 +177,11 @@ func radioBusy(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
 		for _, r := range ap.Radios {
-			if r.Measured() && r.Usage >= busy {
+			if !r.Measured() {
+				continue
+			}
+			in.Model.evaluated(RuleRadioBusy, in.Model.ap(ap.Name).Child("radio", strconv.Itoa(r.ID)))
+			if r.Usage >= busy {
 				out = append(out, assess.Finding{Subject: in.Model.ap(ap.Name).Child("radio", fmt.Sprint(r.ID)),
 					Actual: fmt.Sprintf("%d%%", r.Usage), Detail: fmt.Sprintf(detailRadioBusy, r.Band(), r.Channel)})
 			}
@@ -208,11 +219,19 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 	for _, name := range order {
 		t := per[name]
 		pct := float64(t.weak) * 100 / float64(t.total)
-		if t.total < minClients || pct < share {
+		if t.total < minClients {
 			continue
 		}
-		ap, _ := in.Model.Snapshot.AccessPoint(name)
-		if n, _, known := in.Model.Roaming.Alternatives(in.Model.Snapshot, ap); !known || n > 0 {
+		ap, ok := in.Model.Snapshot.AccessPoint(name)
+		if !ok {
+			continue
+		}
+		n, _, known := in.Model.Roaming.Alternatives(in.Model.Snapshot, ap)
+		if !known {
+			continue
+		}
+		in.Model.evaluated(RuleCoverageHole, in.Model.ap(name))
+		if pct < share || n > 0 {
 			continue
 		}
 		out = append(out, assess.Finding{Subject: in.Model.ap(name), Actual: fmt.Sprintf("%.0f%%", pct),
@@ -223,6 +242,9 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 
 func licenseLow(in assess.Input[Controller]) []assess.Finding {
 	c := in.Model.Snapshot.Capacity
+	if c.Licenses > 0 {
+		in.Model.evaluated(RuleLicenseLow, in.Model.subject())
+	}
 	if c.Licenses == 0 || c.LicensesRemaining >= in.Params.Integer("min_remaining") {
 		return nil
 	}
@@ -237,7 +259,11 @@ func legacySecurity(in assess.Input[Controller]) []assess.Finding {
 	}
 	var out []assess.Finding
 	for _, t := range sortedTemplates(cfg) {
-		if t.Enabled && t.Legacy() {
+		if !t.Enabled {
+			continue
+		}
+		in.Model.evaluated(RuleLegacySecurity, in.Model.subject().Child("template", t.Name))
+		if t.Legacy() {
 			out = append(out, assess.Finding{Subject: in.Model.subject().Child("template", t.Name),
 				Actual: strings.Join(append(append([]string{}, t.CipherSuites...), t.SecurityIEs...), ","), Detail: fmt.Sprintf(detailSSID, t.SSID)})
 		}
@@ -252,7 +278,13 @@ func sharedKeyOnly(in assess.Input[Controller]) []assess.Finding {
 	}
 	var out []assess.Finding
 	for _, t := range sortedTemplates(cfg) {
-		if t.Enabled && t.Access() == wireless.AccessPSK {
+		if !t.Enabled {
+			continue
+		}
+		if t.Access() != wireless.AccessUnknown {
+			in.Model.evaluated(RuleSharedKeyOnly, in.Model.subject().Child("template", t.Name))
+		}
+		if t.Access() == wireless.AccessPSK {
 			out = append(out, assess.Finding{Subject: in.Model.subject().Child("template", t.Name), Detail: fmt.Sprintf(detailSSID, t.SSID)})
 		}
 	}
@@ -263,6 +295,9 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 	grace := time.Duration(in.Params.Integer("grace_seconds")) * time.Second
 	var out []assess.Finding
 	for _, c := range in.Model.Snapshot.Clients.Facts {
+		if c.IPv4.IsValid() && !c.MAC.IsZero() {
+			in.Model.evaluated(RuleClientNoIPv4, in.Model.client(c.MAC))
+		}
 		if !c.IPv4.IsValid() && c.Online >= grace {
 			out = append(out, assess.Finding{Subject: in.Model.client(c.MAC),
 				Detail: fmt.Sprintf(detailNoIPv4, c.APName, c.SSID, c.VLAN, c.Online.Round(time.Second))})
@@ -275,6 +310,7 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 // recently and which conflicted most.
 func recentConflicts(in assess.Input[Controller]) []assess.Finding {
 	s := in.Model.Snapshot
+	in.Model.evaluated(RuleRecentConflicts, in.Model.subject())
 	since := s.ConflictTime().AddDate(0, 0, -in.Params.Integer("days"))
 	count := map[string]int{}
 	for _, c := range s.Conflicts.Facts {
@@ -316,7 +352,10 @@ func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
 func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
-		if len(v.MatchingSessions()) > 0 {
+		if sessions := v.MatchingSessions(); len(sessions) > 0 {
+			if _, required := v.Access.Authenticator(); required && len(sessions) == 1 {
+				in.Model.evaluated(RuleClientNoSession, in.Model.client(v.Client.MAC))
+			}
 			continue
 		}
 		if _, ok := v.Access.Authenticator(); ok {

@@ -124,3 +124,46 @@ func TestNameLengthCountsRunes(t *testing.T) {
 		t.Error("one character must only match exactly")
 	}
 }
+
+func TestConflictingAPAndRadioIdentities(t *testing.T) {
+	t.Parallel()
+	a := wireless.AccessPoint{Name: "ap", ID: 1, Radios: []wireless.Radio{{ID: 1}, {ID: 1}}}
+	b := wireless.AccessPoint{Name: "ap", ID: 2}
+	if _, ok := a.Radio(1); ok {
+		t.Fatal("ambiguous radio selected")
+	}
+	for _, aps := range [][]wireless.AccessPoint{{a, b}, {b, a}} {
+		s := wireless.NewSnapshot(wireless.Controller{}, time.Time{})
+		s.AccessPoints.Facts = aps
+		s.Clients.Facts = []wireless.Client{{APName: "ap", RadioID: 1}}
+		if _, ok := s.AccessPoint("ap"); ok {
+			t.Fatal("ambiguous AP selected")
+		}
+		for client := range wireless.NewIndex(s).Clients() {
+			if client.AP != nil || client.Radio != nil {
+				t.Fatal("ambiguous AP enriched client")
+			}
+		}
+	}
+	cfg := wireless.Configuration{Groups: map[string]wireless.APGroup{
+		"a": {APs: []string{"ap"}, Models: map[string]map[int]wireless.RadioPolicy{"model": {1: {Bandwidth: 20}}}},
+		"b": {APs: []string{"ap"}, Models: map[string]map[int]wireless.RadioPolicy{"model": {1: {Bandwidth: 40}}}},
+	}}
+	if cfg.PolicyFor("", "model", "ap", 1).Bandwidth != 0 || cfg.PolicyFor("b", "model", "ap", 1).Bandwidth != 40 {
+		t.Fatal("ambiguous membership or explicit group ignored")
+	}
+}
+
+func TestAssociationAddress(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"fe80::1%local", "0.0.0.0", "::", "224.0.0.1"} {
+		a := netip.MustParseAddr(raw)
+		if wireless.AssociationAddress(a, a.BitLen()).IsValid() {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	ip := netip.MustParseAddr("192.0.2.1")
+	if wireless.AssociationAddress(ip, 128).IsValid() || wireless.AssociationAddress(ip, 32) != ip {
+		t.Fatal("address family not checked")
+	}
+}

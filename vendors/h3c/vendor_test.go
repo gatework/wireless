@@ -270,3 +270,13 @@ func TestVendor_Commands(t *testing.T) {
 		t.Errorf("commands = %q, want %q", got, want)
 	}
 }
+
+func TestRepeatedTemplateInvalidatesConfigurationCoverage(t *testing.T) {
+	t.Parallel()
+	o := capture.Output{Command: h3c.CommandConfiguration, RecordedAt: recordedAt, Raw: "#\nwlan service-template staff\n service-template enable\n#\nwlan service-template staff\n#\nreturn\n"}
+	s := h3c.New(h3c.Options{}).Decode(capture.Capture{Outputs: []capture.Output{o}})
+	cfg, ok := s.Config()
+	if !ok || s.Configuration.Status.Complete() || cfg.StaticBlacklist != nil {
+		t.Fatalf("repeated template established complete evidence: %+v", s.Configuration)
+	}
+}

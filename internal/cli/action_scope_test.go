@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,15 @@ func TestChangeFixedSnapshotScope(t *testing.T) {
 		if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Steps) != tc.steps {
 			t.Fatalf("scope %v: %d %s %s", tc, code, out, diag)
 		}
+		impact := doc.Result.Selection.Impact
+		if len(impact) != tc.steps || impact[0].Association != "associated" || !impact[0].Reversible || impact[1].Expected != "disconnect" || impact[1].Reversible {
+			t.Fatalf("missing irreversible dependent kick: %+v", impact)
+		}
+		code, stored, diag := labRun(t, home, "change", "--show", doc.Result.ID, "--json")
+		var review actionDocument
+		if code != cli.ExitOK || json.Unmarshal([]byte(stored), &review) != nil || !reflect.DeepEqual(impact, review.Result.Selection.Impact) {
+			t.Fatalf("impact changed on offline review: %d %s %s", code, stored, diag)
+		}
 		for _, step := range doc.Result.Steps {
 			if !strings.Contains(step.Controller, "198.51.100.1") {
 				t.Fatal("unexpected controller", step)
@@ -88,6 +98,14 @@ func TestChangeTypedBlockWithNoCache(t *testing.T) {
 	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Result.Steps) != 2 ||
 		!slices.Equal(doc.Result.Selection.UnknownOnline, []string{"198.51.100.1", "198.51.100.2"}) {
 		t.Fatalf("typed block %d %s %s", code, out, diag)
+	}
+	if len(doc.Result.Selection.Impact) != 2 {
+		t.Fatalf("missing controller impact: %+v", doc.Result.Selection)
+	}
+	for _, impact := range doc.Result.Selection.Impact {
+		if impact.Association != "unknown" || impact.StaticList != "unknown" || impact.Expected != "recheck" {
+			t.Fatalf("assumed state without evidence: %+v", impact)
+		}
 	}
 	for _, step := range doc.Result.Steps {
 		if step.Action != "block" {

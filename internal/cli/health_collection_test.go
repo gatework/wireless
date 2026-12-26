@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/gatework/netops/bootstrap"
@@ -24,6 +25,19 @@ func TestCollectedHealthPublishesExactRuleOutcomes(t *testing.T) {
 	path, err := environment.Path((bootstrap.Env{Home: l.home}).DataRoot(), "lab")
 	if err != nil {
 		t.Fatal(err)
+	}
+	rows, err := environment.Outcomes(t.Context(), path, environment.CollectionRef{Environment: "lab", Module: "wireless", ID: got.CollectionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aps int
+	for _, row := range rows {
+		if row.Rule == string(health.RuleAPNotRunning) && strings.HasPrefix(row.Subject, "ap:") && row.ObservationID != "" && row.Policy != "" && !row.ObservedAt.IsZero() {
+			aps++
+		}
+	}
+	if aps < 1 {
+		t.Fatalf("missing witnessed access point: %+v", rows)
 	}
 	err = environment.Read(t.Context(), path, func(db *sql.DB) error {
 		var total, failed, skipped int

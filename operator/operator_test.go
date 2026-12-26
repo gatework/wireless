@@ -11,6 +11,7 @@ import (
 	"time"
 
 	op "github.com/gatework/netops/operator"
+	"github.com/gatework/netops/operator/replay/replaytest"
 	"github.com/gatework/netops/store/artifact"
 )
 
@@ -34,9 +35,8 @@ func TestManagedCollectionBindsControllerAddresses(t *testing.T) {
 func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
 	bound := OperationsForEnvironment("lab", t.TempDir())
-	if len(bound) != 43 {
-		t.Fatalf("got %d tools", len(bound))
-	}
+	open := Operations()
+	replaytest.Catalog(t, open, bound, 48)
 	for _, item := range bound {
 		fields, _ := item.InputSchema["properties"].(map[string]any)
 		for _, name := range []string{"environment", "settings", "env-file", "cache-dir", "journal", "live", "output", "offline", "confirm"} {
@@ -48,7 +48,7 @@ func TestCatalogCapabilities(t *testing.T) {
 			t.Errorf("live grant %s = %s", item.ID, item.Effect)
 		}
 	}
-	for _, item := range Operations() {
+	for _, item := range open {
 		if item.ID != "wireless.watch" {
 			continue
 		}
@@ -205,6 +205,28 @@ func TestTrendIsHistoryOnly(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("missing trend operation")
+		}
+	}
+}
+
+func TestTimelineIsHistoryOnly(t *testing.T) {
+	t.Parallel()
+	for _, catalog := range [][]op.Operation{Operations(), OperationsForEnvironment("lab", t.TempDir())} {
+		found := false
+		for _, item := range catalog {
+			switch item.ID {
+			case "wireless.timeline.live":
+				t.Error("unexpected live timeline")
+			case "wireless.timeline":
+				found = true
+				props, _ := item.InputSchema["properties"].(map[string]any)
+				if item.Effect != "read" || props["since"] == nil || props["target"] == nil || props["snapshot"] != nil || props["live"] != nil {
+					t.Errorf("unexpected timeline contract %q: %v", item.Effect, props)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing timeline operation")
 		}
 	}
 }

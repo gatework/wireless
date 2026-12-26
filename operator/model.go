@@ -1,0 +1,237 @@
+package operator
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/evidence"
+	op "github.com/gatework/netops/operator"
+	"github.com/gatework/netops/operator/replay"
+
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
+)
+
+func modelOperation(s scope) op.Operation {
+	return replay.Model("wireless", "按采集批次和控制器读取终端、AP、射频、认证会话及覆盖状态。仅返回该表的证据，不合并不同批次。",
+		s.environment, s.bound, []string{"clients", "aps", "radios", "dot1x_sessions", "mac_sessions", "coverage"}, wirelessModel)
+}
+
+// Only typed values cross the operator boundary. In particular, a station
+// record is not a serializable Client or AuthSession. Both contain usernames,
+// raw vendor fields and network labels unrelated to the requested model.
+type wirelessRow struct {
+	Dimension      evidence.Dimension `json:"dimension"`
+	Status         evidence.Status    `json:"status"`
+	Source         cache.Source       `json:"source,omitempty"`
+	ObservationID  string             `json:"observation_id,omitempty"`
+	ObservedAt     time.Time          `json:"observed_at,omitzero"`
+	Facts          *int               `json:"facts,omitempty"`
+	APKey          string             `json:"ap_key,omitempty"`
+	APID           int                `json:"ap_id,omitempty"`
+	RadioID        int                `json:"radio_id,omitempty"`
+	MAC            string             `json:"mac,omitempty"`
+	IPv4           netip.Addr         `json:"ipv4,omitzero"`
+	IPv6           netip.Addr         `json:"ipv6,omitzero"`
+	Channel        int                `json:"channel,omitempty"`
+	VLAN           int                `json:"vlan,omitempty"`
+	Access         string             `json:"access,omitempty"`
+	RSSI           int                `json:"rssi,omitempty"`
+	APState        string             `json:"ap_state,omitempty"`
+	RadioUp        *bool              `json:"radio_up,omitempty"`
+	Band           string             `json:"band,omitempty"`
+	UsagePercent   *int               `json:"usage_percent,omitempty"`
+	Authenticator  wireless.AuthKind  `json:"authenticator,omitempty"`
+	InitialVLAN    int                `json:"initial_vlan,omitempty"`
+	AuthorizedVLAN int                `json:"authorized_vlan,omitempty"`
+}
+
+func wirelessModel(ctx context.Context, req replay.Request) (replay.Page[wirelessRow], error) {
+	var page replay.Page[wirelessRow]
+	if err := ctx.Err(); err != nil {
+		return page, err
+	}
+	profile, ok := controller.Lookup(req.Member.Device.Platform)
+	if !ok {
+		page.Gaps = []string{"unsupported_controller"}
+		return page, nil
+	}
+	if req.Table == "coverage" {
+		return wirelessCoverage(ctx, req, profile)
+	}
+	dim := evidence.Dimension(req.Table)
+	if req.Table == "aps" || req.Table == "radios" {
+		dim = wireless.DimensionAccessPoints
+	}
+	snap, base, gaps, err := decodeTable(ctx, req, profile, dim)
+	if err != nil {
+		return page, err
+	}
+	page.Gaps = gaps
+	if base.ObservationID != "" {
+		page.Evidence = []string{base.ObservationID}
+	}
+	if snap == nil || !base.Status.Complete() {
+		return page, nil
+	}
+	base.Facts = nil
+	err = projectRows(ctx, req, snap, base, &page)
+	if err != nil {
+		return replay.Page[wirelessRow]{}, err
+	}
+	return page, nil
+}
+
+func wirelessCoverage(ctx context.Context, req replay.Request, profile controller.Profile) (replay.Page[wirelessRow], error) {
+	var rows []wirelessRow
+	var gaps []string
+	for _, dim := range []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionDot1X, wireless.DimensionMAC} {
+		_, row, missing, err := decodeTable(ctx, req, profile, dim)
+		if err != nil {
+			return replay.Page[wirelessRow]{}, err
+		}
+		rows = append(rows, row)
+		if len(missing) > 0 {
+			gaps = append(gaps, "incomplete_"+string(dim))
+		}
+	}
+	page := replay.Paginate(req, rows)
+	page.Gaps = gaps
+	for _, row := range page.Rows {
+		if row.ObservationID != "" {
+			page.Evidence = append(page.Evidence, row.ObservationID)
+		}
+	}
+	return page, nil
+}
+
+// Decode only one verified table. The authentication and association clocks
+// are independent even when the controller returned them in the same sweep.
+func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, dim evidence.Dimension) (*wireless.Snapshot, wirelessRow, []string, error) {
+	row := wirelessRow{Dimension: dim, Status: evidence.StatusNotRequested}
+	commands := p.CollectCommands(dim)
+	if len(commands) != 1 {
+		return nil, row, []string{"unknown_dimension"}, nil
+	}
+	var source cache.Source
+	for _, d := range req.Member.Receipt.Dimensions {
+		if d.Dimension != dim {
+			continue
+		}
+		if source != "" || !d.MatchesCommand(commands[0]) {
+			row.Status = evidence.StatusFailed
+			return nil, row, []string{"invalid_dimension_receipt"}, nil
+		}
+		row.Status, source = d.Status, d.Source
+	}
+	if source == "" {
+		return nil, row, []string{"dimension_not_requested"}, nil
+	}
+	c, refs, gaps := req.Select(commands)
+	if len(gaps) > 0 || len(refs) != 1 || len(c.Outputs) != 1 {
+		if row.Status.Complete() {
+			row.Status = evidence.StatusFailed
+		}
+		if len(gaps) == 0 {
+			gaps = []string{"missing_observation"}
+		}
+		return nil, row, gaps, nil
+	}
+	row.ObservedAt, row.ObservationID, row.Source = c.Outputs[0].RecordedAt, refs[0], source
+	if !row.Status.Complete() {
+		return nil, row, []string{"incomplete_dimension"}, nil
+	}
+	snap, err := p.DecodeContext(ctx, c)
+	if err != nil {
+		return nil, row, nil, err
+	}
+	status, n, issues := snap.Observed(dim)
+	row.Status, row.Facts = status, &n
+	if snap.AmbiguousIdentity(dim) {
+		row.Status = evidence.StatusPartial
+		return nil, row, []string{"ambiguous_identity"}, nil
+	}
+	if !status.Complete() {
+		return nil, row, []string{"incomplete_decode"}, nil
+	}
+	// The decoder tolerates small changes while the controller prints a
+	// live table. Preserve those observations without claiming an exact count.
+	if len(issues) > 0 {
+		return snap, row, []string{"decode_warning"}, ctx.Err()
+	}
+	return snap, row, nil, ctx.Err()
+}
+
+func apIdentity(device, name string) string {
+	if name == "" {
+		return ""
+	}
+	return string(evidence.NewHasher("wireless/ap/v1").String("controller", device).String("name", name).Sum())
+}
+
+func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
+	switch req.Table {
+	case "clients":
+		for _, c := range s.Clients.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := base
+			row.APKey, row.APID, row.RadioID = apIdentity(req.DeviceKey, c.APName), c.APID, c.RadioID
+			row.MAC, row.IPv4, row.IPv6 = c.MAC.String(), wireless.AssociationAddress(c.IPv4, 32), wireless.AssociationAddress(c.IPv6, 128)
+			row.Channel, row.VLAN, row.Access, row.RSSI = c.Channel, c.VLAN, c.Access().String(), c.RSSI
+			page.Add(req, row)
+		}
+	case "aps", "radios":
+		return projectAPs(ctx, req, s, base, page)
+	case "dot1x_sessions", "mac_sessions":
+		sessions := s.Dot1X.Facts
+		if req.Table == "mac_sessions" {
+			sessions = s.MAC.Facts
+		}
+		for _, a := range sessions {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := base
+			row.APKey, row.RadioID = apIdentity(req.DeviceKey, a.APName), a.RadioID
+			row.MAC, row.IPv4, row.IPv6 = a.MAC.String(), wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
+			row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = a.Kind, a.InitialVLAN, a.AuthorizedVLAN
+			page.Add(req, row)
+		}
+	}
+	return ctx.Err()
+}
+
+func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
+	for _, ap := range s.AccessPoints.Facts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		row := base
+		row.APKey, row.APID = apIdentity(req.DeviceKey, ap.Name), ap.ID
+		if !ap.MAC.IsZero() {
+			row.MAC = ap.MAC.String()
+		}
+		if req.Table == "aps" {
+			row.IPv4, row.IPv6 = wireless.AssociationAddress(ap.IP, 32), wireless.AssociationAddress(ap.IP, 128)
+			row.APState = "unknown"
+			if ap.State == wireless.APRun || ap.State == wireless.APIdle {
+				row.APState = string(ap.State)
+			}
+			page.Add(req, row)
+			continue
+		}
+		for _, radio := range ap.Radios {
+			r := row
+			r.RadioID, r.RadioUp, r.Band, r.Channel = radio.ID, &radio.Up, radio.Band().String(), radio.Channel
+			if radio.Measured() {
+				r.UsagePercent = &radio.Usage
+			}
+			page.Add(req, r)
+		}
+	}
+	return ctx.Err()
+}

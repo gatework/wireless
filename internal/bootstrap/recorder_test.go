@@ -1,7 +1,5 @@
-//go:build !netops_next
-
 package bootstrap_test
 
-import "github.com/gatework/expect/record"
+import "github.com/gatework/netops/store/recording"
 
-var errRecordingConfig = record.ErrConfig
+var errRecordingConfig = recording.ErrConfig

@@ -1,11 +1,12 @@
 package wireless
 
 import (
-	"encoding/hex"
 	"errors"
 	"strings"
 
 	"golang.org/x/text/width"
+
+	"github.com/gatework/netops/iface"
 )
 
 // ErrInvalidMAC reports text that is not a 48-bit MAC address.
@@ -25,25 +26,15 @@ func ParseMAC(text string) (MAC, error) {
 	if !ok || len(digits) != 12 {
 		return MAC{}, ErrInvalidMAC
 	}
-	var m MAC
-	if _, err := hex.Decode(m[:], []byte(digits)); err != nil {
+	mac, ok := iface.ParseMAC(digits)
+	if !ok {
 		return MAC{}, ErrInvalidMAC
 	}
-	return m, nil
+	return MAC(mac), nil
 }
 
 // String returns the canonical lowercase colon form "aa:bb:cc:dd:ee:ff".
-func (m MAC) String() string {
-	var b strings.Builder
-	b.Grow(17)
-	for i, octet := range m {
-		if i > 0 {
-			b.WriteByte(':')
-		}
-		b.WriteString(hex.EncodeToString([]byte{octet}))
-	}
-	return b.String()
-}
+func (m MAC) String() string { return iface.MAC(m).String() }
 
 // H3C returns the Comware form "aabb-ccdd-eeff" used in device commands.
 func (m MAC) H3C() string {
@@ -52,7 +43,7 @@ func (m MAC) H3C() string {
 }
 
 // Hex returns the twelve lowercase hex digits without separators.
-func (m MAC) Hex() string { return hex.EncodeToString(m[:]) }
+func (m MAC) Hex() string { return iface.MAC(m).Hex() }
 
 // IsZero reports whether m is the all-zero address.
 func (m MAC) IsZero() bool { return m == MAC{} }

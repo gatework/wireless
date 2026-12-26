@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,11 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/gatework/netops/bootstrap"
+	op "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/artifact"
 	"github.com/gatework/wireless/internal/cli"
 )
@@ -165,15 +164,7 @@ func (c *invocation) targets(args map[string]any) error {
 }
 
 func (c *invocation) run(ctx context.Context, args []string, out, errOut io.Writer) int {
-	i := slices.Index(args, "--")
-	if i < 0 {
-		i = len(args)
-	}
-	args = slices.Insert(args, i, c.flags...)
-	if len(c.operands) > 0 {
-		args = append(args, "--")
-		args = append(args, c.operands...)
-	}
+	args = op.NativeArguments(args, c.flags, c.operands)
 	return cli.RunOperatorEnvironment(ctx, c.environment, args, out, errOut)
 }
 
@@ -189,21 +180,7 @@ func (c *invocation) finish(ctx context.Context, doc map[string]any) (map[string
 		}
 		doc["artifacts"], ref = files, name
 	}
-	body, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range [][2]string{{filepath.Join(c.files.WorkDir(), "out"), ref}, {filepath.Join(c.files.WorkDir(), "in") + string(filepath.Separator), ""}} {
-		from, to := strconv.Quote(p[0]), strconv.Quote(p[1])
-		body = bytes.ReplaceAll(body, []byte(from[1:len(from)-1]), []byte(to[1:len(to)-1]))
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	var projected map[string]any
-	if err := dec.Decode(&projected); err != nil {
-		return nil, err
-	}
-	return projected, nil
+	return op.ArtifactReceipt(doc, c.files.WorkDir(), ref)
 }
 
 // CollectionExport.Finish records the terminal report after saving attested captures.

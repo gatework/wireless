@@ -15,9 +15,11 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/associations"
+	"github.com/gatework/wireless/operator"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -31,11 +33,14 @@ func observed(t *testing.T, run string, dev device.Device, ap string, at time.Ti
 			t.Fatal(err)
 		}
 		out := capture.Output{Command: item.command, RecordedAt: at, Raw: strings.ReplaceAll(string(raw), "AP-1F-01", ap)}
+		if item.command == h3c.CommandDot1X {
+			out.RecordedAt = at.Add(-time.Second)
+		}
 		m.Capture.Outputs = append(m.Capture.Outputs, out)
 	}
 	clients := h3c.New(h3c.Options{}).Clients(t.Context(), m.Capture)
 	key := cache.DeviceKey(dev, "")
-	m.Receipt.Dimensions = []cache.DimensionReceipt{{Dimension: wireless.DimensionClients, Status: clients.Status, Source: cache.SourceCollected, ObservedAt: at}}
+	m.Receipt = ops.Receipt(dev, h3c.New(h3c.Options{}), []evidence.Dimension{wireless.DimensionClients, wireless.DimensionDot1X}, m.Capture, cache.SourceCollected, nil)
 	for _, s := range clients.Facts {
 		if s.APName != ap {
 			continue
@@ -90,6 +95,10 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 		if s.IPv4.String() != "192.0.2.10" || s.VLAN != 100 || len(s.Sessions) != 1 || s.Sessions[0].AuthorizedVLAN != 120 || s.Sessions[0].APName != c.AP {
 			t.Fatal(s)
 		}
+		auth := s.Sessions[0]
+		if auth.ObservationID != environment.ObservationID("first", c.DeviceKey, 1) || !auth.ObservedAt.Equal(at.Add(-time.Second)) {
+			t.Fatalf("authentication inherited client evidence: %+v", auth)
+		}
 	}
 	west, err := device.ParseSelector("site=west")
 	if err != nil {
@@ -99,6 +108,16 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 	if err != nil || len(r.Candidates) != 1 || r.Candidates[0].AP != "AP-A" || len(r.Controllers) != 2 || r.Controllers[0].InventoryBasis != "collection" {
 		t.Fatalf("wrong pinned selection: %+v %v", r, err)
 	}
+	req := operator.AssociationRequest{DBPath: path, CollectionID: "first", Subject: "192.0.2.10"}
+	diag, err := operator.DiagnoseStation(ctx, req)
+	if err != nil || diag.Complete || len(diag.Reports) != 0 || len(diag.Associations.Candidates) != 2 {
+		t.Fatal("ambiguous station selected", diag, err)
+	}
+	req.CollectionID = "second"
+	diag, err = operator.DiagnoseStation(ctx, req)
+	if err != nil || diag.Complete || len(diag.Reports) != 1 || len(diag.Reasons) == 0 || diag.Reports[0].Controller.Host != dev.Mgmt.String() {
+		t.Fatal("missing partial diagnosis", diag, err)
+	}
 	public := filepath.Join(dir, "public.sqlite")
 	if err := environment.Export(ctx, path, public, false); err != nil {
 		t.Fatal(err)
@@ -106,6 +125,11 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 	r, err = associations.Read(ctx, public, "first", "192.0.2.10", device.Selector{})
 	if err != nil || len(r.Candidates) != 2 || len(r.Candidates[0].Stations) != 0 || r.Controllers[0].InventoryBasis != "identity_only" {
 		t.Fatalf("public replay %+v, %v", r, err)
+	}
+	req.DBPath = public
+	diag, err = operator.DiagnoseStation(ctx, req)
+	if err != nil || diag.Complete || len(diag.Reports) != 0 {
+		t.Fatal("public location became private diagnosis", diag, err)
 	}
 	north, err := device.ParseSelector("site=north")
 	if err != nil {

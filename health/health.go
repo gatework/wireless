@@ -18,6 +18,8 @@ import (
 // Controller is the model one rule run sees: one controller's snapshot and
 // the fleet index for cross-controller checks.
 type Controller struct {
+	hardware map[string]assess.SubjectPart
+	observed observations
 	Snapshot *wireless.Snapshot
 	Index    *wireless.Index
 	// Quality and Roaming are the models the RF rules apply.
@@ -39,9 +41,10 @@ func (c Controller) client(m wireless.MAC) assess.Subject {
 
 // Inspector runs the fleet health catalog.
 type Inspector struct {
-	engine  *assess.Engine[Controller]
-	quality quality.Profile
-	roaming roam.Params
+	policies map[assess.RuleID]string
+	engine   *assess.Engine[Controller]
+	quality  quality.Profile
+	roaming  roam.Params
 }
 
 // Options are the models the inspector's RF rules use.
@@ -64,7 +67,11 @@ func New(policy assess.Policy, verify assess.VerifyCommands, o Options) (*Inspec
 	if err != nil {
 		return nil, fmt.Errorf("health: %w", err)
 	}
-	return &Inspector{engine: engine, quality: o.Quality.Clone(), roaming: o.Roaming}, nil
+	policies, err := policyIdentities(catalog, policy, o)
+	if err != nil {
+		return nil, err
+	}
+	return &Inspector{engine: engine, policies: policies, quality: o.Quality.Clone(), roaming: o.Roaming}, nil
 }
 
 // Catalog returns the rule catalog.
@@ -84,6 +91,7 @@ type Report struct {
 
 // ControllerReport is one controller's assessment.
 type ControllerReport struct {
+	observed   observations
 	Controller wireless.Controller `json:"controller"`
 	Assessment assess.Assessment   `json:"assessment"`
 }
@@ -118,6 +126,16 @@ func (r Report) Findings() []assess.Finding {
 // its own rules, so one partial controller does not silence the others.
 // tracks is the analyzed sighting history; nil skips the roaming rules.
 func (in *Inspector) Run(ctx context.Context, ix *wireless.Index, tracks []roam.Track) (Report, error) {
+	return in.run(ctx, ix, tracks, false)
+}
+
+// RunCollected assesses one immutable controller sweep. It retains the subjects
+// that the rules actually evaluated and does not merge unrelated roaming history.
+func (in *Inspector) RunCollected(ctx context.Context, ix *wireless.Index) (Report, error) {
+	return in.run(ctx, ix, nil, true)
+}
+
+func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.Track, collect bool) (Report, error) {
 	var r Report
 	for _, s := range ix.Snapshots() {
 		cov := s.Coverage().With(DimensionRoaming, evidence.StatusNotRequested)
@@ -125,8 +143,13 @@ func (in *Inspector) Run(ctx context.Context, ix *wireless.Index, tracks []roam.
 			cov = cov.With(DimensionRoaming, evidence.StatusComplete)
 		}
 		model := Controller{Snapshot: s, Index: ix, Quality: in.quality, Roaming: in.roaming, Tracks: tracks}
+		if collect {
+			model.observed = in.observations()
+			model.hardware = apHardware(s)
+		}
 		a, err := in.engine.Run(ctx, model, cov)
-		r.Controllers = append(r.Controllers, ControllerReport{Controller: s.Controller, Assessment: a})
+		model.complete(a)
+		r.Controllers = append(r.Controllers, ControllerReport{Controller: s.Controller, Assessment: a, observed: model.observed})
 		if err != nil {
 			return r, fmt.Errorf("health: %w", err)
 		}

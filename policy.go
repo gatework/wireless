@@ -84,10 +84,14 @@ func (c *Configuration) PolicyFor(group, model, ap string, radio int) RadioPolic
 }
 
 func (c *Configuration) groupOf(ap string) string {
+	var found string
 	for name, g := range c.Groups {
 		if slices.Contains(g.APs, ap) {
-			return name
+			if found != "" {
+				return ""
+			}
+			found = name
 		}
 	}
-	return ""
+	return found
 }

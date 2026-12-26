@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/observation"
 )
 
 func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg *bootstrap.Config, c environment.Collection, spool *environment.CaptureSpool, res *workflow.Collected) error {
@@ -27,13 +29,31 @@ func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	c.Finished = a.env.Now()
-	vendor := cfg.Vendor()
-	err := environment.PublishStream(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), c, spool.Members(ctx, res.Receipts, func(m *environment.Member) {
-		wirelessLocations(c.ID, m, vendor.Clients(ctx, m.Capture))
-	}))
+	err := environment.PublishStream(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), c, func(yield func(environment.Member, error) bool) {
+		for m, err := range spool.Members(ctx, res.Receipts, nil) {
+			if err == nil {
+				err = projectMember(ctx, c.ID, &m)
+			}
+			if !yield(m, err) || err != nil {
+				return
+			}
+		}
+	})
 	if err == nil {
 		res.CollectionID = c.ID
 	}
+	return err
+}
+
+func projectMember(ctx context.Context, id string, m *environment.Member) error {
+	c := m.Capture
+	c.Host = m.Device.Mgmt
+	p, clients, err := observation.ProjectClients(ctx, c)
+	if err != nil {
+		return err
+	}
+	wirelessLocations(id, m, clients)
+	m.Projection, err = json.Marshal(p)
 	return err
 }
 
@@ -51,7 +71,7 @@ func wirelessLocations(id string, m *environment.Member, clients evidence.Observ
 			loc.Subject = client.MAC.String()
 			m.Locations = append(m.Locations, loc)
 		}
-		for _, ip := range []netip.Addr{client.IPv4, client.IPv6} {
+		for _, ip := range []netip.Addr{wireless.AssociationAddress(client.IPv4, 32), wireless.AssociationAddress(client.IPv6, 128)} {
 			if ip.IsValid() {
 				loc.Subject = ip.Unmap().String()
 				m.Locations = append(m.Locations, loc)

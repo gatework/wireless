@@ -157,9 +157,13 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 		profile.EnvFile = ""
 		return environmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile, c.home), nil
 	}
-	recorder, err := c.sessionRecorder()
-	if err != nil {
-		return nil, err
+	var recorder sessionRecorder
+	if !c.disableRecording {
+		var err error
+		recorder, err = c.sessionRecorder()
+		if err != nil {
+			return nil, err
+		}
 	}
 	session := connector.Options{
 		Port:     c.SSH.Port,

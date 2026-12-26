@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -155,9 +156,11 @@ type stationRead struct {
 }
 
 type stationDevice struct {
-	vendor *h3c.Vendor
-	extra  []string
-	tracks map[wireless.MAC]savedTrack
+	vendor        *h3c.Vendor
+	extra         []string
+	liveKey       string
+	trackCommands map[string]wireless.MAC
+	tracks        map[wireless.MAC]savedTrack
 }
 
 type savedTrack struct {
@@ -224,16 +227,44 @@ func (a *app) readVendor(cfg *bootstrap.Config) workflow.Vendor {
 }
 
 func (r *stationRead) DecodeContext(ctx context.Context, c capture.Capture) (*wireless.Snapshot, error) {
-	return r.device(c.Host).vendor.DecodeContext(ctx, c)
+	d := r.device(c.Host)
+	snap, err := d.vendor.DecodeContext(ctx, c)
+	if err != nil || d.liveKey == "" || d.liveKey != c.DeviceKey || len(d.trackCommands) == 0 || d.tracks != nil {
+		return snap, err
+	}
+	// Only read tracks from the capture returned by the checked probe stages.
+	d.tracks = make(map[wireless.MAC]savedTrack)
+	for cmd, mac := range d.trackCommands {
+		if o, ok := c.Output(cmd); ok {
+			d.saveTrack(ctx, mac, o)
+		}
+	}
+	r.remember(c.Host, d)
+	return snap, ctx.Err()
 }
 
 func (r *stationRead) ProbeCommands(dev device.Device, dims []evidence.Dimension) []string {
 	d := r.device(dev.Mgmt)
+	if d.liveKey != "" && d.liveKey != cache.DeviceKey(dev, dev.Labels["view"]) {
+		return r.point.ProbeCommands(dev, dims)
+	}
 	cmds := d.vendor.ProbeCommands(dev, dims)
 	if slices.Contains(dims, wireless.DimensionClients) {
 		cmds = append(cmds, d.extra...)
 	}
 	return cmds
+}
+
+var _ ops.OptionalProbes = (*stationRead)(nil)
+
+// OptionalCommands schedules a separate, identity-checked read on the same
+// session. A cached radio listing must never initiate a live follow-up.
+func (r *stationRead) OptionalCommands(dev device.Device) []string {
+	d := r.device(dev.Mgmt)
+	if d.liveKey == "" || d.liveKey != cache.DeviceKey(dev, dev.Labels["view"]) {
+		return nil
+	}
+	return slices.Clone(d.extra)
 }
 
 func (r *stationRead) device(host netip.Addr) stationDevice {
@@ -382,7 +413,9 @@ type stationSession struct {
 }
 
 func (s stationSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
-	c, err := s.Session.Collect(ctx, commands)
+	// Return exactly this stage's outputs. NetOps validates the first stage
+	// before asking OptionalCommands for the controller-specific follow-up.
+	c, err := ops.RunProbes(ctx, s.Session, s.dev, []ops.ProbeStage{{Dimension: wireless.DimensionClients, Commands: commands}})
 	if err != nil {
 		return c, err
 	}
@@ -390,29 +423,17 @@ func (s stationSession) Collect(ctx context.Context, commands []string) (capture
 	if _, ok := c.Answer(d.vendor.CollectCommands(wireless.DimensionClients)[0]); !ok {
 		return c, nil
 	}
-	d.extra, d.tracks = nil, make(map[wireless.MAC]savedTrack)
-	var stations []wireless.MAC
-	d.vendor = d.vendor.WithCaptureLocation(ctx, c)
+	d = stationDevice{vendor: d.vendor.WithCaptureLocation(ctx, c), liveKey: c.DeviceKey, trackCommands: make(map[string]wireless.MAC)}
 	for _, client := range s.read.matched(ctx, d.vendor, c) {
 		if cmd := s.read.radioProbe(d.vendor, client); cmd != "" {
 			d.extra = append(d.extra, cmd)
 		}
 		if s.read.history {
-			d.extra = append(d.extra, h3c.RoamTrackCommand(client.MAC))
-			stations = append(stations, client.MAC)
-		}
-	}
-	pending := slices.DeleteFunc(slices.Clone(d.extra), func(cmd string) bool {
-		_, seen := c.Output(cmd)
-		return seen
-	})
-	follow, err := ops.RunProbes(ctx, s.Session, s.dev, []ops.ProbeStage{{Dimension: wireless.DimensionClients, Commands: pending}})
-	c.Outputs = append(c.Outputs, follow.Outputs...)
-	for _, mac := range stations {
-		if o, ok := c.Output(h3c.RoamTrackCommand(mac)); ok {
-			d.saveTrack(ctx, mac, o)
+			cmd := h3c.RoamTrackCommand(client.MAC)
+			d.extra = append(d.extra, cmd)
+			d.trackCommands[cmd] = client.MAC
 		}
 	}
 	s.read.remember(s.dev.Mgmt, d)
-	return c, err
+	return c, ctx.Err()
 }

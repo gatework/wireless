@@ -112,6 +112,9 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	for _, ap := range order {
 		t := per[ap]
 		pct := float64(t.poor) * 100 / float64(t.total)
+		if t.total >= in.Params.Integer("min_clients") {
+			in.Model.evaluated(RulePoorQualityShare, in.Model.ap(ap))
+		}
 		if t.total < in.Params.Integer("min_clients") || pct < in.Params.Number("share_percent") {
 			continue
 		}
@@ -168,6 +171,9 @@ func denseChannels(in assess.Input[Controller]) []assess.Finding {
 			if n > count || n == count && ch < busiest {
 				busiest, count = ch, n
 			}
+		}
+		if total >= in.Params.Integer("min_radios") {
+			in.Model.evaluated(RuleCochannel, in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String()))
 		}
 		if total >= in.Params.Integer("min_radios") && float64(count)*100/float64(total) >= in.Params.Number("share_percent") {
 			out = append(out, assess.Finding{Subject: in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String()),
@@ -229,6 +235,7 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 		if t == nil || !dualBand(ap) || t.total < in.Params.Integer("min_clients") {
 			continue
 		}
+		in.Model.evaluated(RuleBandImbalance, in.Model.ap(ap.Name))
 		if pct := float64(t.low) * 100 / float64(t.total); pct >= in.Params.Number("share_percent") {
 			detail := fmt.Sprintf(detailBand, t.low, t.total)
 			if !navigation {

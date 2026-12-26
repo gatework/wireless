@@ -5,11 +5,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gatework/netops/parse"
+	"github.com/gatework/netparse/comware"
 	"github.com/gatework/wireless"
 )
 
 var (
-	radioLine     = regexp.MustCompile(`^radio (\d+)$`)
 	rejectRSSI    = regexp.MustCompile(`^option client reject enable rssi (\d+)`)
 	antiSticky    = regexp.MustCompile(`^sacp anti-sticky enable(?: rssi (\d+))?(?: interval (\d+))?`)
 	roamNavigate  = regexp.MustCompile(`^option roam-navigation enable rssi (\d+)`)
@@ -18,74 +19,37 @@ var (
 	channelNumber = regexp.MustCompile(`^channel (\d+)$`)
 )
 
-// apGroup reads "wlan ap-group NAME":
-//
-//	wlan ap-group g
-//	 ap AP-1
-//	 ap-model WA6338-HI
-//	  radio 1
-//	   option client reject enable rssi 20
-//	   sacp anti-sticky enable interval 2
-func apGroup(name string, s section) wireless.APGroup {
-	g := wireless.APGroup{Name: name, Models: map[string]map[int]wireless.RadioPolicy{}}
-	model, radio, modelIndent, radioIndent := "", 0, -1, -1
-	for i, l := range s.lines {
-		indent := s.indents[i]
-		if indent <= modelIndent {
-			model = ""
+// applyProfile interprets only wireless policy. The shared Comware decoder
+// owns AP, model and radio view boundaries for all consumers.
+func applyProfile(cfg *wireless.Configuration, c *parse.Content, p comware.Profile) {
+	if p.Group != "" {
+		g := wireless.APGroup{Name: p.Group, APs: p.APs, Models: map[string]map[int]wireless.RadioPolicy{}}
+		for _, m := range p.Models {
+			g.Models[m] = map[int]wireless.RadioPolicy{}
 		}
-		if indent <= radioIndent {
-			radio = 0
+		for _, r := range p.Radios {
+			applyRadio(c, g.Models[r.Model], r)
 		}
-		switch {
-		case strings.HasPrefix(l, "ap-model "):
-			model, radio, modelIndent = strings.TrimSpace(strings.TrimPrefix(l, "ap-model ")), 0, indent
-			if g.Models[model] == nil {
-				g.Models[model] = map[int]wireless.RadioPolicy{}
-			}
-		case strings.HasPrefix(l, "ap ") && model == "":
-			g.APs = append(g.APs, strings.TrimSpace(strings.TrimPrefix(l, "ap ")))
-			model, radio = "", 0
-		case model != "" && indent > modelIndent:
-			if m := radioLine.FindStringSubmatch(l); m != nil {
-				radio, _ = strconv.Atoi(m[1])
-				radioIndent = indent
-				continue
-			}
-			if radio != 0 {
-				p := g.Models[model][radio]
-				radioSetting(&p, l)
-				g.Models[model][radio] = p
-			}
-		}
+		cfg.Groups[p.Group] = g
+		return
 	}
-	return g
+	a := wireless.APConfig{Name: p.AP, Model: p.Model, Radios: map[int]wireless.RadioPolicy{}}
+	for _, r := range p.Radios {
+		applyRadio(c, a.Radios, r)
+	}
+	cfg.APs[a.Name] = a
 }
 
-// apConfig reads "wlan ap NAME model MODEL" and its per-radio overrides.
-func apConfig(header string, s section) wireless.APConfig {
-	fields := strings.Fields(header)
-	a := wireless.APConfig{Name: fields[0], Radios: map[int]wireless.RadioPolicy{}}
-	if len(fields) >= 3 && fields[1] == "model" {
-		a.Model = fields[2]
-	}
-	radio, radioIndent := 0, -1
-	for i, l := range s.lines {
-		indent := s.indents[i]
-		if m := radioLine.FindStringSubmatch(l); m != nil {
-			radio, _ = strconv.Atoi(m[1])
-			radioIndent = indent
-			continue
+func applyRadio(c *parse.Content, policies map[int]wireless.RadioPolicy, r comware.Radio) {
+	policy := policies[r.Number]
+	for _, n := range r.Lines {
+		if l, ok := c.Line(n); ok && !sensitiveSetting(strings.TrimSpace(l.Text)) {
+			radioSetting(&policy, strings.TrimSpace(l.Text))
 		}
-		if radio == 0 || indent <= radioIndent {
-			radio = 0
-			continue
-		}
-		p := a.Radios[radio]
-		radioSetting(&p, l)
-		a.Radios[radio] = p
 	}
-	return a
+	if len(r.Lines) > 0 {
+		policies[r.Number] = policy
+	}
 }
 
 // radioSetting applies one radio-view line to p.

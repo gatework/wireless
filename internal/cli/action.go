@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -66,11 +65,12 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 			// Discovery can span additional controllers. The approved step
 			// envelopes retain every target, baseline and command to be delivered.
 			return operation.ReviewChange(ctx, ref, ds, "deploy", struct {
-				Environment string            `json:"environment"`
-				Snapshot    string            `json:"snapshot,omitempty"`
-				Save        bool              `json:"save"`
-				Steps       []change.Envelope `json:"steps"`
-			}{review.Selection.Environment, review.Selection.Snapshot, review.Save, review.Steps})
+				Environment string                   `json:"environment"`
+				Snapshot    string                   `json:"snapshot,omitempty"`
+				Save        bool                     `json:"save"`
+				Steps       []change.Envelope        `json:"steps"`
+				Impact      []workflow.StationImpact `json:"impact,omitempty"`
+			}{review.Selection.Environment, review.Selection.Snapshot, review.Save, review.Steps, review.Selection.Impact})
 		}
 		return a.renderPlans("show", ref, review.Plans, review.Save, review.Selection)
 	}
@@ -78,9 +78,7 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	if err != nil {
 		return err
 	}
-	if closer, ok := any(at).(io.Closer); ok {
-		defer closer.Close()
-	}
+	defer at.Close()
 	review, err := a.loadStationReview(ctx, cfg, root, at.Plan, false)
 	if err != nil {
 		return err
@@ -127,9 +125,7 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if err != nil {
 		return err
 	}
-	if closer, ok := any(at).(io.Closer); ok {
-		defer closer.Close()
-	}
+	defer at.Close()
 	index := func(ctx context.Context, status string) error {
 		return environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, status)
 	}
@@ -154,7 +150,9 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 		_ = term.Printf(a.env.Stderr, msg, rep.Previous)
 	}
 	for _, outcome := range rep.Outcomes {
-		a.changeSent = a.changeSent || outcome.Record.Sent()
+		if outcome.Record.Sent() {
+			a.delivery.Sent(at.ID)
+		}
 	}
 	result := a.finishStationChange(ctx, rep, runErr, index)
 	return errors.Join(result, a.renderAttempt("apply", rep))
@@ -218,9 +216,7 @@ func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error 
 	if err != nil {
 		return err
 	}
-	if closer, ok := any(at).(io.Closer); ok {
-		defer closer.Close()
-	}
+	defer at.Close()
 	review, err := a.loadStationReview(ctx, cfg, root, at.Plan, true)
 	if err != nil {
 		return err
@@ -295,6 +291,7 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		return err
 	}
 	selection := cfg.StationSelection(scope, inputs, targets)
+	selection.Impact = scope.Impacts(plans, targets)
 	id, err := bootstrap.SavePlans(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection)
 	if err != nil {
 		return err
@@ -425,13 +422,17 @@ func (a *app) renderPlans(schemaAction, id string, plans []*change.Plan[action.S
 	if err := term.Printf(a.env.Stdout, msgPlanTitle, len(plans)); err != nil {
 		return err
 	}
-	t := newTable(append(slices.Clone(headPlan), "逆向操作")...)
+	impacts := make(map[string]string, len(selection.Impact))
+	for _, impact := range selection.Impact {
+		impacts[impact.Step] = impactWords[impact.Association] + " · " + impactWords[impact.Expected]
+	}
+	t := newTable(append(slices.Clone(headPlan), "逆向操作", headImpact)...)
 	for _, row := range rows {
 		inverse := strings.Join(row.Rollback, " ; ")
 		if inverse == "" {
 			inverse = "不可逆"
 		}
-		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback, inverse)
+		t.add(row.Controller, row.MAC, row.Action, strings.Join(row.Commands, " ; "), row.Readback, inverse, dash(impacts[row.Step]))
 	}
 	return t.render(a.env.Stdout)
 }

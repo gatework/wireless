@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"errors"
-	"io"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -47,9 +46,7 @@ func TestStationClaimConcurrentAndReissued(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if closer, ok := any(a).(io.Closer); ok {
-			t.Cleanup(func() { _ = closer.Close() })
-		}
+		t.Cleanup(func() { _ = a.Close() })
 		return a
 	}
 	type claimResult struct {

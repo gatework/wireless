@@ -59,6 +59,7 @@ func TestStationSessionReads(t *testing.T) {
 	}{
 		{"associated", client, "", 2, []string{radio, track}},
 		{"radio rejected", client, radio, 1, []string{radio, track}},
+		{"track rejected", client, track, 2, []string{radio, track}},
 		// The driver rejects the generated radio command for this AP name.
 		// A rejected optional probe must not also block the independent track.
 		{"radio outside read policy", "MAC address: 0200-5e10-0001\nAP name: ap-tee-1\nRadio ID: 1\n", "", 1, []string{track}},
@@ -69,8 +70,25 @@ func TestStationSessionReads(t *testing.T) {
 			base := h3c.New(h3c.Options{})
 			read := &stationRead{base: base, point: base.ForStation(mac), query: q, history: true, radioLoad: true, devices: make(map[netip.Addr]stationDevice)}
 			session := &recordingSession{reject: tc.reject, answers: map[string]string{point: tc.listing, radio: client + peer, track: "Total entries: 0"}}
-			c, err := (stationSession{Session: session, read: read, dev: dev}).Collect(t.Context(), read.ProbeCommands(dev, clientDimensions))
-			c.Host = dev.Mgmt
+			scoped := stationSession{Session: session, read: read, dev: dev}
+			c, err := scoped.Collect(t.Context(), read.ProbeCommands(dev, clientDimensions))
+			if err != nil || !slices.Equal(session.commands, required) || len(c.Outputs) != len(required) {
+				t.Fatalf("first stage %q: %v", session.commands, err)
+			}
+			pending := read.OptionalCommands(dev)
+			if !slices.Equal(pending, tc.follow) {
+				t.Fatalf("follow-up plan %q, want %q", pending, tc.follow)
+			}
+			other := dev
+			other.ID = "different-controller"
+			if len(read.OptionalCommands(other)) != 0 || !slices.Equal(read.ProbeCommands(other, clientDimensions), required) {
+				t.Fatal("follow-up commands leaked to another controller at the same address")
+			}
+			if len(pending) != 0 {
+				var follow capture.Capture
+				follow, err = scoped.Collect(t.Context(), pending)
+				c.Outputs = append(c.Outputs, follow.Outputs...)
+			}
 			want := slices.Concat(required, tc.follow)
 			if (err != nil) != (tc.reject != "") || !slices.Equal(session.commands, want) {
 				t.Fatalf("sent %q, want %q: %v", session.commands, want, err)
@@ -81,6 +99,12 @@ func TestStationSessionReads(t *testing.T) {
 			decoded, err := read.DecodeContext(t.Context(), c)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if slices.Contains(tc.follow, track) {
+				got, ok := read.device(dev.Mgmt).tracks[mac]
+				if !ok || got.valid != (tc.reject != track) || got.at.IsZero() {
+					t.Fatalf("independent mobility evidence: %+v", got)
+				}
 			}
 			if got := len(decoded.Clients.Facts); got != tc.wantPeers || len(base.Decode(c).Clients.Facts) != 0 {
 				t.Fatalf("point and controller scope mixed: %d client records", got)
@@ -93,6 +117,9 @@ func TestStationSessionReads(t *testing.T) {
 			}
 			replay := &stationRead{base: base, point: base.ForStation(mac), query: q, radioLoad: true, devices: make(map[netip.Addr]stationDevice)}
 			replay.inspect(t.Context(), c)
+			if len(replay.OptionalCommands(dev)) != 0 {
+				t.Fatal("stored observations scheduled a live follow-up")
+			}
 			got := replay.ProbeCommands(dev, []evidence.Dimension{wireless.DimensionClients})
 			wantRadio := slices.Contains(tc.follow, radio)
 			if slices.Contains(got, track) || slices.Contains(got, radio) != wantRadio || !wantRadio && len(got) != 1 {

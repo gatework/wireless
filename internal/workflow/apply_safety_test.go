@@ -50,7 +50,7 @@ func TestStationSaveAndGrantBeforeDependentKick(t *testing.T) {
 			Plans: plans, Dialer: d, Renderer: v, Save: true,
 			Authorize: func(device.Device) error {
 				checks++
-				if revoke && checks > 1 {
+				if revoke && ac.saves > 0 {
 					return ops.ErrUnauthorized
 				}
 				return nil
@@ -67,14 +67,12 @@ func TestStationSaveAndGrantBeforeDependentKick(t *testing.T) {
 			t.Fatalf("unexpected dependent session, revoked=%t opens=%d outcomes=%+v, err=%v", revoke, d.opens, out, err)
 		}
 		if revoke {
-			if !errors.Is(err, ops.ErrUnauthorized) || ac.saves != 1 || checks != 2 {
+			if !errors.Is(err, ops.ErrUnauthorized) || ac.saves != 1 || checks < 2 {
 				t.Fatalf("revoked grant: %v %d saves, %d checks", err, ac.saves, checks)
 			}
 			continue
 		}
-		// The released SDK writes the verified record before Save. The
-		// next SDK finalizes it after journaling Save separately. Neither
-		// may issue further commands after the fault or claim success.
+		// An interrupted final record cannot authorize the next action.
 		if !fault.failed || out[0].Succeeded() || !out[0].Record.Sent() ||
 			ac.saves != fault.savesAtFailure || ac.saves > 1 || out[0].Saved != (ac.saves == 1) {
 			t.Fatalf("unconfirmed save: %+v, saves=%d at failure, %d after", out, fault.savesAtFailure, ac.saves)

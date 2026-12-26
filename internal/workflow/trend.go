@@ -102,6 +102,21 @@ func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[
 }
 
 func includeObservation(s *trend.Sample, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt, seen map[observationKey]bool) string {
+	n := len(dst.Outputs)
+	if reason := selectObservation(s.DeviceKey, dst, c, dim, seen); reason != "" || len(dst.Outputs) == n {
+		return reason
+	}
+	if dim.Dimension == wireless.DimensionClients {
+		s.ClientsAt = dim.ObservedAt.UTC()
+	} else {
+		s.APsAt = dim.ObservedAt.UTC()
+	}
+	return ""
+}
+
+// selectObservation admits a new sample only when every command agrees
+// with the receipt and the sample has not already been counted.
+func selectObservation(deviceKey string, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt, seen map[observationKey]bool) string {
 	if dim.Source == cache.SourceReused {
 		return ""
 	}
@@ -126,16 +141,11 @@ func includeObservation(s *trend.Sample, dst *capture.Capture, c capture.Capture
 	if !oldest.Equal(dim.ObservedAt) {
 		return "incomplete_dimension"
 	}
-	key := observationKey{s.DeviceKey, dim.Dimension, dim.ObservedAt.UTC(), evidence.DigestString(digests.String())}
+	key := observationKey{deviceKey, dim.Dimension, dim.ObservedAt.UTC(), evidence.DigestString(digests.String())}
 	if seen[key] {
 		return ""
 	}
 	seen[key] = true
 	dst.Outputs = append(dst.Outputs, outputs...)
-	if dim.Dimension == wireless.DimensionClients {
-		s.ClientsAt = key.at
-	} else {
-		s.APsAt = key.at
-	}
 	return ""
 }
