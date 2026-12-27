@@ -28,9 +28,10 @@ const (
 func (a *app) watchCommand() *cobra.Command {
 	var interval time.Duration
 	var rounds int
+	var flags collectionFlags
 	cmd := &cobra.Command{
 		Use: "watch", Short: shortWatch, Args: cobra.NoArgs,
-		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
+		Example: "  wireless watch --all --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.json && rounds <= 0 {
 				return fmt.Errorf("%w: --json requires positive --rounds", ncli.ErrUsage)
@@ -38,9 +39,17 @@ func (a *app) watchCommand() *cobra.Command {
 			if interval != 0 && !bootstrap.ValidWatchInterval(interval) {
 				return fmt.Errorf("%w: invalid --interval (minimum %s)", ncli.ErrUsage, bootstrap.MinWatchInterval)
 			}
-			return a.watch(cmd.Context(), interval, rounds)
+			dims, err := flags.resolve(a, false)
+			if err != nil {
+				return err
+			}
+			if len(flags.names) == 0 {
+				dims = nil
+			}
+			return a.watch(cmd.Context(), interval, rounds, dims, flags.parallel)
 		},
 	}
+	flags.bind(cmd)
 	cmd.Flags().DurationVar(&interval, "interval", 0, flagInterval)
 	cmd.Flags().IntVar(&rounds, "rounds", 0, flagRounds)
 	return cmd
@@ -50,7 +59,7 @@ func (a *app) watchCommand() *cobra.Command {
 // their schedules until cancelled or rounds sampling runs are done. The
 // first sampling runs at once. Runs never overlap, every run is recorded,
 // and failures go to the event log and webhook.
-func (a *app) watch(parent context.Context, interval time.Duration, rounds int) error {
+func (a *app) watch(parent context.Context, interval time.Duration, rounds int, selected []evidence.Dimension, parallel int) error {
 	cfg, err := a.config(parent)
 	if err != nil {
 		return err
@@ -70,15 +79,23 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int) 
 		return err
 	}
 	schedule := cfg.Watch
+	if len(selected) > 0 {
+		schedule.Sweep = nil
+	}
 	schedule.Interval = interval
 	log := &watchLog{History: history, events: bus, stderr: a.env.Stderr}
 	notify := ops.Notify{Publisher: log, Tool: "wireless"}
 	result, err := runWatch(parent, schedule, rounds, log, a.env.Now, func(ctx context.Context, name string) (string, error) {
-		var dims []evidence.Dimension
-		if name == jobClients {
+		dims := selected
+		if len(dims) == 0 && name == jobClients {
 			dims = []evidence.Dimension{wireless.DimensionClients}
 		}
-		res, err := a.collectNotify(ctx, dims, 0, true, notify)
+		res, err := a.collectNotify(ctx, dims, parallel, true, notify)
+		if res.CollectionID != "" {
+			log.mu.Lock()
+			log.result.CollectionID = res.CollectionID
+			log.mu.Unlock()
+		}
 		if ctx.Err() != nil {
 			err = errors.Join(ctx.Err(), err)
 		}

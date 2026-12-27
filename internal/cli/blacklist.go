@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
@@ -33,6 +34,9 @@ func (a *app) listBlacklist(ctx context.Context) error {
 	}
 	targets, err := a.targets(ctx, cfg)
 	if err != nil {
+		return err
+	}
+	if err := collection.ValidateTargets(ctx, targets); err != nil {
 		return err
 	}
 	dialer, err := cfg.Dialer(ctx)

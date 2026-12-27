@@ -118,9 +118,24 @@ type RoamEvidence struct {
 	Records     int          `json:"records"`
 }
 
+// DimensionEvidence separates publication, the last attempt and the observation
+// it can support. Fallback identifies a historical reference only.
+type DimensionEvidence struct {
+	Dimension    evidence.Dimension `json:"dimension"`
+	AttemptID    string             `json:"attempt_id"`
+	AttemptAt    time.Time          `json:"attempt_at"`
+	Status       evidence.Status    `json:"status"`
+	Source       cache.Source       `json:"source"`
+	CollectionID string             `json:"collection_id,omitempty"`
+	ObservedAt   time.Time          `json:"observed_at,omitzero"`
+	Fallback     bool               `json:"fallback"`
+}
+
 // ControllerFreshness is the freshness of one controller.
 type ControllerFreshness struct {
 	cache.Freshness
+
+	Evidence []DimensionEvidence `json:"dimension_evidence,omitempty"`
 
 	Host        string    `json:"host"`
 	DeviceKey   string    `json:"device_key"`

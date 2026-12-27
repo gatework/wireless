@@ -17,7 +17,9 @@ import (
 // A payload revision does not change the version of the outer envelope.
 func ResultVersion(id string) int {
 	switch strings.TrimSuffix(id, ".live") {
-	case "lookup", "find", "client", "ap", "auth", "conflicts", "rf", "roam", "trend", "summary", "timeline", "health", "health.collect", "block.list", "status", "collect", "collect.preview", "cache.status", "change.plan", "change.verify", "change.show", "change.apply":
+	case "collect", "collect.preview":
+		return 3
+	case "lookup", "find", "client", "ap", "auth", "conflicts", "rf", "roam", "trend", "summary", "timeline", "health", "health.collect", "block.list", "status", "cache.refresh", "watch", "cache.status", "change.plan", "change.verify", "change.show", "change.apply":
 		return 2
 	default:
 		return 1

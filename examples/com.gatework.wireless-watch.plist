@@ -9,6 +9,7 @@
   <array>
     <string>/usr/local/bin/wireless</string>
     <string>watch</string>
+    <string>--all</string>
     <string>--interval</string><string>2m</string>
   </array>
   <key>RunAtLoad</key><true/>

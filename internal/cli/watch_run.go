@@ -20,6 +20,7 @@ import (
 // Rounds and Failed retain their original meaning: terminal polling jobs.
 // A scheduled full sweep and the recording of its result are separate work.
 type watchResult struct {
+	CollectionID  string     `json:"collection_id,omitempty"`
 	Status        job.Status `json:"status"`
 	Rounds        int        `json:"rounds"`
 	Failed        int        `json:"failed"`

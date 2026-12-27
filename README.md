@@ -63,7 +63,9 @@ wireless snapshot show "$SNAPSHOT_ID" --environment lab
 wireless summary --environment lab --snapshot "$SNAPSHOT_ID"
 wireless 192.0.2.10                    # 之后：不写子命令，唯一命中直接给终端全景与结论
 wireless status                          # 配置、凭据、缓存各维度数据时间、刷新失败
-wireless collect                         # 并发采集全部控制器，写入本地缓存
+wireless collect --all                   # 并发采集授权范围内的全部控制器
+wireless collect --select id=ac1 --select id=ac2 --dimension clients --dimension access_points --dry-run --json
+wireless cache refresh --select site=hq --dimension configuration --json
 wireless collect --select site=hq --max-age 5m  # 复用五分钟内身份和完整性已核对的观测
 wireless find 192.0.2.10             # IP
 wireless find d5c7                       # MAC 片段
@@ -80,8 +82,8 @@ wireless rf --band 5g                    # 信道规划、终端质量最差的 
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless timeline 0200-5e10-0001 --since 24h --json  # 跨批次关联、认证与冲突记录
-wireless watch --interval 2m             # 持续采样，人读输出和事件记录
-wireless watch --interval 2m --rounds 3 --json  # 三轮结束后输出一份结果
+wireless watch --all --interval 2m             # 持续采样，人读输出和事件记录
+wireless watch --all --interval 2m --rounds 3 --json  # 三轮结束后输出一份结果
 wireless trend                           # 站点容量与体验，近 24 小时对比前 24 小时
 wireless trend --group-by ssid --since 6h --top 10 --json
 wireless trend --group-by ap --select id=ac1
@@ -120,9 +122,11 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 ## 缓存与刷新
 
-终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect` 再查询。要按有效期补采，可运行 `wireless cache refresh`。刷新发布新的环境批次，已发布的历史观测保持不变。
+范围、批次、历史与升级请参见[采集与证据契约](docs/collection-lifecycle.md)。
 
-`wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
+终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect --all` 再查询。按年龄复用使用 `wireless collect --select site=hq --max-age 5m`。需要忽略缓存时使用 `wireless cache refresh --select site=hq`。刷新发布新的环境批次，已发布的历史观测保持不变。
+
+`wireless watch --all` 定期采集终端列表、记录终端位置。显式指定 `--dimension` 后只采集所选维度，不执行全量 sweep。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
 ## 历史趋势和处置边界
 
@@ -130,7 +134,7 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 `health --collect` 将规则汇总和对象证据原子写入本批次。私有环境库保留对象、策略摘要、观测时间及来源。未达到采样门槛、被替换或未再次观测到的对象不能据此认定恢复。
 
-普通 `health` 可用已有快照查询。执行 `health --collect --max-age 10m` 时，若复用了终端表，跨控制器重复 MAC 检查缺少本批次的独立回执，`wireless.duplicate_mac` 会跳过并标记 `fleet_clients` 缺证，整单返回 `partial`（退出码 1）。要获取本批次的完整判重证据，请省略 `--max-age` 重新采集。
+普通 `health` 可用已有快照查询。执行 `health --collect --all --max-age 10m` 时，若复用了终端表，跨控制器重复 MAC 检查缺少本批次的独立回执，`wireless.duplicate_mac` 会跳过并标记 `fleet_clients` 缺证，整单返回 `partial`（退出码 1）。要获取本批次的完整判重证据，请省略 `--max-age` 重新采集。
 
 `change --plan` 的 `selection.impact` 与每一步绑定，记录关联状态、已知静态黑名单、可逆性与预计影响。`change --show` 复现当时证据。评估不触发额外查询，缺少完整配置时会标为待回读。执行时仍要重新授权和核对控制器状态。
 

@@ -15,14 +15,21 @@ import (
 )
 
 func modelOperation(s scope) op.Operation {
-	return replay.Model("wireless", "按采集批次和控制器读取终端、AP、射频、认证会话及覆盖状态。仅返回该表的证据，不合并不同批次。",
-		s.environment, s.bound, []string{"clients", "aps", "radios", "dot1x_sessions", "mac_sessions", "coverage"}, wirelessModel)
+	return replay.Model("wireless", "按采集批次和控制器读取终端、AP、射频、认证会话、BSS、冲突、被阻止终端、配置统计及八维覆盖。仅返回该表的证据，不合并不同批次。",
+		s.environment, s.bound, []string{"clients", "aps", "radios", "dot1x_sessions", "mac_sessions", "bss", "ip_conflicts", "blocked_macs", "configuration", "coverage"}, wirelessModel)
 }
 
 // Only typed values cross the operator boundary. In particular, a station
 // record is not a serializable Client or AuthSession. Both contain usernames,
 // raw vendor fields and network labels unrelated to the requested model.
 type wirelessRow struct {
+	BSSID          string             `json:"bssid,omitempty"`
+	Address        netip.Addr         `json:"address,omitzero"`
+	NewMAC         string             `json:"new_mac,omitempty"`
+	OldMAC         string             `json:"old_mac,omitempty"`
+	Templates      *int               `json:"template_count,omitempty"`
+	DomainCount    *int               `json:"domain_count,omitempty"`
+	APCount        *int               `json:"ap_count,omitempty"`
 	Dimension      evidence.Dimension `json:"dimension"`
 	Status         evidence.Status    `json:"status"`
 	Source         cache.Source       `json:"source,omitempty"`
@@ -87,7 +94,7 @@ func wirelessModel(ctx context.Context, req replay.Request) (replay.Page[wireles
 func wirelessCoverage(ctx context.Context, req replay.Request, profile controller.Profile) (replay.Page[wirelessRow], error) {
 	var rows []wirelessRow
 	var gaps []string
-	for _, dim := range []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionDot1X, wireless.DimensionMAC} {
+	for _, dim := range wireless.Dimensions() {
 		_, row, missing, err := decodeTable(ctx, req, profile, dim)
 		if err != nil {
 			return replay.Page[wirelessRow]{}, err
@@ -174,6 +181,39 @@ func APKey(device, name string) string {
 
 func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
 	switch req.Table {
+	case "bss":
+		for _, b := range s.BSS.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := base
+			row.APKey, row.RadioID, row.BSSID, row.VLAN = APKey(req.DeviceKey, b.APName), b.RadioID, b.BSSID.String(), b.VLAN
+			page.Add(req, row)
+		}
+	case "ip_conflicts":
+		for _, c := range s.Conflicts.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := base
+			row.Address, row.OldMAC, row.NewMAC = c.IP.WithZone(""), c.OldMAC.String(), c.NewMAC.String()
+			page.Add(req, row)
+		}
+	case "blocked_macs":
+		for _, b := range s.Blocked.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := base
+			row.MAC = b.MAC.String()
+			page.Add(req, row)
+		}
+	case "configuration":
+		for _, cfg := range s.Configuration.Facts {
+			row := base
+			row.Templates, row.DomainCount, row.APCount = new(len(cfg.Templates)), new(len(cfg.Domains)), new(len(cfg.APs))
+			page.Add(req, row)
+		}
 	case "clients":
 		for _, c := range s.Clients.Facts {
 			if err := ctx.Err(); err != nil {
@@ -188,20 +228,25 @@ func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, 
 	case "aps", "radios":
 		return projectAPs(ctx, req, s, base, page)
 	case "dot1x_sessions", "mac_sessions":
-		sessions := s.Dot1X.Facts
-		if req.Table == "mac_sessions" {
-			sessions = s.MAC.Facts
+		return projectSessions(ctx, req, s, base, page)
+	}
+	return ctx.Err()
+}
+
+func projectSessions(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
+	sessions := s.Dot1X.Facts
+	if req.Table == "mac_sessions" {
+		sessions = s.MAC.Facts
+	}
+	for _, a := range sessions {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		for _, a := range sessions {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			row := base
-			row.APKey, row.RadioID = APKey(req.DeviceKey, a.APName), a.RadioID
-			row.MAC, row.IPv4, row.IPv6 = a.MAC.String(), wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
-			row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = a.Kind, a.InitialVLAN, a.AuthorizedVLAN
-			page.Add(req, row)
-		}
+		row := base
+		row.APKey, row.RadioID = APKey(req.DeviceKey, a.APName), a.RadioID
+		row.MAC, row.IPv4, row.IPv6 = a.MAC.String(), wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
+		row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = a.Kind, a.InitialVLAN, a.AuthorizedVLAN
+		page.Add(req, row)
 	}
 	return ctx.Err()
 }

@@ -255,7 +255,7 @@ func (a *app) lookup(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	ix, err := a.stationIndex(ctx, q, !a.json, true, clientDimensions...)
+	ix, err := a.stationIndex(ctx, q, !a.json, true, wireless.StationDimensions()...)
 	if err != nil {
 		return err
 	}

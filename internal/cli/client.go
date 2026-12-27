@@ -8,19 +8,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/v2/evidence"
-
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/quality"
 )
-
-// clientDimensions supply associations and related records for station
-// lookups and panels.
-var clientDimensions = []evidence.Dimension{
-	wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC,
-	wireless.DimensionAccessPoints, wireless.DimensionConflicts, wireless.DimensionBlocked,
-}
 
 // clientReport is the JSON form of one station panel.
 type clientReport struct {
@@ -40,7 +31,7 @@ func (a *app) clientCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ix, err := a.stationIndex(cmd.Context(), q, true, true, clientDimensions...)
+			ix, err := a.stationIndex(cmd.Context(), q, true, true, wireless.StationDimensions()...)
 			if err != nil {
 				return err
 			}

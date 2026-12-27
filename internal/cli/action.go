@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/user"
 	"slices"
 	"strings"
@@ -260,7 +261,8 @@ func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error 
 	proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
 	return a.renderVerification(stationVerification{
 		Execution: at.ID, Plan: at.Plan, Steps: proofs, SavePolicy: review.SavePolicy,
-		NotChecked: len(review.Plans) - len(proofs),
+		StationEvidence: review.Selection.StationEvidence,
+		NotChecked:      len(review.Plans) - len(proofs),
 	}, ok, err)
 }
 
@@ -318,7 +320,8 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 	}
 	selection := cfg.StationSelection(scope, inputs, targets)
 	selection.Impact = scope.Impacts(plans, targets)
-	id, review, err := bootstrap.IssueStationReview(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection)
+	selection.StationEvidence = stationEvidence(a.fresh, kind)
+	id, review, err := bootstrap.IssueProtectedReview(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection, a.protectStationEvidence(cfg))
 	if err != nil {
 		return err
 	}
@@ -327,6 +330,46 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		return err
 	}
 	return a.renderPlans("plan", id, review)
+}
+
+func stationEvidence(fresh *workflow.Freshness, kind action.Kind) bootstrap.StationEvidence {
+	refs := map[string]bool{}
+	if fresh != nil {
+		for _, row := range fresh.Controllers {
+			for _, e := range row.Evidence {
+				if e.AttemptID != "" {
+					refs[e.AttemptID] = true
+				}
+				if !e.Fallback && e.CollectionID != "" {
+					refs[e.CollectionID] = true
+				}
+			}
+		}
+	}
+	dims := []evidence.Dimension{wireless.DimensionClients}
+	if kind != action.KindKick {
+		dims = append(dims, wireless.DimensionConfiguration)
+	}
+	return bootstrap.StationEvidence{Collections: slices.Sorted(maps.Keys(refs)), RefreshDimensions: dims}
+}
+
+func (a *app) protectStationEvidence(cfg *bootstrap.Config) func(context.Context, string, []string) error {
+	return func(ctx context.Context, id string, collections []string) (err error) {
+		path, err := a.historyPath(cfg)
+		if err != nil {
+			return err
+		}
+		db, err := environment.OpenWriter(ctx, path, layoutFor(a.env).EnvironmentName(cfg.Environment))
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, db.Close()) }()
+		holds := make([]environment.Hold, 0, len(collections))
+		for _, ref := range collections {
+			holds = append(holds, environment.Hold{CollectionID: ref, Kind: "wireless_plan", Owner: id})
+		}
+		return db.SetHolds(ctx, holds, true)
+	}
 }
 
 // stationAuthor names who runs the action, for the audit trail.

@@ -8,13 +8,13 @@ import (
 // Operator-facing text. All Chinese output of the command line lives here.
 
 const (
-	flagCollectPreview = "仅显示本地清单中本次采集的控制器"
+	flagCollectPreview = "预览本地控制器、采集维度、并发与复用时限，不连接设备"
 	msgPreviewPending  = "本地预览未读取 Netdisco，实际采集范围尚未确定。\n"
 	flagCollectOutput  = "导出本次采集快照的根目录"
 	msgCollectPath     = "快照目录 %s\n"
 	shortRoot          = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
 	longRoot           = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
-终端查询默认读取本地证据。需要当前数据时，添加 --live 刷新本次查询，或先运行 wireless collect。
+终端查询默认读取本地证据。需要当前数据时，添加 --live 刷新本次查询，或先运行 wireless collect --select id=ac1。
 cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
 变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`
 	rootExamples = `  wireless find alice --environment lab
@@ -38,7 +38,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	shortRoam         = "漫游分析：全网乒乓与粘滞，或单终端漫游时间线"
 	shortWatch        = "周期采集终端列表，保持缓存常热并积累漫游轨迹"
 	shortStatus       = "运行状态：配置、凭据、缓存各维度数据时间、刷新失败与轨迹"
-	shortCacheRefresh = "刷新已过有效期的数据（--all 全部刷新）"
+	shortCacheRefresh = "强制刷新选定控制器及维度，返回不可变采集批次"
 	shortCachePrune   = "清理中断写入留下的临时目录"
 	shortBlock        = "查看静态黑名单"
 	shortBlockAdd     = "为所选控制器生成静态黑名单添加计划"
@@ -72,9 +72,16 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagAll        = "将同一输入命中的所有终端 MAC 纳入计划"
 	flagTop        = "每项排名最多列出 N 条，显式指定时也限制 JSON 结果"
 	flagRounds     = "采集轮数，文本模式 0 表示直到 Ctrl-C，JSON 模式须指定正数"
-	flagRefreshAll = "忽略有效期，刷新全部维度"
-	flagDetail     = "在文本报告中逐条列出发现，默认按规则汇总"
-	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"
+
+	flagAllControllers     = "选择所有授权控制器，可结合 --exclude 排除；不可与 --select 同用"
+	msgAmbiguousCollection = "--all 与 --select 不可同时使用。cache refresh 默认强刷，请保留 --select 并移除旧的 --all"
+	msgChooseControllers   = "请用 --select 选择控制器，或用 --all 明确选择所有授权控制器"
+	msgSnapshotCollection  = "采集与 --snapshot 不可同用"
+	msgCollectionPlan      = "采集维度 %s，并发 %d，复用时限 %s\n"
+	msgPublishedBatch      = "采集批次 %s\n"
+
+	flagDetail = "在文本报告中逐条列出发现，默认按规则汇总"
+	flagFailOn = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"
 )
 
 // Table headers.
@@ -107,7 +114,7 @@ var (
 // Messages.
 const (
 	msgNotFound          = "未找到匹配 %q 的记录\n"
-	msgNoCache           = "查询范围内没有运行回显（本地目录 %s）。可用 wireless cache import DIR --environment NAME 导入，或运行 wireless collect 采集。\n"
+	msgNoCache           = "查询范围内没有运行回显（本地目录 %s）。可用 wireless cache import DIR --environment NAME 导入，或运行 wireless collect --select id=ac1 采集。\n"
 	msgNoMatch           = "--select %s 没有匹配的控制器。可选控制器为 %s\n"
 	msgImported          = "已从 %[2]s 导入 %[1]d 台控制器的数据到本地缓存 %[3]s\n"
 	msgTargetsFailed     = "读取控制器清单失败，本次只用缓存：%v\n"

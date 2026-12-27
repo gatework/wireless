@@ -16,8 +16,8 @@ func TestLive_historyOnlyTrend(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
 	all := fullSweep(t)
-	l.run(cli.ExitOK, [][]step{all}, "collect")
-	l.run(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "watch", "--rounds", "1")
+	l.run(cli.ExitOK, [][]step{all}, "collect", "--all")
+	l.run(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "watch", "--all", "--rounds", "1")
 	raw := l.run(cli.ExitIncomplete, nil, "trend", "--group-by", "ssid", "--top", "1")
 	r := decode[trend.Report](t, raw).Result
 	if len(r.Groups) != 1 || r.Current.ClientSamples != 2 || r.Current.APSamples != 1 || r.Previous.ClientSamples != 0 || r.Groups[0].Change.Weak != nil {
@@ -45,7 +45,7 @@ func TestLive_historyOnlyTrend(t *testing.T) {
 func TestTimelineReplaysOneMACWithoutDialing(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
-	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect", "--all")
 	raw := l.run(cli.ExitOK, nil, "timeline", stationMAC, "--since", "24h")
 	r := decode[workflow.StationTimeline](t, raw).Result
 	var association, auth bool

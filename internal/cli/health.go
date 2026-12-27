@@ -16,7 +16,7 @@ import (
 )
 
 func (a *app) healthCommand() *cobra.Command {
-	var detail, collect bool
+	var detail, collect, all bool
 	var maxAge time.Duration
 	var failOn string
 	cmd := &cobra.Command{
@@ -29,6 +29,13 @@ func (a *app) healthCommand() *cobra.Command {
 			}
 			if err := ncli.ValidateCollection(collect, maxAge); err != nil {
 				return err
+			}
+			if collect {
+				if err := a.checkCollectionScope(all, false); err != nil {
+					return err
+				}
+			} else if all {
+				return fmt.Errorf("%w: --all requires --collect", ncli.ErrUsage)
 			}
 			ix, source, err := a.healthIndex(cmd.Context(), collect, maxAge)
 			if err != nil {
@@ -66,6 +73,7 @@ func (a *app) healthCommand() *cobra.Command {
 		},
 	}
 	ncli.CollectionFlags(cmd.Flags(), &collect, &maxAge)
+	cmd.Flags().BoolVar(&all, "all", false, flagAllControllers)
 	cmd.Flags().BoolVar(&detail, "detail", false, flagDetail)
 	cmd.Flags().StringVar(&failOn, "fail-on", "", flagFailOn)
 	return cmd

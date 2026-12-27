@@ -33,7 +33,7 @@ func TestLive_watchPartialAndRecovery(t *testing.T) {
 		Status         job.Status
 		Rounds, Failed int
 	}
-	got := decode[result](t, l.run(cli.ExitIncomplete, [][]step{ok, bad}, "watch", "--rounds", "1")).Result
+	got := decode[result](t, l.run(cli.ExitIncomplete, [][]step{ok, bad}, "watch", "--all", "--rounds", "1")).Result
 	if got.Status != job.StatusFailed || got.Rounds != 1 || got.Failed != 1 {
 		t.Fatalf("partial batch: %+v", got)
 	}
@@ -43,7 +43,7 @@ func TestLive_watchPartialAndRecovery(t *testing.T) {
 	if len(status.Runs) != 1 || status.Runs[0].Status != job.StatusFailed || len(status.Runs[0].Codes) == 0 || status.Runs[0].Summary != "1/2 controllers complete" {
 		t.Fatalf("partial job: %+v", status)
 	}
-	got = decode[result](t, l.run(cli.ExitOK, [][]step{ok, ok}, "watch", "--rounds", "1")).Result
+	got = decode[result](t, l.run(cli.ExitOK, [][]step{ok, ok}, "watch", "--all", "--rounds", "1")).Result
 	if got.Status != job.StatusSucceeded || got.Rounds != 1 || got.Failed != 0 {
 		t.Fatalf("recovered batch: %+v", got)
 	}
@@ -52,7 +52,7 @@ func TestLive_watchPartialAndRecovery(t *testing.T) {
 func TestLive_noAuthorizedControllers(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, false)
-	l.run(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "watch", "--rounds", "1")
+	l.run(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "watch", "--all", "--rounds", "1")
 	ctx := (operator.Operation{}).WithDeviceAuthorization(t.Context(), func(string, device.Device) bool { return false })
 	for _, command := range []string{"status", "find", "trend"} {
 		args := []string{command, "--settings", l.settings, "--offline", "--json"}
@@ -89,13 +89,16 @@ func TestLive_watchPublicationFailure(t *testing.T) {
 	got := decode[struct {
 		Status job.Status
 		Failed int
-	}](t, l.run(cli.ExitIncomplete, [][]step{ok}, "watch", "--rounds", "1")).Result
+	}](t, l.run(cli.ExitIncomplete, [][]step{ok}, "watch", "--all", "--rounds", "1")).Result
 	if got.Status != job.StatusFailed || got.Failed != 1 {
 		t.Fatalf("missing failure: %+v", got)
 	}
 	cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Home: l.home, ConfigPath: l.settings, Offline: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if days, err := cfg.Sightings().Days(); err != nil || len(days) != 0 {
+		t.Fatalf("failed publication produced sightings %v, %v", days, err)
 	}
 	runs, err := cfg.RecentRuns(t.Context(), "clients")
 	if err != nil || len(runs) != 1 || len(runs[0].Codes) == 0 || runs[0].Codes[0] != failure.CodeStorage || runs[0].Summary != "1/1 controllers complete" {
@@ -104,5 +107,5 @@ func TestLive_watchPublicationFailure(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	l.run(cli.ExitOK, [][]step{ok}, "watch", "--rounds", "1")
+	l.run(cli.ExitOK, [][]step{ok}, "watch", "--all", "--rounds", "1")
 }

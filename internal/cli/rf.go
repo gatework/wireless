@@ -27,7 +27,7 @@ func (a *app) rfCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context(), wireless.DimensionAccessPoints, wireless.DimensionClients, wireless.DimensionConfiguration)
+			ix, err := a.index(cmd.Context(), wireless.RadioDimensions()...)
 			if err != nil {
 				return err
 			}

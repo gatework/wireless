@@ -415,7 +415,6 @@ func TestRun_cacheLifecycle(t *testing.T) {
 		key  string
 		want int
 	}{
-		{[]string{"cache", "refresh", "--offline"}, "devices", 1},
 		{[]string{"cache", "prune"}, "removed", 0},
 	} {
 		code, body, diag := env(append(tc.args, "--json")...)

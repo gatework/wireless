@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
@@ -32,10 +33,9 @@ import (
 var errIncomplete = errors.New("cli: incomplete")
 
 func (a *app) collectCommand() *cobra.Command {
-	var dims []string
+	var flags collectionFlags
 	var output string
 	var maxAge time.Duration
-	var parallel int
 	var quiet, dryRun bool
 	cmd := &cobra.Command{
 		Use: "collect", Short: shortCollect, Args: cobra.NoArgs,
@@ -43,23 +43,23 @@ func (a *app) collectCommand() *cobra.Command {
 			if err := ncli.ValidateCollection(true, maxAge); err != nil {
 				return err
 			}
-			selected, err := parseDimensions(dims)
+			selected, err := flags.resolve(a, dryRun)
 			if err != nil {
 				return err
 			}
 			if dryRun {
-				return a.previewCollect(cmd.Context())
+				return a.previewCollect(cmd.Context(), selected, flags.parallel, maxAge)
 			}
-			res, err := a.collect(cmd.Context(), selected, parallel, quiet, maxAge, ops.Notify{}, output)
+			res, err := a.collect(cmd.Context(), selected, flags.parallel, quiet, maxAge, ops.Notify{}, output)
 			return a.finishCollect(res, err, selected, quiet)
 		},
 	}
 	ncli.CollectionFlags(cmd.Flags(), nil, &maxAge)
-	cmd.Flags().StringArrayVar(&dims, "dimension", nil, flagDimension)
+	flags.bind(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "隐藏采集进度及成功摘要")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, flagCollectPreview)
 	cmd.Flags().StringVarP(&output, "output", "o", "", flagCollectOutput)
-	cmd.Flags().IntVar(&parallel, "parallel", 0, flagParallel)
+
 	return cmd
 }
 
@@ -85,6 +85,9 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 		if err := renderCollect(a, res); err != nil {
 			return err
 		}
+		if res.CollectionID != "" && !quiet {
+			a.printf(msgPublishedBatch, res.CollectionID)
+		}
 		if res.Path != "" {
 			a.printf(msgCollectPath, res.Path)
 		}
@@ -96,35 +99,34 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 }
 
 type collectPreview struct {
-	Targets        []device.Device `json:"targets"`
-	DynamicPending bool            `json:"dynamic_pending,omitempty"`
+	Plan           workflow.CollectionPlan `json:"plan"`
+	Targets        []device.Device         `json:"targets"`
+	DynamicPending bool                    `json:"dynamic_pending,omitempty"`
 }
 
-func (a *app) previewCollect(ctx context.Context) error {
+func (a *app) previewCollect(ctx context.Context, dims []evidence.Dimension, parallel int, maxAge time.Duration) error {
 	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
 	if err != nil {
 		return err
 	}
-	targets, err := a.targets(ctx, cfg)
-	if errors.Is(err, bootstrap.ErrNoTargets) {
-		targets = []device.Device{}
-	} else if err != nil {
+	result, err := a.collectionPlan(ctx, cfg, dims, parallel, maxAge, true)
+	if err != nil {
 		return err
 	}
-	pending := cfg.DynamicInventory()
 	if a.json {
-		if err := a.emitJSON(collectPreview{Targets: targets, DynamicPending: pending}); err != nil {
+		if err := a.emitJSON(result); err != nil {
 			return err
 		}
 	} else {
-		for _, d := range targets {
+		a.printf(msgCollectionPlan, result.Plan.Requested, result.Plan.Parallel, result.Plan.MaxAge)
+		for _, d := range result.Targets {
 			a.printf("%s\n", d.Label())
 		}
-		if pending {
+		if result.DynamicPending {
 			_ = term.Printf(a.env.Stderr, msgPreviewPending)
 		}
 	}
-	if pending {
+	if result.DynamicPending {
 		return term.WithIssue(errIncomplete, term.Issue{Code: "inventory_incomplete", Reason: "dynamic_pending"})
 	}
 	return nil
@@ -147,10 +149,11 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	if cfg.Cache.Mode == workflow.ModeOffline {
 		return workflow.Collected{}, bootstrap.ErrOffline
 	}
-	targets, err := a.targets(ctx, cfg)
+	plan, err := a.collectionPlan(ctx, cfg, dims, parallel, maxAge, false)
 	if err != nil {
 		return workflow.Collected{}, err
 	}
+	targets := plan.Targets
 	dialer, err := cfg.Dialer(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
@@ -159,27 +162,19 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	if err != nil {
 		return workflow.Collected{}, err
 	}
-	if parallel <= 0 {
-		parallel = cfg.Parallel
-	}
-	if err := nbootstrap.PrepareFileLimit(ctx, min(parallel, len(targets))); err != nil {
+	if err := nbootstrap.PrepareFileLimit(ctx, plan.Plan.Parallel); err != nil {
 		return workflow.Collected{}, err
 	}
 	req := workflow.CollectRequest{
-		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
-		MaxAge: maxAge, Refresh: refresh, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Now: a.env.Now, Notify: n,
+		Targets: targets, Dimensions: plan.Plan.Requested, Vendor: cfg.Vendor(), Dialer: dialer,
+		MaxAge: maxAge, Refresh: refresh, Store: st, Workers: plan.Plan.Parallel, Now: a.env.Now, Notify: n,
 	}
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	var export *bootstrap.CollectionExport
-	var exportErr error
 	if output != "" {
 		export, err = bootstrap.NewCollectionExport(output, layout.EnvironmentName(cfg.Environment), a.env.Now)
 		if err != nil {
 			return workflow.Collected{}, err
-		}
-		req.Export = func(ctx context.Context, c capture.Capture, r cache.Receipt) error {
-			exportErr = export.Write(ctx, c, r)
-			return exportErr
 		}
 	}
 	collection := environment.NewCollection("wireless", a.env.Now())
@@ -193,23 +188,71 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 			err = errors.Join(err, failure.Wrap(failure.CodeStorage, "discard staged captures", closeErr))
 		}
 	}()
-	if layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)) != "" {
-		stageCaptures(&req, &spool)
-	}
+	stageCaptures(&req, &spool)
 	res, err = a.runCollection(ctx, req, quiet)
+	res.Plan = plan.Plan
+	res.Publication = "not_published"
 	if export != nil {
-		if exportErr != nil || len(res.Receipts) != len(targets) {
-			return workflow.Collected{}, errors.Join(err, exportErr, errors.New("wireless: incomplete collection export"), export.Discard())
-		}
-		res.Path, exportErr = export.Finish(ctx, res)
-		if exportErr != nil {
-			return workflow.Collected{}, errors.Join(err, exportErr, export.Discard())
-		}
+		res.ExportStatus = "not_exported"
 	}
 	if writeErr := a.publishCollection(ctx, layout, cfg, collection, &spool, &res); writeErr != nil {
+		res.Publication = "failed"
 		err = errors.Join(err, failure.Wrap(failure.CodeStorage, "publish collection", writeErr))
+		if export != nil {
+			err = errors.Join(err, export.Discard())
+		}
+		return res, err
 	}
+	if res.CollectionID != "" {
+		res.Publication = "published"
+		for i := range res.Receipts {
+			res.Receipts[i].BatchStored = true
+		}
+	}
+	err = errors.Join(err, projectCollection(ctx, cfg, &spool, export, len(targets), &res))
 	return res, err
+}
+
+func projectCollection(ctx context.Context, cfg *bootstrap.Config, spool *environment.CaptureSpool, export *bootstrap.CollectionExport, targets int, res *workflow.Collected) (err error) {
+	// The export and compatibility journal are projections. Neither can
+	// invalidate or erase an already committed collection.
+	derived, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if res.CollectionID != "" && slices.Contains(res.Plan.Requested, wireless.DimensionClients) {
+		if projectionErr := projectSightings(derived, cfg, spool, *res); projectionErr != nil {
+			res.SightingsStatus = "failed"
+			err = errors.Join(err, failure.Wrap(failure.CodeStorage, "project sightings", projectionErr))
+		} else {
+			res.SightingsStatus = "projected"
+		}
+	}
+	if export != nil {
+		if exportErr := finishExport(derived, export, spool, targets, res); exportErr != nil {
+			res.ExportStatus = "failed"
+			err = errors.Join(err, failure.Wrap(failure.CodeStorage, "export collection", errors.Join(exportErr, export.Discard())))
+		}
+	}
+	return err
+}
+
+func finishExport(ctx context.Context, export *bootstrap.CollectionExport, spool *environment.CaptureSpool, targets int, res *workflow.Collected) error {
+	if len(res.Receipts) != targets {
+		return errors.New("wireless: incomplete collection export")
+	}
+	for m, err := range spool.Members(ctx, res.Receipts, nil) {
+		if err != nil {
+			return err
+		}
+		if err := export.Write(ctx, m.Capture, m.Receipt); err != nil {
+			return err
+		}
+	}
+	res.ExportStatus = "exported"
+	path, err := export.Finish(ctx, *res)
+	if err == nil {
+		res.Path = path
+	}
+	return err
 }
 
 func (a *app) runCollection(ctx context.Context, req workflow.CollectRequest, quiet bool) (workflow.Collected, error) {
@@ -226,16 +269,12 @@ func (a *app) runCollection(ctx context.Context, req workflow.CollectRequest, qu
 }
 
 func stageCaptures(req *workflow.CollectRequest, spool *environment.CaptureSpool) {
-	original := req.Export
-	req.Export = func(ctx context.Context, c capture.Capture, r cache.Receipt) error {
+	req.Export = func(ctx context.Context, c capture.Capture, _ cache.Receipt) error {
 		if err := spool.Put(ctx, c); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return failure.Wrap(failure.CodeStorage, "stage collection", err)
-		}
-		if original != nil {
-			return original(ctx, c, r)
 		}
 		return nil
 	}
@@ -281,15 +320,21 @@ func renderCollect(a *app, res workflow.Collected) error {
 
 func parseDimensions(names []string) ([]evidence.Dimension, error) {
 	known := wireless.Dimensions()
-	out := make([]evidence.Dimension, 0, len(names))
-	for _, n := range names {
-		d := evidence.Dimension(n)
-		if !slices.Contains(known, d) {
-			return nil, fmt.Errorf("%w: unknown dimension %q", ncli.ErrUsage, n)
-		}
-		out = append(out, d)
+	policy := workflow.DefaultPolicy()
+	catalog := make([]collection.Capability, 0, len(known))
+	for _, dim := range known {
+		catalog = append(catalog, collection.Capability{ID: dim, DefaultTTL: policy.TTL[dim], SupportsLive: true})
 	}
-	return out, nil
+	var requested []evidence.Dimension
+	for _, name := range names {
+		requested = append(requested, evidence.Dimension(name))
+	}
+	resolved, err := collection.ResolveDimensions(catalog, requested)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ncli.ErrUsage, err)
+	}
+	// H3C executes in controller order, independently of the flag order.
+	return slices.DeleteFunc(known, func(d evidence.Dimension) bool { return !slices.Contains(resolved, d) }), nil
 }
 
 func sortedDims(m map[evidence.Dimension]workflow.DimensionSummary) []evidence.Dimension {

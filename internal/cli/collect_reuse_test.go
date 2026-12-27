@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
+	wireboot "github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -42,7 +44,7 @@ func TestLive_concurrentCollectionExports(t *testing.T) {
 			if i == 1 {
 				reply = oneStation(h3c.CommandClients)
 			}
-			r := decode[workflow.Collected](t, lab.run(cli.ExitOK, [][]step{session(reply)}, "collect", "--dimension", "clients", "--output", root, "--quiet")).Result
+			r := decode[workflow.Collected](t, lab.run(cli.ExitOK, [][]step{session(reply)}, "collect", "--all", "--dimension", "clients", "--output", root, "--quiet")).Result
 			if len(r.Receipts) != 1 || r.Dimensions["ac1"][wireless.DimensionClients].Facts != i {
 				t.Fatalf("run %d used another observation", i)
 			}
@@ -67,7 +69,7 @@ func TestLive_collectExportContainsChosenEvidence(t *testing.T) {
 	type result = workflow.Collected
 	read := func(code int, scripts [][]step, flags ...string) result {
 		t.Helper()
-		args := append([]string{"collect", "--dimension", string(wireless.DimensionClients), "--quiet", "--output", root}, flags...)
+		args := append([]string{"collect", "--all", "--dimension", string(wireless.DimensionClients), "--quiet", "--output", root}, flags...)
 		got := decode[result](t, l.run(code, scripts, args...)).Result
 		if filepath.Dir(got.Path) != root || len(got.Receipts) != 1 {
 			t.Fatalf("export root %q, path %q, receipts %d", root, got.Path, len(got.Receipts))
@@ -77,7 +79,7 @@ func TestLive_collectExportContainsChosenEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		var saved workflow.Collected
-		if err := json.Unmarshal(b, &saved); err != nil || len(saved.Receipts) != 1 || saved.Receipts[0].Source != got.Receipts[0].Source || saved.Receipts[0].Failure != got.Receipts[0].Failure {
+		if err := json.Unmarshal(b, &saved); err != nil || len(saved.Receipts) != 1 || got.CollectionID == "" || saved.CollectionID != got.CollectionID || !saved.Receipts[0].BatchStored || got.Publication != "published" || got.ExportStatus != "exported" || saved.Receipts[0].Source != got.Receipts[0].Source || saved.Receipts[0].Failure != got.Receipts[0].Failure {
 			t.Fatalf("manifest differs from command result: %v", err)
 		}
 		return got
@@ -118,7 +120,7 @@ func TestLive_collectMaxAgeCLI(t *testing.T) {
 	clients := session(answer(t, h3c.CommandClients, "clients.txt"))
 	collect := func(scripts [][]step, flags ...string) cache.Receipt {
 		t.Helper()
-		args := append([]string{"collect", "--dimension", string(wireless.DimensionClients), "--quiet"}, flags...)
+		args := append([]string{"collect", "--all", "--dimension", string(wireless.DimensionClients), "--quiet"}, flags...)
 		result := decode[workflow.Collected](t, l.run(cli.ExitOK, scripts, args...)).Result
 		if len(result.Receipts) != 1 || result.Dimensions[result.Receipts[0].Device.ID][wireless.DimensionClients].Facts != 2 {
 			t.Fatalf("collection: %+v", result)
@@ -137,20 +139,20 @@ func TestLive_collectMaxAgeCLI(t *testing.T) {
 	}
 	broken := append(login(), connectortest.Hangup(h3c.CommandClients+"\n"))
 	failed := decode[workflow.Collected](t, l.run(cli.ExitIncomplete, [][]step{broken},
-		"collect", "--quiet", "--dimension", string(wireless.DimensionClients), "--max-age", "1ns")).Result
+		"collect", "--all", "--quiet", "--dimension", string(wireless.DimensionClients), "--max-age", "1ns")).Result
 	if len(failed.Receipts) != 1 || failed.Receipts[0].Failure == "" || failed.Summary.Counts[batch.StateFailed] != 1 {
 		t.Fatalf("failed refresh: %+v", failed)
 	}
 	if data := failed.Dimensions[failed.Receipts[0].Device.ID][wireless.DimensionClients]; data.Facts != 0 || data.Status.Complete() {
 		t.Fatalf("failed refresh counted historical clients: %+v", data)
 	}
-	l.run(cli.ExitError, nil, "collect", "--max-age=-1s")
+	l.run(cli.ExitError, nil, "collect", "--all", "--max-age=-1s")
 }
 
 func TestLiveRefreshPublishesCurrentEvidence(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
-	first := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")).Result
+	first := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect", "--all")).Result
 	if len(first.Receipts) != 1 {
 		t.Fatal("missing original receipt")
 	}
@@ -177,7 +179,7 @@ func TestLiveRefreshPublishesCurrentEvidence(t *testing.T) {
 	}
 }
 
-func TestLiveRefreshKeepsAttemptTimeAndCacheDecisions(t *testing.T) {
+func TestLiveRefreshForcesSelectedEvidence(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
 	read := func(code int, scripts [][]step, flags ...string) workflow.ControllerFreshness {
@@ -193,15 +195,14 @@ func TestLiveRefreshKeepsAttemptTimeAndCacheDecisions(t *testing.T) {
 	if !first.Refreshed || first.Attempt == nil || first.LastAttempt.IsZero() || first.Oldest.IsZero() {
 		t.Fatalf("missing live attempt: %+v", first)
 	}
-	reused := read(cli.ExitOK, nil)
-	if reused.Refreshed || reused.Attempt != nil || !reused.LastAttempt.Equal(first.LastAttempt) ||
-		!reused.Oldest.Equal(first.Oldest) || !reused.PublishedAt.After(first.PublishedAt) || reused.Receipt.Source != cache.SourceReused {
-		t.Fatalf("reuse changed attempt: %+v", reused)
+	next := read(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "--select", "id=ac1", "--dimension", "clients")
+	if !next.Refreshed || next.Attempt == nil || !next.PublishedAt.After(first.PublishedAt) || len(next.Receipt.Dimensions) != 1 {
+		t.Fatalf("scoped refresh: %+v", next)
 	}
 	status := decode[struct {
 		Controllers []struct{ Refresh *cache.Status }
 	}](t, l.run(cli.ExitOK, nil, "status", "--offline"))
-	if len(status.Result.Controllers) != 1 || status.Result.Controllers[0].Refresh == nil || !status.Result.Controllers[0].Refresh.LastAttempt.Equal(first.LastAttempt) {
+	if len(status.Result.Controllers) != 1 || status.Result.Controllers[0].Refresh == nil || !status.Result.Controllers[0].Refresh.LastAttempt.Equal(next.LastAttempt) {
 		t.Fatalf("status moved attempt: %+v", status)
 	}
 }
@@ -213,14 +214,74 @@ func TestLiveQueryCoverage(t *testing.T) {
 	if noEvidence.Status != "failed" {
 		t.Fatalf("missing controller returned %s", noEvidence.Status)
 	}
-	l.run(cli.ExitOK, [][]step{session(plain(h3c.CommandClients, "Total number of clients: 0"))}, "collect", "--dimension", "clients")
+	l.run(cli.ExitOK, [][]step{session(plain(h3c.CommandClients, "Total number of clients: 0"))}, "collect", "--all", "--dimension", "clients")
 	partial := decode[wireless.Result](t, l.run(cli.ExitIncomplete, nil, "find", "nobody"))
 	if partial.Status != "partial" || !partial.Result.Empty() {
 		t.Fatalf("missing dimensions returned %s", partial.Status)
 	}
-	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect", "--all")
 	complete := decode[wireless.Result](t, l.run(cli.ExitOK, nil, "find", "nobody"))
 	if complete.Status != "ok" || !complete.Result.Empty() || complete.Result.Clients == nil {
 		t.Fatal("empty match lost type or status")
+	}
+}
+
+func TestProjectionFailureKeepsPublishedCollection(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, false)
+	cfg, err := wireboot.Load(t.Context(), wireboot.Options{Home: l.home, ConfigPath: l.settings, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.CacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Only the journal is broken. The verified environment remains writable.
+	if err := os.WriteFile(filepath.Join(cfg.CacheDir, "journal"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := decode[workflow.Collected](t, l.run(cli.ExitIncomplete, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))}, "collect", "--all", "--dimension", "clients")).Result
+	if r.CollectionID == "" || r.Publication != "published" || r.SightingsStatus != "failed" || len(r.Receipts) != 1 || !r.Receipts[0].BatchStored {
+		t.Fatalf("lost publication: %+v", r)
+	}
+	layout := bootstrap.Env{App: "wireless", Home: l.home}
+	name := layout.EnvironmentName(nil)
+	path, err := environment.Path(layout.DatabaseTarget(name), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.LoadMember(t.Context(), path, r.CollectionID, r.Receipts[0].DeviceKey()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewProtectsCommittedEvidence(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	r := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect", "--all")).Result
+	var doc actionDocument
+	if err := json.Unmarshal(l.run(cli.ExitOK, nil, "change", "--plan", "--action", "block", stationMAC, "--offline"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	s := doc.Result.Selection
+	if len(s.Collections) != 1 || s.Collections[0] != r.CollectionID || len(s.RefreshDimensions) != 2 {
+		t.Fatalf("missing review evidence: %+v", s)
+	}
+	path, err := environment.Path((bootstrap.Env{Home: l.home}).DataRoot(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = environment.Read(t.Context(), path, func(db *sql.DB) error {
+		var owner string
+		if err := db.QueryRowContext(t.Context(), "SELECT owner FROM private_collection_holds WHERE kind='wireless_plan' AND collection_id=?", r.CollectionID).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != doc.Result.ID {
+			t.Fatalf("wrong hold owner %q", owner)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
