@@ -26,19 +26,19 @@ python3 scripts/package.py v0.22.0-rc.1 --ref HEAD
 
 ## 服务与存储
 
-1. 先准备专用用户 `netops`、已核对的主机密钥文件和[设置](../examples/wireless.yml)。在实际生效的 SSH 配置中指定 `host_key_policy: strict` 和可读的 `known_hosts`。使用共享环境时核对环境文件中的 SSH 设置及清单。凭据文件 `/etc/wireless/.env` 归服务用户所有，权限 0600。确认没有旧进程变量覆盖它。
-2. [systemd 示例](../examples/wireless-watch.service)为新安装设置 `GATEWORK_DATA_HOME=/var/lib/wireless`，由 StateDirectory 创建 0700 目录。服务、值班 CLI 和读取该环境的 MCP 要使用相同的数据根、配置与环境名。独立模式通常写入`/var/lib/wireless/v2/default.sqlite`，指定 lab 环境则写入 `/var/lib/wireless/v2/lab.sqlite`。仅允许写入工具缓存子目录会导致环境历史发布失败。
-3. 原有部署应保留共享数据根或安排停写迁移。核对 `WIRELESS_CACHE`、自定义日志、事件文件和环境路径在服务沙箱中可写。不要让 systemd 接管其他工具拥有的目录。旧历史只用原版本只读查看，v2 使用新目录重新采集，详见[迁移说明](migration-v2.md)。快照、位置、变更证据和备份按敏感数据保护。
+1. 先准备专用用户 `netops`、已核对的主机密钥文件和[设置](../examples/wireless.yml)。在实际生效的 SSH 配置中指定 `host_key_policy: strict` 和可读的 `known_hosts`。使用共享环境时核对环境文件中的 SSH 设置及清单。凭据文件 `/var/lib/gatework/environments/lab/secrets/devices.env` 归服务用户所有，权限 0600。确认没有旧进程变量覆盖它。
+2. [systemd 示例](../examples/wireless-watch.service)使用 `GATEWORK_HOME=/var/lib/gatework` 与 `GATEWORK_ENVIRONMENT=lab`。先以服务账户初始化私有根目录，在 `environments/lab/config/environment.yml` 设置 `inventory`、`env_file: ../secrets/devices.env` 和 SSH 主机信任。数据库位于 `environments/lab/data/environment.sqlite`。
+3. 切换前停止旧版写入者并完成未决操作的人工复核。旧版证据只读保留，新版使用独立目录并重新采集。确认服务沙箱允许写入当前 Gatework 根。个人 MCP 与受控部署必须各自使用独立根目录。
 4. 同一范围只运行一个采集实例。进程内的终端采样和全量采集串行，其他进程或主机上的调度任务仍可能重叠。使用可信的本地文件系统，留出 SQLite 临时文件、采集和备份空间。位置日志的 `history_days` 不限制环境库、事件和变更日志的大小。
 
-在 macOS 上可用 [launchd 样例](../examples/com.gatework.wireless-watch.plist)。安装前将日志路径改为服务用户专有目录中的绝对路径，设置目录权限 0700。
+在 macOS 上可用 [launchd 样例](../examples/com.gatework.wireless-watch.plist)。用同一账户初始化环境，可以在根配置开启轮转文件日志。
 
 在目标 Linux 主机核对单元、设置与采集范围。下面以示例路径和清单 ID 为例，CLI 以服务用户运行。先确认没有固定快照或旧环境变量影响结果。
 
 ```sh
 systemd-analyze verify /etc/systemd/system/wireless-watch.service
-export GATEWORK_DATA_HOME=/var/lib/wireless
-settings=/etc/wireless/wireless.yml
+export GATEWORK_HOME=/var/lib/gatework GATEWORK_ENVIRONMENT=lab
+settings="$GATEWORK_HOME/environments/lab/config/wireless.yml"
 wireless settings validate "$settings"
 wireless collect --settings "$settings" --select id=ac1 --dry-run
 wireless status --settings "$settings" --offline --json
@@ -51,7 +51,7 @@ wireless status --settings "$settings" --offline --json
 确认清单、授权和设备指纹后，先在已批准的时段运行有限轮次。下面第一条会连接设备。启用长期服务前，也要把服务清单或启动参数限制在同一试点内。不要让试运行命令与服务并行。
 
 ```sh
-wireless watch --settings "$settings" --env-file /etc/wireless/.env --select id=ac1 --rounds 3 --json
+wireless watch --settings "$settings" --env-file /var/lib/gatework/environments/lab/secrets/devices.env --select id=ac1 --rounds 3 --json
 wireless status --settings "$settings" --offline --json
 wireless trend --settings "$settings" --group-by site --select id=ac1 --json
 ```

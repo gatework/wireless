@@ -473,3 +473,34 @@ func TestStatusIncludesLastFailedAttemptWithoutCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedLinkedSettingsUseRequestEnvironment(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GATEWORK_HOME", root)
+	t.Setenv("GATEWORK_ENVIRONMENT", "")
+	dir := filepath.Join(root, "environments", "lab", "config")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, body := range map[string]string{
+		"environment.yml": "inventory: inventory.yml\n",
+		"inventory.yml":   "devices: [{id: ac, mgmt: 192.0.2.1, platform: h3c_wireless}]\n",
+		"wireless.yml":    "parallel: 2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bound := range []string{"", "lab"} {
+		var out, diag bytes.Buffer
+		args := []string{"settings", "show", "--environment=lab", "--json"}
+		code := cli.RunOperatorEnvironment(t.Context(), bound, args, &out, &diag)
+		var doc struct{ Result struct{ Path string } }
+		if code != 0 || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Result.Path != filepath.Join(dir, "wireless.yml") {
+			t.Fatalf("bound %q selected %q, exit %d: %s %s", bound, doc.Result.Path, code, &out, &diag)
+		}
+	}
+	if os.Getenv("GATEWORK_ENVIRONMENT") != "" {
+		t.Fatal("operation changed process environment")
+	}
+}

@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	os.Exit(ncli.RunBoundCommandProcess(cli.OperatorCommands, cli.BindResult, run))
+	os.Exit(ncli.RunAppProcess("wireless", cli.OperatorCommands, cli.BindResult, run))
 }
 
 func run(ctx context.Context) int {

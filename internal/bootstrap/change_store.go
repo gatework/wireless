@@ -246,7 +246,7 @@ type StationReadback struct {
 
 func storedState(ctx context.Context, st *store.Store, a *journal.Attempt, step, phase string) (*action.State, error) {
 	var state action.State
-	err := st.ReadJSON(ctx, attemptFile(a, phase+"/"+store.Name(step)+".json"), 0, &state)
+	err := st.ReadJSON(ctx, attemptFile(st, a, phase+"/"+store.Name(step)+".json"), 0, &state)
 	if err != nil {
 		return nil, err
 	}
@@ -256,8 +256,8 @@ func storedState(ctx context.Context, st *store.Store, a *journal.Attempt, step,
 	return &state, nil
 }
 
-func attemptFile(a *journal.Attempt, name string) string {
-	return filepath.Join("wireless", a.ID, name)
+func attemptFile(st *store.Store, a *journal.Attempt, name string) string {
+	return filepath.Join(store.AttemptDir(st.Root(), "wireless", a.ID, "wireless"), name)
 }
 
 // ExecuteStations records the evidence around every write.
@@ -303,7 +303,7 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 		return rep, err
 	}
 	req.Recheck = rep.Previous != ""
-	if _, err := st.WriteJSON(ctx, attemptFile(a, "report.json"), rep); err != nil {
+	if _, err := st.WriteJSON(ctx, attemptFile(st, a, "report.json"), rep); err != nil {
 		return rep, err
 	}
 	req.Observed = func(ctx context.Context, p *change.Plan[action.State], s action.State, after bool) error {
@@ -311,7 +311,7 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 		if after {
 			phase = "after"
 		}
-		_, err := st.WriteJSON(ctx, attemptFile(a, phase+"/"+store.Name(p.Meta().ID)+".json"), s)
+		_, err := st.WriteJSON(ctx, attemptFile(st, a, phase+"/"+store.Name(p.Meta().ID)+".json"), s)
 		return err
 	}
 	req.Journal = func(p *change.Plan[action.State]) apply.Journal { return a.Execution(p.Meta().ID, p.Target().ID) }
@@ -325,7 +325,7 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 func persistReport(ctx context.Context, st *store.Store, a *journal.Attempt, rep AttemptReport) error {
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
 	defer cancel()
-	_, err := st.WriteJSON(persist, attemptFile(a, "report.json"), rep)
+	_, err := st.WriteJSON(persist, attemptFile(st, a, "report.json"), rep)
 	return err
 }
 
@@ -335,7 +335,7 @@ func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, revie
 	if !review.matches(a.Plan) || review.Save && review.SavePolicy != 1 {
 		return rep, action.ErrInvalid
 	}
-	err := st.ReadJSON(ctx, attemptFile(a, "report.json"), 0, &rep)
+	err := st.ReadJSON(ctx, attemptFile(st, a, "report.json"), 0, &rep)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return rep, err
 	}

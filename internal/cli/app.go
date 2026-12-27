@@ -162,6 +162,9 @@ func (a *app) root() *cobra.Command {
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			BindResult(cmd)
+			if (cmd.Flags().Changed("cache-dir") || cmd.Flags().Changed("journal")) && layoutFor(a.env).Managed() {
+				return fmt.Errorf("%w: --cache-dir 和 --journal 已停用，请用 netops settings paths --module wireless 查看托管位置", bootstrap.ErrConfig)
+			}
 			if cmd.Flags().Changed("cache-dir") && strings.TrimSpace(a.cacheDir) == "" {
 				return ncli.WithIssue(ncli.ErrUsage, "cache-dir", "invalid_value")
 			}
@@ -189,7 +192,7 @@ func (a *app) root() *cobra.Command {
 	}
 	root.Version = ncli.Version()
 	f := root.PersistentFlags()
-	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
+	f.BoolVar(&a.noSettings, "no-settings", false, "仅跳过可选模块设置，保留环境配置与凭据")
 	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
 	f.StringVar(&a.configPath, "settings", "", flagConfig)
 	f.StringVar(&a.envPath, "env-file", "", flagEnvFile)

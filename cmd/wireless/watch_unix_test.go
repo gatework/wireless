@@ -38,7 +38,14 @@ func TestWatchSIGTERM(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWatchSIGTERM$")
 	cmd.Dir = home
-	cmd.Env = []string{"WIRELESS_TEST_WATCH_CHILD=1", "HOME=" + home, "GATEWORK_DATA_HOME=" + filepath.Join(home, "data"), "GATEWORK_CONFIG_HOME=" + filepath.Join(home, "config")}
+	root := filepath.Join(home, ".gatework")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = []string{"WIRELESS_TEST_WATCH_CHILD=1", "HOME=" + home}
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	diag, err := cmd.StderrPipe()

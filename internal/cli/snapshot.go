@@ -38,9 +38,9 @@ func (a *app) wirelessSnapshot(cmd *cobra.Command, args []string, show func(*cob
 		}
 		return ncli.WriteCommandResult(cmd, []string{}, nil)
 	}
-	dir := cfg.Environment.CacheDir
+	dir := cfg.Environment.Storage().Snapshots
 	if cmd.Name() == "show" {
-		set, err := snapshot.OpenSet(ctx, dir, args[0])
+		set, err := snapshot.OpenSetAt(ctx, dir, args[0])
 		if errors.Is(err, fs.ErrNotExist) {
 			return ncli.ErrNoData
 		}
@@ -53,12 +53,12 @@ func (a *app) wirelessSnapshot(cmd *cobra.Command, args []string, show func(*cob
 		return show(cmd, args)
 	}
 	ids := []string{}
-	candidates, err := snapshot.SetIDs(dir)
+	candidates, err := snapshot.SetIDsAt(dir)
 	if err != nil {
 		return err
 	}
 	for _, id := range candidates {
-		set, err := snapshot.OpenSet(ctx, dir, id)
+		set, err := snapshot.OpenSetAt(ctx, dir, id)
 		if err != nil {
 			return err
 		}

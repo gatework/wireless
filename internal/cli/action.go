@@ -140,7 +140,7 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	}
 	defer at.Close()
 	index := func(ctx context.Context, status string) error {
-		return environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, status)
+		return environment.IndexChange(ctx, layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, status)
 	}
 	failPreflight := func(stage string, cause error) error {
 		rep, reportErr := bootstrap.FailStationPreflight(ctx, st, at, review, actor, stage)
@@ -323,7 +323,7 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		return err
 	}
 	layout := layoutFor(a.env)
-	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, "", ""); err != nil {
+	if err := environment.IndexChange(ctx, layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment), "wireless", id, "", ""); err != nil {
 		return err
 	}
 	return a.renderPlans("plan", id, review)

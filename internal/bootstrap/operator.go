@@ -28,6 +28,9 @@ func (o Options) readSettings(ctx context.Context, layout nboot.Env) (file, nboo
 			return file{}, nboot.SettingsFile{}, nil, fmt.Errorf("bootstrap: %s: %w", doc.Path, err)
 		}
 	}
+	if err := f.checkLayout(layout); err != nil {
+		return file{}, nboot.SettingsFile{}, nil, err
+	}
 	if bound := o.OperatorEnvironment; bound != "" && f.Environment != "" && f.Environment != bound {
 		f = file{}
 		doc = nboot.SettingsFile{}

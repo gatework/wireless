@@ -33,7 +33,13 @@ func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int
 // RunOperatorEnvironment pins configuration and inventory for one linked invocation.
 func RunOperatorEnvironment(ctx context.Context, network string, args []string, out, errOut io.Writer) int {
 	home, _ := os.UserHomeDir()
-	return Run(ctx, args, Env{linked: true, OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
+	environ := os.Environ()
+	if os.Getenv("GATEWORK_HOME") != "" && os.Getenv("GATEWORK_ENVIRONMENT") == "" {
+		if selected := ncli.InvocationEnvironment(OperatorCommands, args, network); selected != "" {
+			environ = append(environ, "GATEWORK_ENVIRONMENT="+selected)
+		}
+	}
+	return Run(ctx, args, Env{linked: true, OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: environ, Home: home})
 }
 
 func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root, id string, live bool) (*bootstrap.StationReview, error) {
@@ -47,7 +53,9 @@ func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root
 
 func (a *app) settingsCommand() *cobra.Command {
 	layout := nboot.Env{App: "wireless", Environ: nboot.Environ(a.env.Environ), Home: a.env.Home}
-	validate := settings.WithSnapshotIDs(bootstrap.ValidateSettings, "snapshot")
+	validate := settings.WithSnapshotIDs(func(body []byte) error {
+		return bootstrap.ValidateLayoutSettings(layout, body)
+	}, "snapshot")
 	if a.env.OperatorEnvironment == "" {
 		return settings.Command(layout, validate)
 	}
@@ -75,7 +83,7 @@ func (a *app) settingsCommand() *cobra.Command {
 		if cfg.Environment == nil {
 			return bootstrap.ErrNoTargets
 		}
-		set, err := snapshot.OpenSet(ctx, cfg.Environment.CacheDir, refs.Snapshot)
+		set, err := snapshot.OpenSetAt(ctx, cfg.Environment.Storage().Snapshots, refs.Snapshot)
 		if err != nil {
 			return err
 		}

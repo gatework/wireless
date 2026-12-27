@@ -21,13 +21,7 @@ func TestStationClaimConcurrentAndReissued(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
-	vendor := h3c.New(h3c.Options{})
-	controllers := []device.Device{{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.10"), Platform: h3c.Platform}}
-	meta := change.Meta{ID: "once", Created: time.Now().UTC()}
-	plans, err := action.Batch(meta, action.KindBlock, wireless.MAC{2, 0, 0, 0, 0, 1}, controllers, nil, vendor)
-	if err != nil {
-		t.Fatal(err)
-	}
+	vendor, plans := stationReviewFixture(t)
 	id, err := SavePlans(ctx, root, plans, false, StationSelection{})
 	if err != nil {
 		t.Fatal(err)
@@ -84,5 +78,51 @@ func TestStationClaimConcurrentAndReissued(t *testing.T) {
 	}
 	if _, err := claimStation(ctx, st, attempt(), review); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("missing claim did not fail closed: %v", err)
+	}
+}
+
+func stationReviewFixture(t *testing.T) (*h3c.Vendor, []*change.Plan[action.State]) {
+	t.Helper()
+	vendor := h3c.New(h3c.Options{})
+	controllers := []device.Device{{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.10"), Platform: h3c.Platform}}
+	meta := change.Meta{ID: "once", Created: time.Now().UTC()}
+	plans, err := action.Batch(meta, action.KindBlock, wireless.MAC{2, 0, 0, 0, 0, 1}, controllers, nil, vendor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vendor, plans
+}
+
+func TestManagedStationAttemptReport(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := filepath.Join(t.TempDir(), "environments", "lab", "data", "changes", "wireless")
+	vendor, plans := stationReviewFixture(t)
+	id, err := SavePlans(ctx, root, plans, false, StationSelection{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := LoadPlans(ctx, root, id, vendor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenExisting(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := journal.StartAttempt(ctx, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := FailStationPreflight(ctx, st, a, review, "operator", "authority"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Read(ctx, filepath.Join("attempts", a.ID, "report.json"), store.DefaultLimit); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ReadAttempt(ctx, st, a, review)
+	if err != nil || rep.Preflight == nil || rep.Preflight.Sent {
+		t.Fatalf("preflight: %+v %v", rep.Preflight, err)
 	}
 }

@@ -47,7 +47,7 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 		return nil, nil, errors.Join(collectErr, errors.New("缺少本次采集记录"))
 	}
 	layout := nboot.Env{App: "wireless", Home: a.env.Home, Environ: nboot.Environ(a.env.Environ)}
-	c := &inspectedCollection{id: result.CollectionID, root: layout.DataRoot(), name: layout.EnvironmentName(cfg.Environment), members: map[string]inspectedMember{}, partial: collectErr != nil}
+	c := &inspectedCollection{id: result.CollectionID, root: layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), name: layout.EnvironmentName(cfg.Environment), members: map[string]inspectedMember{}, partial: collectErr != nil}
 	path, err := environment.Path(c.root, c.name)
 	if err != nil {
 		return nil, nil, err

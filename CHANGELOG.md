@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## v0.23.0（2026-12-27）
+
+- 统一控制器配置、凭据、缓存和诊断路径。定位、漫游、事件和作业分开保存，重建缓存保留持久历史。
+- 受审处置在环境内保存计划、尝试和回执。文件位置变化不放宽设备写入或保存复核要求。
+
+**目录切换要求**：默认根为 `~/.gatework`，可通过 `GATEWORK_HOME` 选择全新绝对路径。先停止旧写入者并保留只读副本。用新版 NetOps CLI 执行 `netops settings migrate --from-config DIR --dry-run --json` 预览配置。重新部署凭据并重建缓存，旧记录只用原工具查看。参阅[布局和迁移步骤](https://github.com/gatework/netops/blob/v2.4.0/docs/layout-v3.md)。
+
 ## v0.22.0（2026-12-26）
 
 - 常用查询、采集、巡检与终端变更使用版本化结果。联机、预览和复核各有独立操作 ID。JSON watch 必须指定正数轮次。

@@ -73,7 +73,7 @@ func FailStationPreflight(ctx context.Context, st *store.Store, a *journal.Attem
 	if err := checkPreflight(ctx, a, review, rep); err != nil {
 		return rep, err
 	}
-	_, err := st.WriteJSON(ctx, attemptFile(a, "report.json"), rep)
+	_, err := st.WriteJSON(ctx, attemptFile(st, a, "report.json"), rep)
 	return rep, err
 }
 
