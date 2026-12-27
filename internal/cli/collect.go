@@ -187,13 +187,13 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	defer func() {
 		logCollection(ctx, ncli.OperationLogger(ctx), layout.EnvironmentName(cfg.Environment), started, res, err)
 	}()
-	var spool environment.CaptureSpool
+	spool := environment.NewCaptureSpool(layout.TempDir(layout.EnvironmentName(cfg.Environment)))
 	defer func() {
 		if closeErr := spool.Close(); closeErr != nil {
 			err = errors.Join(err, failure.Wrap(failure.CodeStorage, "discard staged captures", closeErr))
 		}
 	}()
-	if layout.DataRoot() != "" {
+	if layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)) != "" {
 		stageCaptures(&req, &spool)
 	}
 	res, err = a.runCollection(ctx, req, quiet)

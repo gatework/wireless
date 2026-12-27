@@ -24,13 +24,13 @@ import (
 )
 
 func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg *bootstrap.Config, c environment.Collection, spool *environment.CaptureSpool, res *workflow.Collected) error {
-	if layout.DataRoot() == "" || len(res.Receipts) == 0 {
+	if layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)) == "" || len(res.Receipts) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	c.Finished = a.env.Now()
-	err := environment.PublishStream(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), c, func(yield func(environment.Member, error) bool) {
+	err := environment.PublishStream(ctx, layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment), c, func(yield func(environment.Member, error) bool) {
 		for m, err := range spool.Members(ctx, res.Receipts, nil) {
 			if err == nil {
 				err = projectMember(ctx, c.ID, &m)
@@ -86,10 +86,10 @@ func wirelessLocations(id string, m *environment.Member, clients evidence.Observ
 
 func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targets []device.Device, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, bool, error) {
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
-	if layout.DataRoot() == "" {
+	if layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)) == "" {
 		return nil, workflow.Freshness{}, false, nil
 	}
-	path, err := environment.Path(layout.DataRoot(), layout.EnvironmentName(cfg.Environment))
+	path, err := environment.Path(layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment))
 	if err != nil {
 		return nil, workflow.Freshness{}, false, err
 	}

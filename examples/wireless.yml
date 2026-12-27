@@ -1,18 +1,13 @@
-# wireless.yml — copy to ~/.gatework/wireless.yml or ./wireless.yml.
-# Credentials never go here: use the 0600 .env next to this file (see
-# credentials.env.example) or the process environment.
-
-# For shared snapshots, configure ~/.gatework/environments/lab.yml and its
-# inventory, then import the controller captures with:
+# Place this file under environments/lab/config/wireless.yml.
+# Specify env_file: ../secrets/devices.env in environment.yml (0600 credentials).
+# Set the shared inventory in environment.yml and import captures with:
 #   wireless cache import ~/Documents/Snapshots/wireless --environment lab
 # Pin the returned runtime snapshot ID to replay the same observations.
-# environment: lab
 # snapshot: "<snapshot ID>"
 
 # Queries read local evidence by default. Use --live for a fresh query
 # or cache refresh to apply the configured TTLs.
 cache:
-  # dir: ~/custom-wireless-cache
   refresh: auto                  # auto | live | offline
   timeout: 45s                   # refresh budget of one query
   retry_after: 2m                # leave a failing controller alone this long
@@ -43,7 +38,7 @@ controllers:
 
 ssh:
   host_key_policy: strict        # strict | accept-new | replace (requires known_hosts)
-  # known_hosts: ~/.ssh/known_hosts
+  # known_hosts: known_hosts
   # jump_host: ops@bastion.example.com
   login_timeout: 30s
   command_timeout: 5m            # large controllers print MBs of client detail
@@ -86,13 +81,12 @@ roaming:
 history_days: 7
 
 # Optional netops assess policy for `wireless health`.
-# policy: ~/.gatework/wireless.policy.yml
+# policy: wireless.policy.yml
 
 # Optional: controllers from Netdisco (netops inventory.NetdiscoConfig).
 # Credentials come from ND_USERNAME/ND_PASSWORD or ND_API_KEY.
 # netdisco:
 #   url: https://netdisco.example.com
-#   cache_directory: ~/.cache/wireless/netdisco
 #   cache_ttl: 72h
 #   include_names: ["*-AC*"]
 

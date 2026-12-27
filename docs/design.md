@@ -135,7 +135,7 @@ H3C 的 RSSI 是相对噪声底的 dB 值，近似 SNR，因此估算信号 dBm 
 
 **数据来源**有两个：
 
-- `collect` 或 `watch` 采到 clients 后向 Wireless 本地缓存的 `journal/<UTC日期>.jsonl` 追加终端观测，保留 `history_days` 天。固定快照查询使用快照内的回显。
+- `collect` 或 `watch` 采到 clients 后向 当前环境的 `data/observations/wireless/sightings/<UTC日期>.jsonl` 追加终端观测，保留 `history_days` 天。固定快照查询使用快照内的回显。
 - `--live` 时读取 `display wlan mobility roam-track mac-address M`，即 AC 自己的漫游历史。各列按内容识别，不依赖位置；同时兼容旧版 `d:h:m:s` / `-HOME AC-` 格式。
 
 **事件提取**：在相邻两次观测之间判定。
@@ -249,7 +249,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 
 ## 7.1 本地缓存与刷新
 
-缓存目录默认是 `~/.local/share/gatework/environments/lab/tools/wireless/cache`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
+默认根目录为 `~/.gatework`，可由 `GATEWORK_HOME` 指定。环境设备的缓存保存在 `environments/lab/cache/shared/`，独立控制器缓存保存在 `environments/default/cache/wireless/`，格式与快照目录相同：每台控制器一个子目录，每条命令一份回显，各自带 `recorded_at`。
 
 | 环节 | 规则 |
 | --- | --- |

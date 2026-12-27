@@ -27,7 +27,7 @@ const (
 	maxSighting = 64 << 10
 )
 
-// Journal is the station sighting history under a snapshot root: one
+// Journal is the station sighting history: one
 // JSON line per station per collection, in one file per UTC day. Files
 // older than the retention are removed when new sightings are appended.
 type Journal struct {
@@ -39,13 +39,18 @@ type Journal struct {
 // Open returns the sighting history kept in root/journal. A non-positive
 // retention keeps seven days.
 func Open(root string, retention time.Duration, now func() time.Time) *Journal {
+	return OpenDir(filepath.Join(root, journalDir), retention, now)
+}
+
+// OpenDir stores sightings directly in dir, independently of the capture cache.
+func OpenDir(dir string, retention time.Duration, now func() time.Time) *Journal {
 	if retention <= 0 {
 		retention = 7 * 24 * time.Hour
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Journal{dir: filepath.Join(root, journalDir), retention: retention, now: now}
+	return &Journal{dir: dir, retention: retention, now: now}
 }
 
 // Append adds sightings to their day files and prunes expired days.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -88,9 +89,15 @@ func (c *Config) RuntimeStore(targets []device.Device) (workflow.Store, error) {
 	return snapshot.NewFleet(c.Environment.CacheDir, inv), nil
 }
 
-// Sightings returns the station sighting journal kept beside the cache for
-// the configured history.
+func (c *Config) sightingsDir() string {
+	return filepath.Join(c.paths.Observations(), "sightings")
+}
+
+// Sightings returns the persistent station location journal.
 func (c *Config) Sightings() *sightings.Journal {
+	if c.paths != nil {
+		return sightings.OpenDir(c.sightingsDir(), c.History, nil)
+	}
 	return sightings.Open(c.CacheDir, c.History, nil)
 }
 
@@ -318,7 +325,7 @@ func (p *overridePort) resolve(ctx context.Context) (ops.Dialer, error) {
 		return p.port, nil
 	}
 	cfg := p.config
-	env, err := p.settings.LoadCredentials(ctx, cfg.Path, p.options.EnvPath, p.options.NoSettings)
+	env, err := p.settings.LoadCredentials(ctx, cfg.Path, p.options.EnvPath, p.settings.SkipCredentialDiscovery(p.options.NoSettings))
 	if err != nil {
 		code := failure.CodeInvalid
 		if errors.Is(err, os.ErrNotExist) {

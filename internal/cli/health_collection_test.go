@@ -4,9 +4,11 @@ package cli_test
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/store/environment"
 
@@ -49,5 +51,23 @@ func TestCollectedHealthPublishesExactRuleOutcomes(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCollectedHealthReuseNeedsNewFleetEvidence(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")
+	l.run(cli.ExitOK, nil, "health")
+	doc := decode[health.Report](t, l.run(cli.ExitIncomplete, nil, "health", "--collect", "--max-age", "10m"))
+	if doc.Status != "partial" || doc.Result.CollectionID == "" || len(doc.Result.Controllers) != 1 {
+		t.Fatalf("expected a partial assessment for a new collection: %+v", doc)
+	}
+	rules := doc.Result.Controllers[0].Assessment.Rules
+	if !slices.ContainsFunc(rules, func(rule assess.RuleOutcome) bool {
+		return rule.Rule == health.RuleDuplicateMAC && rule.State == assess.RuleSkipped &&
+			rule.Reason == assess.ReasonInsufficientEvidence && slices.Contains(rule.Missing, health.DimensionFleetClients)
+	}) {
+		t.Fatalf("reused client table cannot witness the fleet check: %+v", rules)
 	}
 }

@@ -1,5 +1,13 @@
 # wireless
 
+## Gatework 目录布局 v3
+
+默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。
+
+以下路径相对 `environments/<环境>/`。共享配置在 `config/environment.yml`，本模块设置在 `config/wireless.yml`。选择环境使用 `--environment lab` 或 `GATEWORK_ENVIRONMENT=lab`。设置文件及其策略、清单等引用须保留在当前环境的 `config/`。相对路径按所在文件解析，私密凭据另存 `secrets/`。
+
+执行 `netops settings paths --module wireless --environment lab --json` 核对位置。可选诊断日志保存到 `logs/wireless/`，与业务证据分开保留。变更计划保存在 `data/changes/wireless/plans/`，执行摘要与附件保存在 `data/changes/wireless/attempts/<执行 ID>/`。
+
 面向网络管理员的多控制器无线运维工具与 Go 库。它汇聚多台 H3C 无线控制器（Comware V7，R5474–R5814）的以下数据：
 
 - AP、射频、BSS；
@@ -29,15 +37,15 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 ## 配置
 
-复制 [examples/wireless.yml](examples/wireless.yml) 到 `~/.gatework/wireless.yml`。凭据放在同目录的 `.env` 中（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
+复制 [examples/wireless.yml](examples/wireless.yml) 到当前环境的 `config/wireless.yml`。用环境配置的 `env_file: ../secrets/devices.env` 引用凭据（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
 
-YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` 可覆盖本地缓存路径，环境变量中的相对路径以工作目录为基准。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 跳过自动发现的设置和凭据文件。
+YAML 中的相对路径以设置文件所在目录为基准。旧 `WIRELESS_CACHE`、`cache.dir`、`journal` 和自定义事件文件路径均应移除。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 只跳过可选模块配置。环境设置与设备凭据来源保持有效。
 
 `wireless status` 同时列出有数据、缺档和仅有失败记录的控制器。用 `--json` 可读取每台控制器的维度观测时间以及已知的最近刷新结果。
 
 旧脚本的 `wireless kick` 通过 `wireless change --plan --action kick MAC_OR_IP` 生成计划。用 `wireless change --show PLAN_ID` 审阅目标和回读命令后，使用 `wireless change --apply PLAN_ID --confirm PLAN_ID` 执行。
 
-以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/v2/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
+定位轨迹保存到 `data/observations/wireless/sightings/`，任务回执写入 `data/jobs/wireless/`，业务事件写入 `data/events/wireless/events.jsonl`。保留 `watch.events.file: "-"` 可关闭文件事件。处置计划、执行记录和证据保存在 `data/changes/wireless/`。清理缓存不会删除漫游轨迹。
 
 ## 按采集 ID 复核无线终端
 
@@ -90,9 +98,9 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 通用参数：
 
 - `--settings FILE` 指定 Wireless 运行设置。
-- `--environment lab` 选择设备环境。环境文件 `~/.gatework/environments/lab.yml` 的 `inventory` 指向设备清单。无线控制器的平台为 `h3c_wireless`。
+- `--environment lab` 选择设备环境。环境文件 `~/.gatework/environments/lab/config/environment.yml` 的 `inventory` 指向设备清单。无线控制器的平台为 `h3c_wireless`。
 - `--snapshot ID` 回放该环境内已导入的运行回显。上例的 `SNAPSHOT_ID` 和 `PLAN_ID` 分别取自导入和规划输出。
-- `--cache-dir DIR` 覆盖 Wireless 本地缓存和轨迹目录。环境中的控制器回显存入该环境的共享缓存。
+- 独立运行的缓存使用 `cache/wireless/`，环境中的控制器回显存入 `cache/shared/`。旧 `--cache-dir` 和 `--journal` 参数已停用。
 - `--offline` 仅读本地证据。`--live` 联机刷新本次查询所需的数据。
 - `--limit N` 限制文本列表的显示条数，默认 50，0 表示全部。显式指定时也限制 AP 列表 JSON。射频与漫游排行的 JSON 仅在显式指定 `--top` 时截断。
 - `--verbose` 在终端诊断面板中显示正常项。
@@ -121,6 +129,8 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 `timeline MAC` 仅读取已选环境的历史批次。终端关联与认证表有各自的采样时间和来源摘要。认证事件保留初始 VLAN 和授权 VLAN。采样中断、同批多个关联或 SSID 改变时不推断漫游。缺测或多处关联返回已知事件和退出码 1。
 
 `health --collect` 将规则汇总和对象证据原子写入本批次。私有环境库保留对象、策略摘要、观测时间及来源。未达到采样门槛、被替换或未再次观测到的对象不能据此认定恢复。
+
+普通 `health` 可用已有快照查询。执行 `health --collect --max-age 10m` 时，若复用了终端表，跨控制器重复 MAC 检查缺少本批次的独立回执，`wireless.duplicate_mac` 会跳过并标记 `fleet_clients` 缺证，整单返回 `partial`（退出码 1）。要获取本批次的完整判重证据，请省略 `--max-age` 重新采集。
 
 `change --plan` 的 `selection.impact` 与每一步绑定，记录关联状态、已知静态黑名单、可逆性与预计影响。`change --show` 复现当时证据。评估不触发额外查询，缺少完整配置时会标为待回读。执行时仍要重新授权和核对控制器状态。
 
@@ -174,7 +184,7 @@ for _, view := range ix.Find(q).Clients {
 
 ## 工具运行设置
 
-设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/main/docs/cli-contract.md)。
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v2.4.0/docs/cli-contract.md)。
 
 `wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
 

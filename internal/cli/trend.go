@@ -150,7 +150,7 @@ func (a *app) history(ctx context.Context) (*bootstrap.Config, observations.Hist
 // must not reload inventory just to read history.
 func (a *app) historyPath(cfg *bootstrap.Config) (string, error) {
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
-	root := layout.DataRoot()
+	root := layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment))
 	if root == "" {
 		return "", nil
 	}

@@ -106,9 +106,20 @@ func (c *Config) Events() (*event.Bus, error) {
 	return bus, nil
 }
 
+func (c *Config) jobsDir() string {
+	if c.paths != nil {
+		return c.paths.Jobs()
+	}
+	return filepath.Join(c.DataDir, "runs")
+}
+
 // Runs opens the run history of scheduled jobs.
 func (c *Config) Runs() (*runs.History, error) {
-	h, err := runs.Open(filepath.Join(c.DataDir, "runs"), 0)
+	open := runs.Open
+	if c.paths != nil {
+		open = runs.OpenDir
+	}
+	h, err := open(c.jobsDir(), 0)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: runs: %w", err)
 	}
@@ -120,7 +131,7 @@ func (c *Config) RecentRuns(ctx context.Context, names ...string) ([]job.Run, er
 	if c.Snapshot != "" {
 		return []job.Run{}, nil
 	}
-	if _, err := os.Stat(filepath.Join(c.DataDir, "runs")); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(c.jobsDir()); errors.Is(err, os.ErrNotExist) {
 		return []job.Run{}, nil
 	} else if err != nil {
 		return nil, err

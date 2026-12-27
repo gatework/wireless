@@ -143,8 +143,7 @@ type Config struct {
 	Snapshot string
 	// SnapshotSet is the inventory-bound manifest used for every fixed read.
 	SnapshotSet *snapshot.Set
-	// CacheDir stores private sightings and standalone captures. A named
-	// environment keeps its runtime captures in Environment.CacheDir.
+	// CacheDir is the mutable cache used for standalone or managed captures.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
 	Cache       workflow.Policy
@@ -160,8 +159,9 @@ type Config struct {
 	History    time.Duration
 	PolicyPath string
 	JournalDir string
-	// DataDir holds the tool's own data: run history and the event log.
+	// DataDir is the legacy SDK data root. Managed runs use purpose-specific paths.
 	DataDir string
+	paths   *nbootstrap.ModulePaths
 	// Watch configures wireless watch.
 	Watch    Watch
 	netdisco *inventory.NetdiscoConfig
@@ -181,6 +181,11 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	c.Environment = profile
 	if profile != nil {
 		c.SSH = profile.SSH
+		// A module override selecting replace still requires an explicit trust file.
+		// Apply the implicit environment default only after validating the overlay.
+		if profile.KnownHostsDefaulted() {
+			c.SSH.KnownHosts = ""
+		}
 		c.members, err = inventory.ReadFile(ctx, profile.Inventory)
 		if err != nil {
 			return nil, err
@@ -197,7 +202,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	// Dynamic discovery needs Netdisco credentials to identify the targets.
 	lazy := online && (o.Query || o.Reuse) && (profile != nil || f.Netdisco == nil)
 	if online && !lazy {
-		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
+		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, settings.SkipCredentialDiscovery(o.NoSettings))
 		if err != nil {
 			return nil, err
 		}
@@ -206,7 +211,7 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	if profile != nil {
 		name = profile.Name
 	}
-	if err := c.apply(f, o.Home, settings.ToolDir(name), process["WIRELESS_CACHE"]); err != nil {
+	if err := c.apply(f, settings, name); err != nil {
 		return nil, err
 	}
 	if profile != nil {
@@ -236,7 +241,7 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	if c.Environment == nil {
 		return fmt.Errorf("%w: --snapshot requires an environment", ErrConfig)
 	}
-	set, err := snapshot.OpenBoundSet(ctx, c.Environment.CacheDir, c.Environment.Name, id, c.members)
+	set, err := snapshot.OpenBoundSetAt(ctx, c.Environment.Storage().Snapshots, c.Environment.Name, id, c.members)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
@@ -249,7 +254,13 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	return nil
 }
 
-func (c *Config) apply(f file, home, data, cacheOverride string) error {
+func (c *Config) apply(f file, settings nbootstrap.Env, name string) error {
+	yamlPath := func(p string) string {
+		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), settings.Home)
+	}
+	if err := c.resolveStorage(f, settings, name, yamlPath); err != nil {
+		return err
+	}
 	if err := f.validateLimits(); err != nil {
 		return err
 	}
@@ -265,16 +276,6 @@ func (c *Config) apply(f file, home, data, cacheOverride string) error {
 	if err != nil {
 		return fmt.Errorf("%w: trend.sites: %w", ErrConfig, err)
 	}
-	yamlPath := func(p string) string {
-		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
-	}
-	// Loading device credentials is optional and lazy. It must never change
-	// which evidence a query reads or which cache a collector updates.
-	if cacheOverride != "" && !validPath(cacheOverride) {
-		return fmt.Errorf("%w: invalid WIRELESS_CACHE", ErrConfig)
-	}
-	custom := firstNonEmpty(nbootstrap.ResolvePath(cacheOverride, ".", home), yamlPath(f.Cache.Dir))
-	c.CacheDir = firstNonEmpty(DataPath(custom), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
 		return err
@@ -300,12 +301,14 @@ func (c *Config) apply(f file, home, data, cacheOverride string) error {
 		return err
 	}
 	c.PolicyPath = yamlPath(f.Policy)
-	c.JournalDir = firstNonEmpty(DataPath(yamlPath(f.Journal)), filepath.Join(data, "actions"))
 	if err := c.configureNetdisco(f.Netdisco, yamlPath); err != nil {
 		return err
 	}
-	c.DataDir = data
-	w, err := watchConfig(f.Watch, c.Location, data, yamlPath)
+	events := c.DataDir
+	if c.paths != nil {
+		events = c.paths.Events()
+	}
+	w, err := watchConfig(f.Watch, c.Location, events, yamlPath)
 	if err != nil {
 		return err
 	}
@@ -315,6 +318,58 @@ func (c *Config) apply(f file, home, data, cacheOverride string) error {
 		}
 	}
 	c.Watch = w
+	return c.checkManagedPaths(settings)
+}
+
+// Resolve storage against the invocation environment. Lazy credential loading
+// must never change which evidence is read or where the next collection lands.
+func (c *Config) resolveStorage(f file, settings nbootstrap.Env, name string, yamlPath func(string) string) error {
+	if settings.Managed() {
+		paths := settings.Paths(name)
+		c.paths = &paths
+		c.CacheDir = paths.Cache()
+		if c.Environment != nil {
+			c.CacheDir = c.Environment.CacheDir
+		}
+		c.JournalDir = paths.Changes()
+		return nil
+	}
+	cacheOverride := settings.Environ["WIRELESS_CACHE"]
+	if cacheOverride != "" && !validPath(cacheOverride) {
+		return fmt.Errorf("%w: invalid WIRELESS_CACHE", ErrConfig)
+	}
+	custom := firstNonEmpty(nbootstrap.ResolvePath(cacheOverride, ".", settings.Home), yamlPath(f.Cache.Dir))
+	c.DataDir = settings.ToolDir(name)
+	c.CacheDir = firstNonEmpty(DataPath(custom), filepath.Join(c.DataDir, "cache"))
+	c.JournalDir = firstNonEmpty(DataPath(yamlPath(f.Journal)), filepath.Join(c.DataDir, "actions"))
+	return nil
+}
+
+func (c *Config) checkManagedPaths(settings nbootstrap.Env) error {
+	if c.paths == nil {
+		return nil
+	}
+	knownHosts, err := settings.ManagedKnownHosts(c.SSH.KnownHosts)
+	if err != nil {
+		return err
+	}
+	c.SSH.KnownHosts = knownHosts
+	config := []string{c.PolicyPath}
+	data := []string{c.Watch.EventFile, c.sightingsDir(), filepath.Join(c.JournalDir, "plans")}
+	if c.netdisco != nil {
+		config = append(config, c.netdisco.DBSSLRootCert)
+		data = append(data, c.netdisco.CacheDirectory)
+	}
+	for _, path := range config {
+		if err := settings.CheckConfigPath(path); err != nil {
+			return err
+		}
+	}
+	for _, path := range data {
+		if err := settings.CheckPath(path); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -323,6 +378,9 @@ func (c *Config) configureNetdisco(cfg *inventory.NetdiscoConfig, yamlPath func(
 		return nil
 	}
 	nd := *cfg
+	if c.paths != nil && nd.CacheMode != "" {
+		nd.CacheDirectory = filepath.Join(c.paths.Cache(), "inventory")
+	}
 	if nd.CacheMode == string(inventory.CacheOnly) && nd.CacheDirectory == "" {
 		return fmt.Errorf("%w: netdisco.cache_mode only requires netdisco.cache_directory", ErrConfig)
 	}
@@ -343,7 +401,9 @@ func (c *Config) configureNetdisco(cfg *inventory.NetdiscoConfig, yamlPath func(
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	nd.URL = cfg.URL
-	nd.CacheDirectory = DataPath(yamlPath(cfg.CacheDirectory))
+	if c.paths == nil {
+		nd.CacheDirectory = DataPath(yamlPath(cfg.CacheDirectory))
+	}
 	nd.DBSSLRootCert = yamlPath(cfg.DBSSLRootCert)
 	c.netdisco = &nd
 	return nil
@@ -455,12 +515,35 @@ func firstNonEmpty(values ...string) string {
 // ValidateSettings checks the same defaults and invariants as Load without
 // opening an inventory, credential file, cache or device session.
 func ValidateSettings(body []byte) error {
+	return ValidateLayoutSettings(nbootstrap.Env{}, body)
+}
+
+// ValidateLayoutSettings resolves installed references without opening credentials or devices.
+func ValidateLayoutSettings(layout nbootstrap.Env, body []byte) error {
 	var f file
 	if err := nbootstrap.DecodeYAML(body, &f); err != nil {
 		return err
 	}
-	var c Config
-	return c.apply(f, "", "", "")
+	if err := f.checkLayout(layout); err != nil {
+		return err
+	}
+	c := Config{Path: layout.ConfigPath()}
+	return c.apply(f, layout, "")
+}
+
+func (f file) checkLayout(layout nbootstrap.Env) error {
+	if !layout.Managed() {
+		return nil
+	}
+	if f.Environment != "" {
+		return fmt.Errorf("%w: select an environment with --environment", ErrConfig)
+	}
+	customCache := f.Cache.Dir != "" || layout.Environ["WIRELESS_CACHE"] != "" || f.Netdisco != nil && f.Netdisco.CacheDirectory != ""
+	customEvents := f.Watch.Events.File != "" && f.Watch.Events.File != "-"
+	if customCache || customEvents || f.Journal != "" {
+		return fmt.Errorf("%w: remove legacy wireless storage paths and use netops settings paths --module wireless", ErrConfig)
+	}
+	return nil
 }
 
 func lazyDialer(c *Config, settings nbootstrap.Env, o Options) ops.Dialer {
@@ -472,7 +555,7 @@ func lazyDialer(c *Config, settings nbootstrap.Env, o Options) ops.Dialer {
 		resolved = *c.Environment
 	}
 	resolved.EnvFile = o.EnvPath
-	return environmentPort(settings, resolved, c.Path, o.NoSettings)
+	return environmentPort(settings, resolved, c.Path, settings.SkipCredentialDiscovery(o.NoSettings))
 }
 
 func (c *Config) applyStationPolicy(f file) error {

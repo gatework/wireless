@@ -1,5 +1,7 @@
 # Wireless 迁移到 NetOps v2
 
+> 历史版本说明。下文的目录和覆盖参数适用于旧版。新版本请按 [Gatework 目录布局 v3](../README.md#gatework-目录布局-v3) 初始化独立根目录。
+
 本说明面向从 Wireless v0.21.0 升级的运维人员、Go 调用方和 MCP 集成方。模块路径仍为 `github.com/gatework/wireless`，共享 SDK 改用 `github.com/gatework/netops/v2`，需要 Go 1.27 或更高版本。候选工作区的联调结果不能代替正式依赖验证。
 
 ## 一、隔离旧数据并核对配置

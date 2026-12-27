@@ -55,7 +55,7 @@ func (a *app) changeCommand() *cobra.Command {
 	f.BoolVar(&o.all, "all", false, flagAll)
 	f.StringVar(&o.file, "file", "", flagFile)
 	f.BoolVar(&o.save, "save", false, flagSave)
-	f.StringVar(&o.journal, "journal", "", "计划和执行记录根目录")
+	f.StringVar(&o.journal, "journal", "", "旧版目录选项，执行记录由环境统一管理")
 	cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
 	return cmd
 }

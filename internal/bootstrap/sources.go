@@ -27,6 +27,9 @@ func validPath(p string) bool {
 
 // SetCacheDirectory applies an explicit CLI root relative to the caller.
 func (c *Config) SetCacheDirectory(root string) error {
+	if c.paths != nil {
+		return fmt.Errorf("%w: --cache-dir is retired, use netops settings paths --module wireless", ErrConfig)
+	}
 	path := nboot.ResolvePath(root, ".", c.home)
 	if !validPath(root) || path == "" {
 		return fmt.Errorf("%w: invalid --cache-dir", ErrConfig)
@@ -56,6 +59,8 @@ func (c *Config) resolveSources(doc nboot.SettingsFile, process map[string]strin
 		s.Environment = "operator"
 	}
 	switch {
+	case c.paths != nil:
+		s.CacheDirectory = "layout"
 	case process["WIRELESS_CACHE"] != "":
 		s.CacheDirectory = "WIRELESS_CACHE"
 	case f.Cache.Dir != "":
