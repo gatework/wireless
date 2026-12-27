@@ -3,6 +3,7 @@ package wireless
 import (
 	"iter"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,6 +108,50 @@ func (j snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
 type association struct {
 	snapshot int
 	client   *Client
+}
+
+// APDetail attaches each station and BSS only to the unique AP that
+// served it on the same controller. Conflicting AP claims stay visible.
+type APDetail struct {
+	APView
+	BSS     []BSS        `json:"bss"`
+	Clients []ClientView `json:"clients"`
+}
+
+// FindAPs returns details for matching APs in inventory order. Each controller's
+// client and BSS tables are scanned at most once, even for a broad name search.
+func (ix *Index) FindAPs(q Query) []APDetail {
+	var out []APDetail
+	for i, s := range ix.snapshots {
+		views := ix.matchAPs(i, q)
+		if len(views) == 0 {
+			continue
+		}
+		out = slices.Grow(out, len(views))
+		selected := make(map[string]int, len(views))
+		for _, v := range views {
+			detail := APDetail{APView: v}
+			if !v.APConflict {
+				selected[v.AP.Name] = len(out)
+				if v.Clients > 0 {
+					detail.Clients = make([]ClientView, 0, v.Clients)
+				}
+			}
+			out = append(out, detail)
+		}
+		for _, b := range s.BSS.Facts {
+			if n, ok := selected[b.APName]; ok {
+				out[n].BSS = append(out[n].BSS, b)
+			}
+		}
+		for j := range s.Clients.Facts {
+			c := &s.Clients.Facts[j]
+			if n, ok := selected[c.APName]; ok {
+				out[n].Clients = append(out[n].Clients, ix.clientView(i, c))
+			}
+		}
+	}
+	return out
 }
 
 // ClientsOn iterates stations of one controller without materializing
@@ -232,10 +277,11 @@ func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 	if kind == AuthMAC {
 		table = s.MAC
 	}
-	if !table.Status.Complete() || !s.Clients.Status.Complete() {
-		return SessionUnverified
+	at, complete := s.Clients.ObservedAt, s.Clients.Status.Complete()
+	if scope := s.Station; scope != nil {
+		at, complete = scope.ObservedAt, scope.MAC == v.Client.MAC && scope.Association.Complete()
 	}
-	if (!table.ObservedAt.IsZero() || !s.Clients.ObservedAt.IsZero()) && !SessionTimeVerified(s.Clients.ObservedAt, table.ObservedAt) {
+	if !table.Status.Complete() || !complete || !SessionTimeVerified(at, table.ObservedAt) {
 		return SessionUnverified
 	}
 	if status == SessionConflict && required {

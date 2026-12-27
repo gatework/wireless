@@ -31,6 +31,9 @@ func TestTimelineContinuity(t *testing.T) {
 	}{
 		{"unchanged_ssid", 3, false, roam.EventRoam},
 		{"missing_controller", 3, true, ""},
+		{"missing_and_absent", 2, true, ""},
+		{"missing_and_ambiguous", 4, true, ""},
+		{"reassociation", 3, false, roam.EventReassoc},
 		{"different_ssid", 3, false, ""},
 		{"reused", 2, false, roam.EventRoam},
 		{"absent", 2, false, ""},
@@ -46,10 +49,13 @@ func TestTimelineContinuity(t *testing.T) {
 					if i == 1 && tc.name == "different_ssid" {
 						ssid = "guest"
 					}
-					if i == 1 && tc.name == "absent" {
+					if i == 1 && (tc.name == "absent" || tc.name == "missing_and_absent") {
 						station = "0200-5e10-0002"
 					}
 					o := capture.Output{Command: h3c.CommandClients, RecordedAt: at, Raw: "Total number of clients: 1\nMAC address: " + station + "\nSSID: " + ssid + "\nAP name: " + ap + "\nRadio ID: 1\n"}
+					if tc.name == "reassociation" {
+						o.Raw = "Total number of clients: 1\nMAC address: " + station + "\nSSID: staff\nAP name: ap-a\nRadio ID: 1\nOnline time: 0days 0hours 0minutes 3seconds\n"
+					}
 					c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{o}}
 					r := ops.Receipt(d, v, []evidence.Dimension{wireless.DimensionClients}, c, cache.SourceCollected, nil)
 					if i == 1 {
@@ -58,7 +64,7 @@ func TestTimelineContinuity(t *testing.T) {
 							r.Dimensions[0].Source = cache.SourceReused
 						case "fallback":
 							r.Dimensions[0].Commands[0].Source = cache.SourceFallback
-						case "ambiguous":
+						case "ambiguous", "missing_and_ambiguous":
 							other := d
 							other.ID = "ac2"
 							other.Mgmt = netip.MustParseAddr("192.0.2.2")
@@ -78,8 +84,9 @@ func TestTimelineContinuity(t *testing.T) {
 				return nil
 			})
 			expected := map[string]bool{"ac1": true}
-			if tc.name == "missing_controller" {
-				expected["ac2"] = true
+			missing := tc.name == "missing_controller" || tc.name == "missing_and_absent" || tc.name == "missing_and_ambiguous"
+			if missing {
+				expected["ac3"] = true
 			}
 			r, err := workflow.Timeline(t.Context(), h, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams(), expected)
 			if err != nil || r.Incomplete != tc.incomplete || len(r.Events) != tc.count || r.Events[tc.count-1].Transition != tc.move {
@@ -92,7 +99,10 @@ func TestTimelineContinuity(t *testing.T) {
 			}
 			// The same verified polls drive fleet and per-station reports.
 			// The timeline additionally knows which controllers were expected.
-			if tc.name == "missing_controller" {
+			if tc.name == "missing_and_ambiguous" && (!r.Events[1].Ambiguous || !r.Events[2].Ambiguous) {
+				t.Fatal("missing coverage suppressed a competing association")
+			}
+			if missing {
 				return
 			}
 			tracks, found, err := workflow.Mobility(t.Context(), h, v, t0.Add(-time.Hour), t0, roam.DefaultParams(), func(m wireless.MAC) bool { return m == mac })

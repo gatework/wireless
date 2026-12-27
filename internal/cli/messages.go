@@ -171,7 +171,8 @@ const (
 	msgFactors           = "评分    %s\n"
 	msgFinding           = "  [%s] %-4s %s\n"
 	msgAPTitle           = "== AP %s @ %s ==\n"
-	msgAPInfo            = "状态 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %d/%d\n"
+	msgAPInfo            = "状态 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %s\n"
+	msgAPConflict        = "AP 或射频标识冲突，无法确认 BSS 与终端归属。\n"
 	msgAPClientsTitle    = "终端（%d，按 RSSI 升序）\n"
 	msgStatsTitle        = "统计\n"
 	msgSSIDTitle         = "\nSSID 分布\n"
@@ -320,7 +321,8 @@ const (
 
 var headTrend = []string{"分组", "峰值", "P95", "弱覆盖", "弱覆盖变化", "质量P10", "忙碌", "拥塞", "漫游率", "本期缺测"}
 var trendWords = map[string]string{
-	"no_client_samples": "缺终端采样", "no_ap_samples": "缺 AP 采样", "no_samples": "无采样", "no_rssi": "缺 RSSI",
+	"observation_time_mismatch": "AP 与终端采样相差超过 30 分钟",
+	"no_client_samples":         "缺终端采样", "no_ap_samples": "缺 AP 采样", "no_samples": "无采样", "no_rssi": "缺 RSSI",
 	"no_radio_measurements": "缺射频测量", "no_paired_load": "缺同期负载", "insufficient_track": "轨迹不足",
 	"missing_controller": "部分 AC 未采到", "collection_failed": "采集失败", "incomplete_dimension": "维度不完整",
 	"missing_command": "回显缺失", "incomplete_aps": "AP 表不完整", "incomplete_clients": "终端表不完整", "ambiguous_station": "多处关联",
@@ -348,3 +350,8 @@ var impactWords = map[string]string{
 	"recheck": "待回读", "disconnect": "断开连接", "already_satisfied": "已满足",
 	"add_static_entry": "加入静态黑名单", "remove_static_entry": "移出静态黑名单",
 }
+
+const shortInspect = "离线查询授权范围内的固定批次、终端诊断与风险复验"
+const inspectExamples = "  wireless inspect controller list --environment lab --json\n  wireless inspect client diagnose --collection-id ID --target 192.0.2.10 --json\n  wireless inspect risk compare --before W1 --after W2 --json"
+
+var inspectGroups = map[string]string{"controller": "控制器与观测批次", "ap": "无线接入点", "radio": "射频指标", "bss": "无线服务", "client": "终端与接入诊断", "auth": "认证会话", "assessment": "已保存的巡检", "risk": "风险明细与复验"}

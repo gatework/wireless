@@ -183,14 +183,18 @@ func projectSightings(ctx context.Context, cfg *bootstrap.Config, spool *environ
 			if err != nil {
 				return err
 			}
-			snap, err := vendor.DecodeContext(ctx, m.Capture)
-			if err != nil {
+			// Publication already verified the member. The compatibility journal
+			// needs only its client table, not the AP, policy or auth inventory.
+			snap := wireless.Snapshot{Controller: wireless.Controller{Host: m.Device.Mgmt.String()},
+				CollectedAt: m.Capture.RecordedAt(), Clients: vendor.Clients(ctx, m.Capture)}
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			obs := roam.Observe(snap)
+			obs := roam.Observe(&snap)
+			key := r.DeviceKey()
 			for i := range obs {
 				obs[i].Collection = res.CollectionID
-				obs[i].DeviceKey = r.DeviceKey()
+				obs[i].DeviceKey = key
 			}
 			if err := journal.Append(ctx, obs); err != nil {
 				return err

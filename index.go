@@ -141,12 +141,35 @@ func (ix *Index) Controllers(m MAC) []Controller {
 // host.
 func (ix *Index) RadioLoad(host, ap string, radio int) RadioLoad {
 	for i, s := range ix.snapshots {
-		if s.Controller.Host == host {
+		if s.Controller.Host == host && s.radioLoadKnown() {
 			load, _ := ix.serving[i].Load(ap, radio)
 			return load
 		}
 	}
 	return RadioLoad{}
+}
+
+// ClientLinks joins the clients of one indexed snapshot with their serving
+// AP, radio load, template and authentication evidence in table order.
+// It omits the authentication chain, block list, conflicts and observations
+// on other controllers, which can be large and are irrelevant to link checks.
+// Snapshots are matched by pointer so separate sweeps of one host stay apart.
+func (ix *Index) ClientLinks(snapshot *Snapshot) []ClientView {
+	for i, s := range ix.snapshots {
+		if s != snapshot {
+			continue
+		}
+		links := make([]ClientView, len(s.Clients.Facts))
+		for j := range s.Clients.Facts {
+			links[j] = ix.clientLink(i, &s.Clients.Facts[j])
+		}
+		return links
+	}
+	return nil
+}
+
+func (s *Snapshot) radioLoadKnown() bool {
+	return s.Clients.Status == evidence.StatusComplete && (s.Station == nil || s.Station.Peers.Complete())
 }
 
 func (ix *Index) add(s *Snapshot) {
@@ -178,21 +201,19 @@ func (ix *Index) add(s *Snapshot) {
 	}
 }
 
-func (ix *Index) clientView(i int, c *Client) ClientView {
+func (ix *Index) clientLink(i int, c *Client) ClientView {
 	s := ix.snapshots[i]
 	v := ClientView{
 		Controller: s.Controller,
 		Client:     c,
 		Sessions:   slices.Clone(ix.sessions[stationKey{i, c.MAC}]),
-		Blocked:    slices.Clone(ix.blocked[stationKey{i, c.MAC}]),
 		Access:     c.Access(),
 	}
-	ix.serving[i].Bind(&v, s.Clients.Status == evidence.StatusComplete)
+	ix.serving[i].Bind(&v, s.radioLoadKnown())
 	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
 		v.Config = cfg
 		if t, ok := ix.joins[i].template(cfg, c); ok {
 			v.Template = &t
-			v.Chain = cfg.Chain(t)
 			if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen {
 				if a := t.Access(); a != AccessUnknown {
 					v.Access = a
@@ -200,8 +221,17 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 			}
 		}
 	}
-	v.Conflicts = ix.joins[i].conflicts(s.Conflicts.Facts, c)
 	v.SessionStatus = v.sessionStatus(s)
+	return v
+}
+
+func (ix *Index) clientView(i int, c *Client) ClientView {
+	v := ix.clientLink(i, c)
+	if v.Template != nil {
+		v.Chain = v.Config.Chain(*v.Template)
+	}
+	v.Blocked = slices.Clone(ix.blocked[stationKey{i, c.MAC}])
+	v.Conflicts = ix.joins[i].conflicts(ix.snapshots[i].Conflicts.Facts, c)
 	for _, other := range ix.byMAC[c.MAC] {
 		if other != i {
 			v.Elsewhere = append(v.Elsewhere, ix.snapshots[other].Controller)

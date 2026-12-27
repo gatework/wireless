@@ -37,19 +37,25 @@ type Observation struct {
 
 // Observe turns a snapshot's clients into sightings.
 func Observe(s *wireless.Snapshot) []Observation {
+	out := make([]Observation, len(s.Clients.Facts))
+	for i := range s.Clients.Facts {
+		out[i] = ObserveClient(s, &s.Clients.Facts[i])
+	}
+	return out
+}
+
+// ObserveClient projects one row of s.Clients without materializing the full table.
+// Like the snapshot, the returned sighting may reference the original reply.
+func ObserveClient(s *wireless.Snapshot, c *wireless.Client) Observation {
 	at := s.CollectedAt
 	if !s.Clients.ObservedAt.IsZero() {
 		at = s.Clients.ObservedAt
 	}
-	out := make([]Observation, 0, len(s.Clients.Facts))
-	for _, c := range s.Clients.Facts {
-		out = append(out, Observation{
-			At: at, Host: s.Controller.Host, MAC: c.MAC, AP: c.APName, Radio: c.RadioID,
-			SSID: c.SSID, APID: c.APID, BSSID: c.BSSID, Incomplete: !s.Clients.Status.Complete(),
-			Channel: c.Channel, RSSI: c.RSSI, IP: c.IPv4, Online: c.Online, OnlineKnown: c.OnlineKnown,
-		})
+	return Observation{
+		At: at, Host: s.Controller.Host, MAC: c.MAC, AP: c.APName, Radio: c.RadioID,
+		SSID: c.SSID, APID: c.APID, BSSID: c.BSSID, Incomplete: !s.Clients.Status.Complete(),
+		Channel: c.Channel, RSSI: c.RSSI, IP: c.IPv4, Online: c.Online, OnlineKnown: c.OnlineKnown,
 	}
-	return out
 }
 
 // FromRoamTrack turns a controller's roam history into association
@@ -120,8 +126,11 @@ type Track struct {
 	Span      time.Duration `json:"span_ns"`
 	Events    []Event       `json:"events"`
 	PingPong  *PingPong     `json:"ping_pong,omitempty"`
-	// Insufficient reports sightings too sparse to see ping-pong: the
-	// median gap exceeds the window, so a bounce could pass unseen.
+	// HasGaps records a failed poll during this station's sampled history.
+	// Events on either side remain visible but never form a single move.
+	HasGaps bool `json:"has_gaps,omitempty"`
+	// Insufficient marks ambiguous identities, sparse sampling or a gap
+	// without a subsequent pair of continuous, complete observations.
 	Insufficient bool `json:"insufficient,omitempty"`
 }
 
@@ -190,6 +199,15 @@ func (p Params) Continuous(a, b Observation) bool {
 		return false
 	}
 	return true
+}
+
+// Transition reports an ordered change between adjacent samples. An
+// identity mismatch or evidence gap never produces an event.
+func (p Params) Transition(a, b Observation) (Event, bool) {
+	if !p.Continuous(a, b) {
+		return Event{}, false
+	}
+	return event(a, b)
 }
 
 // event classifies the change between two consecutive sightings.

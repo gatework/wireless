@@ -27,19 +27,29 @@ func TestMobilityHistoryPrecedence(t *testing.T) {
 		name             string
 		found, wantError bool
 	}{
-		{"empty", true, false}, {"failed", true, false}, {"unrelated", false, false}, {"missing", false, false}, {"wrong device", false, true}, {"unavailable", false, true},
+		{"empty", true, false}, {"reused", false, false}, {"before", false, false}, {"end", false, false}, {"failed", true, false}, {"unrelated", false, false}, {"missing", false, false}, {"wrong device", false, true}, {"wrong identity", false, true}, {"unavailable", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := historyFunc(func(_ context.Context, _, _ time.Time, visit func(string, time.Time, device.Device, capture.Capture, cache.Receipt) error) error {
 				at := t0.Add(-time.Minute)
+				switch tc.name {
+				case "before":
+					at = t0.Add(-time.Hour - time.Nanosecond)
+				case "end":
+					at = t0
+				}
 				c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: "Total number of clients: 0\n", RecordedAt: at}}}
 				r := ops.Receipt(d, vendor, []evidence.Dimension{wireless.DimensionClients}, c, cache.SourceCollected, nil)
 				switch tc.name {
+				case "reused":
+					r.Dimensions[0].Source = cache.SourceReused
 				case "unrelated":
 					r.Dimensions = []cache.DimensionReceipt{{Dimension: wireless.DimensionAccessPoints}}
 				case "failed":
 					r = cache.Receipt{Device: d, Failure: failure.CodeTimeout}
+				case "wrong identity":
+					r.Identity = cache.IdentityMismatch
 				case "wrong device":
 					c.DeviceKey = "other"
 				case "missing":

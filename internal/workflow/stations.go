@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/change"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -25,10 +26,37 @@ var ErrTooManyStations = errors.New("workflow: expanded station limit exceeded")
 // StationScope binds a controller selection to the evidence used to resolve
 // each station. Incomplete prevents inference. UnknownOnline prevents kicks.
 type StationScope struct {
-	Controllers   []device.Device
-	UnknownOnline []string
-	Incomplete    []string
-	Index         *wireless.Index
+	Controllers       []device.Device
+	UnknownOnline     []string
+	Incomplete        []string
+	Index             *wireless.Index
+	identityConflicts []string
+}
+
+// StationPlanDimensions are the tables used to infer a station and its associations.
+func StationPlanDimensions() []evidence.Dimension {
+	return []evidence.Dimension{wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC}
+}
+
+// Only selected observations establish the controller identity. A failed
+// attempt or an optional diagnostic table is not a station observation.
+func stationIdentityMismatch(r *cache.Receipt) bool {
+	if r == nil {
+		return false
+	}
+	unscoped := r.Identity == cache.IdentityMismatch
+	for _, dim := range r.Dimensions {
+		if dim.Identity != cache.IdentityMismatch && !slices.ContainsFunc(dim.Commands, func(c cache.CommandReceipt) bool {
+			return c.Identity == cache.IdentityMismatch
+		}) {
+			continue
+		}
+		if slices.Contains(StationPlanDimensions(), dim.Dimension) {
+			return true
+		}
+		unscoped = false
+	}
+	return unscoped
 }
 
 // SelectStations uses the final selection after prompt exclusions. An absent
@@ -57,6 +85,13 @@ func SelectStations(
 		}
 		host := d.Mgmt.String()
 		s, found := byHost[host]
+		if stationIdentityMismatch(row.Receipt) {
+			// Keep the selected scope visible, but never index facts from
+			// the wrong controller or silently issue a smaller batch.
+			scope.identityConflicts = append(scope.identityConflicts, host)
+			scope.Controllers = append(scope.Controllers, d)
+			continue
+		}
 		onlineKnown := found && completeAssociations(row, s)
 		if !onlineKnown || !s.Dot1X.Status.Complete() || len(s.Dot1X.Issues) != 0 ||
 			!s.MAC.Status.Complete() || len(s.MAC.Issues) != 0 {
@@ -96,15 +131,19 @@ func completeAssociations(row ControllerFreshness, s *wireless.Snapshot) bool {
 
 // StationIssue explains why an input could not be safely resolved.
 type StationIssue struct {
-	Input      string
-	Candidates []wireless.Target
-	Missing    []string
-	Ambiguous  bool
+	Input            string
+	Candidates       []wireless.Target
+	Missing          []string
+	Ambiguous        bool
+	IdentityMismatch bool
 }
 
 // Resolve prevents partially valid batches and retains every independent
 // reason for matching a MAC. Conflict history never supplies a target.
 func (s StationScope) Resolve(inputs []string, all bool) ([]wireless.Target, []StationIssue, error) {
+	if len(s.identityConflicts) > 0 {
+		return nil, []StationIssue{{IdentityMismatch: true, Missing: s.identityConflicts}}, nil
+	}
 	var targets []wireless.Target
 	var issues []StationIssue
 	seen := make(map[wireless.MAC]int)
@@ -161,6 +200,9 @@ func (s StationScope) StationPlans(
 	now time.Time,
 	author, ticket string,
 ) ([]*change.Plan[action.State], error) {
+	if len(s.identityConflicts) > 0 {
+		return nil, action.ErrInvalid
+	}
 	var plans []*change.Plan[action.State]
 	for _, t := range targets {
 		online := func(d device.Device) bool {

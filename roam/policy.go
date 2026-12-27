@@ -41,10 +41,10 @@ func CheckPolicy(cfg *wireless.Configuration, ap *wireless.AccessPoint) []Policy
 	var out []PolicyIssue
 	power24, power5 := 0, 0
 	for _, r := range ap.Radios {
-		if !r.Up {
+		if r.StateUnknown || !r.Up {
 			continue
 		}
-		p := cfg.PolicyFor(ap.Group, ap.Model, ap.Name, r.ID)
+		p := cfg.PolicyForBand(ap.Group, ap.Model, ap.Name, r.ID, r.Band())
 		if p.AntiSticky && p.AntiStickyRSSI > 0 && p.RejectRSSI > 0 && p.AntiStickyRSSI > p.RejectRSSI {
 			out = append(out, PolicyIssue{Code: PolicyStickyLoop, AP: ap.Name, RadioID: r.ID, Low: p.RejectRSSI, High: p.AntiStickyRSSI})
 		}

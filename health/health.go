@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/evidence"
@@ -21,6 +22,8 @@ type Controller struct {
 	fleet    map[string]participant
 	hardware map[string]assess.SubjectPart
 	observed observations
+	links    func() []wireless.ClientView
+	nearby   func() *roam.Neighbourhood
 	Snapshot *wireless.Snapshot
 	Index    *wireless.Index
 	// Quality and Roaming are the models the RF rules apply.
@@ -28,6 +31,21 @@ type Controller struct {
 	Roaming roam.Params
 	// Tracks are the analyzed sighting histories of the fleet, or nil.
 	Tracks []roam.Track
+}
+
+// Direct users of Catalog can also construct the model without Inspector.
+func (c Controller) clients() []wireless.ClientView {
+	if c.links == nil {
+		return c.Index.ClientLinks(c.Snapshot)
+	}
+	return c.links()
+}
+
+func (c Controller) neighbours() *roam.Neighbourhood {
+	if c.nearby == nil {
+		return c.Roaming.Neighbourhood(c.Snapshot)
+	}
+	return c.nearby()
 }
 
 func (c Controller) subject() assess.Subject {
@@ -43,6 +61,7 @@ func (c Controller) client(m wireless.MAC) assess.Subject {
 // Inspector runs the fleet health catalog.
 type Inspector struct {
 	policies map[assess.RuleID]string
+	params   map[assess.RuleID]map[string]float64
 	engine   *assess.Engine[Controller]
 	quality  quality.Profile
 	roaming  roam.Params
@@ -68,11 +87,15 @@ func New(policy assess.Policy, verify assess.VerifyCommands, o Options) (*Inspec
 	if err != nil {
 		return nil, fmt.Errorf("health: %w", err)
 	}
+	params, err := freezeParams(catalog, policy)
+	if err != nil {
+		return nil, err
+	}
 	policies, err := policyIdentities(catalog, policy, o)
 	if err != nil {
 		return nil, err
 	}
-	return &Inspector{engine: engine, policies: policies, quality: o.Quality.Clone(), roaming: o.Roaming}, nil
+	return &Inspector{engine: engine, policies: policies, params: params, quality: o.Quality.Clone(), roaming: o.Roaming}, nil
 }
 
 // Catalog returns the rule catalog.
@@ -92,6 +115,7 @@ type Report struct {
 
 // ControllerReport is one controller's assessment.
 type ControllerReport struct {
+	hardware   map[string]assess.SubjectPart
 	observed   observations
 	Controller wireless.Controller `json:"controller"`
 	Assessment assess.Assessment   `json:"assessment"`
@@ -146,13 +170,17 @@ func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.
 			cov = cov.With(DimensionRoaming, evidence.StatusComplete)
 		}
 		model := Controller{fleet: fleet, Snapshot: s, Index: ix, Quality: in.quality, Roaming: in.roaming, Tracks: tracks}
+		// Parallel rules share immutable joins for this sweep only. A disabled
+		// or skipped family of checks pays no materialization cost.
+		model.links = sync.OnceValue(func() []wireless.ClientView { return ix.ClientLinks(s) })
+		model.nearby = sync.OnceValue(func() *roam.Neighbourhood { return in.roaming.Neighbourhood(s) })
 		if collect {
-			model.observed = in.observations()
+			model.observed = in.observations(witnesses != nil)
 			model.hardware = apHardware(s)
 		}
 		a, err := in.engine.Run(ctx, model, cov)
-		model.complete(a)
-		r.Controllers = append(r.Controllers, ControllerReport{Controller: s.Controller, Assessment: a, observed: model.observed})
+		model.complete(&a)
+		r.Controllers = append(r.Controllers, ControllerReport{Controller: s.Controller, Assessment: a, observed: model.observed, hardware: model.hardware})
 		if err != nil {
 			return r, fmt.Errorf("health: %w", err)
 		}

@@ -64,6 +64,15 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A failed client poll can hide a competing association anywhere in
+	// this batch. Preserve measured values, but do not infer transitions
+	// into or out of the incomplete batch.
+	if p.gap {
+		clear(p.tracks)
+		p.gap = false
+		p.releaseBatch()
+		return nil
+	}
 	// A complete table that no longer contains the station ends its
 	// observed association. An unrelated controller's poll cannot do so.
 	for mac, prev := range p.tracks {
@@ -71,12 +80,10 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 			return err
 		}
 		_, present := p.pending[mac]
-		if p.gaps[prev.last.controller] || !present && p.sampled[prev.last.controller] {
+		if !present && p.sampled[prev.last.controller] {
 			delete(p.tracks, mac)
 		}
 	}
-	clear(p.gaps)
-	clear(p.sampled)
 	// Keep arrival order for reproducible sums. Reuse storage, but release
 	// the previous batch's strings even when the next batch is smaller.
 	for _, to := range p.arrivals {
@@ -101,10 +108,15 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 		prev.last = to
 		p.tracks[mac] = prev
 	}
+	p.releaseBatch()
+	return nil
+}
+
+func (p *period) releaseBatch() {
+	clear(p.sampled)
 	clear(p.pending)
 	clear(p.arrivals)
 	p.arrivals = p.arrivals[:0]
-	return nil
 }
 
 // Attribute exposure and any observed transition to the destination sample.
@@ -118,11 +130,11 @@ func (p *period) transition(prev *station, to sighting, params roam.Params, gap 
 	if from.Host == to.obs.Host && from.AP == to.obs.AP && (!to.obs.OnlineKnown && to.obs.Online == 0 || to.obs.Online >= gap) {
 		return
 	}
-	pair := params.Analyze([]roam.Observation{from, to.obs})
-	if len(pair.Events) == 0 {
+	event, ok := params.Transition(from, to.obs)
+	if !ok {
 		return
 	}
-	kind := pair.Events[0].Kind
+	kind := event.Kind
 	bounce := false
 	if kind != roam.EventReassoc {
 		prev.moves = append(prev.moves, from, to.obs)

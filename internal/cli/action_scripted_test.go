@@ -4,22 +4,91 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gatework/net-connector/connectortest"
+	"github.com/gatework/net-connector/transport"
 	"github.com/gatework/netops/v2/apply"
 	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/vendors/h3c"
 )
+
+type revokingStationDialer struct {
+	*connectortest.Dialer
+	revoke func() error
+}
+
+func (d *revokingStationDialer) Dial(ctx context.Context, target transport.Target, auth transport.Auth, window transport.Window) (transport.Connection, error) {
+	if len(d.Auth) == 1 {
+		if err := d.revoke(); err != nil {
+			return transport.Connection{}, err
+		}
+	}
+	return d.Dialer.Dial(ctx, target, auth, window)
+}
+
+func TestLive_stationVerificationRechecksAccess(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"inventory", "external grant"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, true)
+			plan := decode[struct {
+				ID string `json:"plan_id"`
+			}](t,
+				l.run(cli.ExitOK, [][]step{authDialogue(t)}, "change", "--plan", "--action", "block", "alice", "--live")).Result
+			listed := session(plain(h3c.CommandStaticBlacklist, "Total entries: 1", stationMAC+"   permanent"))
+			absent := session(plain(readStation, "Total number of clients: 0"))
+			rep := decode[bootstrap.AttemptReport](t,
+				l.run(cli.ExitOK, [][]step{listed, absent}, "change", "--apply", plan.ID, "--confirm", plan.ID)).Result
+			ctx := t.Context()
+			// The first proof is authorized. Access changes while logging in
+			// for the second step, so that session must close without a read.
+			d := &revokingStationDialer{Dialer: connectortest.NewDialer(t, listed, session())}
+			if source == "inventory" {
+				d.revoke = func() error {
+					path := filepath.Join(l.home, ".gatework", "environments", "controllers.yml")
+					return os.WriteFile(path, []byte("devices:\n  - {id: ac2, name: AC-2, mgmt: 198.51.100.2, platform: h3c_wireless}\n"), 0600)
+				}
+			} else {
+				var revoked atomic.Bool
+				d.revoke = func() error { revoked.Store(true); return nil }
+				ctx = operator.Operation{}.WithDeviceAuthorization(ctx, func(module string, target device.Device) bool {
+					return module == "wireless" && target.ID == "ac1" && !revoked.Load()
+				})
+			}
+			var out, diag bytes.Buffer
+			code := cli.Run(ctx, []string{"change", "--verify", rep.Execution, "--settings", l.settings, "--json"}, cli.Env{
+				Home: l.home, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diag,
+				Configure: func(o *bootstrap.Options) { o.Transport, o.DisableRecording = d, true },
+			})
+			doc := decode[struct {
+				Steps      []bootstrap.StationProof
+				Stopped    string
+				NotChecked int `json:"not_checked"`
+			}](t, out.Bytes())
+			if code != term.ExitUndecided || len(d.Auth) != 2 || doc.Result.Stopped != "permission_denied" ||
+				doc.Result.NotChecked != 1 || len(doc.Result.Steps) != 1 || !doc.Result.Steps[0].RuntimeVerified ||
+				doc.Result.Steps[0].Step != rep.Outcomes[0].Plan {
+				t.Fatalf("revoked verification: exit=%d sessions=%d %s %s", code, len(d.Auth), &out, &diag)
+			}
+		})
+	}
+}
 
 func newKickPlan(t *testing.T) (*lab, string, []string) {
 	t.Helper()

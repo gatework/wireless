@@ -6,6 +6,8 @@ import "slices"
 // radio. Zero values mean "not configured", which on H3C means the
 // feature is off or at its default.
 type RadioPolicy struct {
+	// Enabled records an explicit administrative state. Nil inherits it.
+	Enabled *bool `json:"enabled,omitempty"`
 	// RejectRSSI refuses new associations below this RSSI
 	// ("option client reject enable rssi N").
 	RejectRSSI int `json:"reject_rssi,omitempty"`
@@ -31,6 +33,12 @@ func (p RadioPolicy) Merge(o RadioPolicy) RadioPolicy {
 			*dst = v
 		}
 	}
+	if o.Enabled != nil {
+		p.Enabled = o.Enabled
+	}
+	if p.Enabled != nil {
+		p.Enabled = new(*p.Enabled)
+	}
 	set(&p.RejectRSSI, o.RejectRSSI)
 	set(&p.AntiStickyRSSI, o.AntiStickyRSSI)
 	set(&p.AntiStickyInterval, o.AntiStickyInterval)
@@ -47,6 +55,8 @@ func (p RadioPolicy) Merge(o RadioPolicy) RadioPolicy {
 type APGroup struct {
 	Name string   `json:"name"`
 	APs  []string `json:"aps,omitempty"`
+	// Bands applies group defaults to a known radio band, independently of ID.
+	Bands map[Band]RadioPolicy `json:"bands,omitempty"`
 	// Models maps an AP model to its radio policies by radio ID.
 	Models map[string]map[int]RadioPolicy `json:"models,omitempty"`
 }
@@ -70,12 +80,21 @@ type RRM struct {
 // its model, overridden by the AP's own radio settings. group may be
 // empty, in which case the group listing the AP is used.
 func (c *Configuration) PolicyFor(group, model, ap string, radio int) RadioPolicy {
+	return c.PolicyForBand(group, model, ap, radio, BandUnset)
+}
+
+// PolicyForBand applies the band's group defaults, model radio settings,
+// then per-AP overrides. An unknown band uses only numbered settings.
+func (c *Configuration) PolicyForBand(group, model, ap string, radio int, band Band) RadioPolicy {
 	if group == "" {
 		group = c.groupOf(ap)
 	}
 	var p RadioPolicy
 	if g, ok := c.Groups[group]; ok {
-		p = g.Models[model][radio]
+		if band != BandUnset {
+			p = g.Bands[band]
+		}
+		p = p.Merge(g.Models[model][radio])
 	}
 	if a, ok := c.APs[ap]; ok {
 		p = p.Merge(a.Radios[radio])

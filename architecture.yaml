@@ -1,5 +1,7 @@
 # Package layering (STANDARD.md ARC-1), checked by archcheck.
 declared:
+  - ./inspect
+  - ./internal/inspection
   - ./operator
   - ./observation
   - ./controller

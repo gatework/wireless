@@ -101,7 +101,7 @@ func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
 		switch {
-		case !v.Radio.Up:
+		case !v.Radio.Up && !v.Radio.StateUnknown:
 			s.ChannelUsageStatus = "down"
 		case v.Radio.Measured():
 			s.ChannelUsage = new(v.Radio.Usage)

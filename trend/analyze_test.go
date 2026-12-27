@@ -252,3 +252,80 @@ func TestReplacedAPDoesNotInheritLoad(t *testing.T) {
 		t.Fatalf("cross-AP metrics: %+v", r)
 	}
 }
+
+func TestBatchFailurePreventsMovementThroughAnotherController(t *testing.T) {
+	t.Parallel()
+	for _, failFirst := range []bool{false, true} {
+		a := analyzer(t, trend.BySite)
+		at := end.Add(-time.Hour)
+		add(t, a, sample(at, "ac1", "one", 25, 50))
+		move := sample(at.Add(time.Minute), "ac1", "two", 25, 50)
+		failed := trend.Sample{Collection: move.Collection, Controller: "ac2", Attempt: move.Attempt, Failure: "collection_failed", ClientGap: true}
+		if failFirst {
+			add(t, a, failed)
+		}
+		add(t, a, move)
+		if !failFirst {
+			add(t, a, failed)
+		}
+		add(t, a, sample(at.Add(2*time.Minute), "ac1", "three", 25, 50))
+		r := a.Report(nil)
+		m := r.Groups[0].Current
+		if !r.Incomplete || m.Stations != 6 || m.Roams != 0 || m.StationHours != 0 {
+			t.Fatalf("partial batch produced movement or lost measurements: %+v", m)
+		}
+	}
+}
+
+func TestPairOnlyTimelyRadioLoad(t *testing.T) {
+	t.Parallel()
+	for _, by := range []trend.GroupBy{trend.ByAP, trend.BySite, trend.BySSID} {
+		for _, delta := range []time.Duration{-99 * time.Minute, -30 * time.Minute, 30 * time.Minute, 30*time.Minute + time.Nanosecond, 99 * time.Minute} {
+			a := analyzer(t, by)
+			at := end.Add(-100 * time.Minute)
+			if delta < 0 {
+				at = end.Add(-time.Minute)
+			}
+			s := sample(at, "ac1", "office", 22, 90)
+			s.APsAt = at.Add(delta)
+			s.Snapshot.AccessPoints.ObservedAt = s.APsAt
+			add(t, a, s)
+			r := a.Report(nil)
+			if len(r.Groups) != 1 || r.Current.APSamples != 1 || r.Current.ClientSamples != 1 || r.Groups[0].Current.Stations != 2 {
+				t.Fatalf("%s offset=%v lost independent facts: %+v", by, delta, r)
+			}
+			m := r.Groups[0].Current
+			stale := delta.Abs() > 30*time.Minute
+			if stale != slices.Contains(r.Current.Reasons, "observation_time_mismatch") {
+				t.Errorf("%s offset=%v reasons=%v", by, delta, r.Current.Reasons)
+			}
+			if !stale {
+				if m.LoadSamples != 1 || m.CongestedPercent == nil || *m.CongestedPercent != 100 {
+					t.Errorf("%s offset=%v timely load lost: %+v", by, delta, m)
+				}
+				continue
+			}
+			if m.LoadSamples != 0 || m.CongestedPercent != nil || m.Congested != 0 || (m.Measured > 0) != (by != trend.BySSID) {
+				t.Errorf("%s offset=%v stale radio join: %+v", by, delta, m)
+			}
+		}
+	}
+}
+
+func TestTrendResumesAfterMissingPoll(t *testing.T) {
+	t.Parallel()
+	a := analyzer(t, trend.BySite)
+	for i, ap := range []string{"X", "", "A", "B", "A"} {
+		s := sample(end.Add(time.Minute*time.Duration(i-6)), "ac1", ap, 20, 90)
+		if ap == "" {
+			s.ClientsAt, s.APsAt = time.Time{}, time.Time{}
+			s.ClientGap, s.Failure = true, "collection_failed"
+		}
+		add(t, a, s)
+	}
+	r := a.Report(nil)
+	m := r.Groups[0].Current
+	if r.Current.Skipped != 1 || !slices.Contains(r.Current.Reasons, "collection_failed") || m.Roams != 4 || m.PingPong != 2 {
+		t.Fatalf("missing poll should separate the fresh segment: %+v", r)
+	}
+}

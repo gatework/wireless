@@ -206,7 +206,7 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(a.settingsCommand())
+	root.AddCommand(a.settingsCommand(), a.inspectCommand())
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
@@ -215,7 +215,7 @@ func (a *app) root() *cobra.Command {
 	ncli.ApplySections(root,
 		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts", "timeline"}},
 		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam", "trend"}},
-		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status"}},
+		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status", "inspect"}},
 		ncli.Section{ID: "changes", Title: "终端处置与黑名单：", Commands: []string{"change", "block"}},
 		ncli.Section{ID: "settings", Title: "工具设置：", Commands: []string{"settings"}},
 	)

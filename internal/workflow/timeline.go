@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gatework/netops/v2/cache"
@@ -40,6 +41,8 @@ type StationEvent struct {
 	SourceDigest   evidence.Digest    `json:"source_digest,omitempty"`
 	DeviceTime     time.Time          `json:"device_time,omitzero"`
 	host           string
+	online         time.Duration
+	onlineKnown    bool
 	APID           int            `json:"ap_id,omitempty"`
 	AP             string         `json:"ap,omitempty"`
 	SSID           string         `json:"ssid,omitempty"`
@@ -117,9 +120,9 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 	if err := ctx.Err(); err != nil {
 		return stationMember{}, err
 	}
-	key := cache.DeviceKey(d, d.Labels["view"])
-	if id == "" || !d.Mgmt.IsValid() || receipt.DeviceKey() != key || c.DeviceKey != "" && c.DeviceKey != key || c.Host.IsValid() && c.Host.Unmap() != d.Mgmt.Unmap() {
-		return stationMember{}, errors.New("wireless: inconsistent history member identity")
+	key, err := historyKey(id, d, c, receipt)
+	if err != nil {
+		return stationMember{}, err
 	}
 	m := stationMember{base: StationEvent{host: d.Mgmt.String(), Collection: id, DeviceKey: key, Controller: d.ID, ObservedAt: at, Kind: "gap"}}
 	if receipt.Failure != "" && len(receipt.Dimensions) == 0 {
@@ -173,8 +176,8 @@ func (t *StationTimeline) addSnapshot(s *wireless.Snapshot, base StationEvent) {
 		start := len(t.Events)
 		for _, c := range s.Clients.Facts {
 			if c.MAC == t.MAC {
-				e.APID = c.APID
-				e.AP, e.SSID, e.Address, e.IPv6, e.VLAN = c.APName, c.SSID, c.IPv4, c.IPv6, c.VLAN
+				e.APID, e.online, e.onlineKnown = c.APID, c.Online, c.OnlineKnown
+				e.AP, e.SSID, e.Address, e.IPv6, e.VLAN = strings.Clone(c.APName), strings.Clone(c.SSID), c.IPv4, c.IPv6, c.VLAN
 				t.append(e)
 			}
 		}
@@ -188,7 +191,7 @@ func (t *StationTimeline) addSnapshot(s *wireless.Snapshot, base StationEvent) {
 			e.SourceDigest = tableDigest(sessions)
 			for _, a := range sessions.Facts {
 				if a.MAC == t.MAC {
-					e.AP, e.SSID, e.Address, e.IPv6 = a.APName, a.SSID, a.IPv4, a.IPv6
+					e.AP, e.SSID, e.Address, e.IPv6 = strings.Clone(a.APName), strings.Clone(a.SSID), a.IPv4, a.IPv6
 					e.VLAN, e.AuthorizedVLAN, e.DeviceTime = a.InitialVLAN, a.AuthorizedVLAN, a.OnlineSince
 					t.append(e)
 				}
@@ -231,9 +234,7 @@ func (t *StationTimeline) movements(p roam.Params) {
 	}
 	// An unseen controller can contain a competing association anywhere in
 	// the window. Keep observed events but omit inferred transitions.
-	if len(t.MissingControllers) > 0 {
-		return
-	}
+	canInfer := len(t.MissingControllers) == 0
 	var last *StationEvent
 	for i := range t.Events {
 		e := &t.Events[i]
@@ -245,7 +246,7 @@ func (t *StationTimeline) movements(p roam.Params) {
 		if gaps[e.Collection] {
 			last = nil
 		}
-		if e.Kind != "association" || gaps[e.Collection] {
+		if e.Kind != "association" {
 			continue
 		}
 		if claims[e.Collection] > 1 || instants[e.ObservedAt.UTC()] > 1 {
@@ -254,18 +255,22 @@ func (t *StationTimeline) movements(p roam.Params) {
 			last = nil
 			continue
 		}
+		if !canInfer || gaps[e.Collection] {
+			continue
+		}
 		if last != nil {
-			track := p.Analyze([]roam.Observation{
-				{At: last.ObservedAt, DeviceKey: last.DeviceKey, Host: last.host, SSID: last.SSID, APID: last.APID, AP: last.AP, MAC: t.MAC},
-				{At: e.ObservedAt, DeviceKey: e.DeviceKey, Host: e.host, SSID: e.SSID, APID: e.APID, AP: e.AP, MAC: t.MAC},
-			})
-			if len(track.Events) == 1 {
-				e.Transition = track.Events[0].Kind
+			if move, ok := p.Transition(last.observation(t.MAC), e.observation(t.MAC)); ok {
+				e.Transition = move.Kind
 			}
 		}
 		last = e
 	}
 	t.Events = slices.DeleteFunc(t.Events, func(e StationEvent) bool { return e.Kind == "absent" })
+}
+
+func (e *StationEvent) observation(mac wireless.MAC) roam.Observation {
+	return roam.Observation{At: e.ObservedAt, DeviceKey: e.DeviceKey, Host: e.host, SSID: e.SSID,
+		APID: e.APID, AP: e.AP, MAC: mac, Online: e.online, OnlineKnown: e.onlineKnown}
 }
 
 // tableEvent keeps data-quality gaps separate from positive station events.

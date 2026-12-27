@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless/health"
+	"github.com/gatework/wireless/inspect"
 	"github.com/gatework/wireless/internal/cli"
 )
 
@@ -42,6 +43,15 @@ func TestCollectedHealthPublishesExactRuleOutcomes(t *testing.T) {
 		t.Fatalf("missing witnessed access point: %+v", rows)
 	}
 	err = environment.Read(t.Context(), path, func(db *sql.DB) error {
+		// This lab has two clients, below the five-client coverage threshold.
+		// An empty finding list therefore cannot supply a passing assessment.
+		var coverage string
+		if err := db.QueryRow("SELECT status FROM v1_findings WHERE collection_id=? AND rule=?", got.CollectionID, string(health.RuleCoverageHole)).Scan(&coverage); err != nil {
+			return err
+		}
+		if coverage != "unobserved" {
+			t.Errorf("insufficient coverage samples recorded as %q", coverage)
+		}
 		var total, failed, skipped int
 		err := db.QueryRow("SELECT count(*),sum(status='fail'),sum(status='skipped') FROM v1_findings WHERE collection_id=?", got.CollectionID).Scan(&total, &failed, &skipped)
 		if err == nil && (total != len(got.Controllers[0].Assessment.Rules) || failed == 0 || skipped == 0) {
@@ -69,5 +79,25 @@ func TestCollectedHealthReuseNeedsNewFleetEvidence(t *testing.T) {
 			rule.Reason == assess.ReasonInsufficientEvidence && slices.Contains(rule.Missing, health.DimensionFleetClients)
 	}) {
 		t.Fatalf("reused client table cannot witness the fleet check: %+v", rules)
+	}
+}
+
+func TestCollectedHealthInspectionRoundTrip(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	collect := func() string {
+		t.Helper()
+		doc := decode[health.Report](t, l.run(cli.ExitOK, [][]step{fullSweep(t)}, "health", "--collect", "--all"))
+		return doc.Result.CollectionID
+	}
+	before, after := collect(), collect()
+	rule := string(health.RuleRadioBusy)
+	saved := decode[inspect.Page[inspect.Transition]](t, l.run(cli.ExitOK, nil, "inspect", "risk", "compare", "--before", before, "--after", after, "--rule", rule)).Result
+	if len(saved.Rows) != 1 || saved.Rows[0].State != "persistent" || len(saved.Observations) != 2 {
+		t.Fatalf("lost saved decisions: %+v", saved)
+	}
+	actual := decode[inspect.Page[inspect.Finding]](t, l.run(cli.ExitOK, nil, "inspect", "risk", "list", "--collection-id", after, "--rule", rule)).Result
+	if len(actual.Rows) != 1 || actual.Rows[0].Object != saved.Rows[0].Object || actual.Rows[0].Measurement == nil || actual.Rows[0].Measurement.Value != 82 || !slices.Contains(actual.Rows[0].EvidenceRefs, saved.Rows[0].After.ObservationID) {
+		t.Fatalf("reassessment lost the object or its witness: %+v", actual)
 	}
 }

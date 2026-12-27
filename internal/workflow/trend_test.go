@@ -40,6 +40,7 @@ func TestTrendReplayContinuity(t *testing.T) {
 	}{
 		{"reused", false}, {"other_table", false}, {"failed", true},
 		{"partial", true}, {"wrong_time", true}, {"fallback_command", true},
+		{"mismatched_dimension", true}, {"mismatched_probe", true}, {"other_command_batch", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,6 +62,13 @@ func TestTrendReplayContinuity(t *testing.T) {
 							r.Dimensions[0].Status = evidence.StatusPartial
 						case "wrong_time":
 							r.Dimensions[0].ObservedAt = at.Add(-time.Hour)
+						case "mismatched_dimension":
+							r.Dimensions[0].Identity = cache.IdentityMismatch
+						case "mismatched_probe":
+							r.Dimensions[0].Commands[0].Identity = cache.IdentityMismatch
+							c.Outputs[0].Identity = cache.IdentityMismatch
+						case "other_command_batch":
+							c.Outputs[0].CollectionID = "other"
 						case "fallback_command":
 							r.Dimensions[0].Commands[0].Source = cache.SourceFallback
 						}

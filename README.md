@@ -28,6 +28,10 @@
 
 由 v0.21.0 升级时，请先核对 [NetOps v2 迁移说明](docs/migration-v2.md)和[验收清单](docs/acceptance-v2.md)。通过 MCP 按固定采集批次关联终端、AP 和认证会话，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
 
+## AI 与对象查询
+
+用 `wireless inspect controller list --environment lab --json` 发现可见批次。按设备、AP、射频和终端逐层查询，再从巡检记录复验风险。13 项只读操作的字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
+
 ## 构建
 
 ```sh

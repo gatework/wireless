@@ -29,6 +29,17 @@ type observationKey struct {
 	digest    evidence.Digest
 }
 
+// historyKey validates the member envelope before selecting any commands.
+// A management address alone cannot distinguish two views or replacements.
+func historyKey(id string, d device.Device, c capture.Capture, r cache.Receipt) (string, error) {
+	key := cache.DeviceKey(d, d.Labels["view"])
+	if id == "" || !d.Mgmt.IsValid() || r.DeviceKey() != key || c.DeviceKey != "" && c.DeviceKey != key ||
+		c.Host.IsValid() && c.Host.Unmap() != d.Mgmt.Unmap() || r.Identity == cache.IdentityMismatch {
+		return "", errors.New("wireless: inconsistent history member identity")
+	}
+	return key, nil
+}
+
 // Trend replays only complete, independently observed tables. Neither
 // max-age reuse nor a fallback after a failed probe is a new observation.
 func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, expected map[string]bool) (trend.Report, error) {
@@ -45,11 +56,11 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		key := cache.DeviceKey(d, d.Labels["view"])
-		if c.DeviceKey != "" && c.DeviceKey != key || r.Device.Mgmt.IsValid() && r.DeviceKey() != key ||
-			c.Host.IsValid() && c.Host.Unmap() != d.Mgmt.Unmap() {
-			return errors.New("trend: history member identity mismatch")
+		key, err := historyKey(id, d, c, r)
+		if err != nil {
+			return err
 		}
+		c.Host = d.Mgmt
 		s := trend.Sample{Collection: id, Controller: d.ID, DeviceKey: key, Site: d.Site, Attempt: at}
 		selected := selectTables(&s, c, r, seen)
 		if len(selected.Outputs) > 0 {
@@ -120,7 +131,7 @@ func selectObservation(deviceKey string, dst *capture.Capture, c capture.Capture
 	if dim.Source == cache.SourceReused {
 		return ""
 	}
-	if dim.Source != cache.SourceCollected || !dim.Status.Complete() || dim.ObservedAt.IsZero() || len(dim.Commands) == 0 {
+	if dim.Source != cache.SourceCollected || dim.Identity == cache.IdentityMismatch || !dim.Status.Complete() || dim.ObservedAt.IsZero() || len(dim.Commands) == 0 {
 		return "incomplete_dimension"
 	}
 	var outputs []capture.Output
@@ -128,7 +139,8 @@ func selectObservation(deviceKey string, dst *capture.Capture, c capture.Capture
 	var oldest time.Time
 	for _, cmd := range dim.Commands {
 		o, ok := c.Answer(cmd.Command)
-		if !ok || !o.OK() || cmd.Failure != "" || cmd.Source != cache.SourceCollected || o.RecordedAt.IsZero() ||
+		if !ok || cmd.Failure != "" || cmd.Source != cache.SourceCollected || o.RecordedAt.IsZero() ||
+			cmd.Identity == cache.IdentityMismatch || o.Identity != cmd.Identity || o.CollectionID != cmd.CollectionID ||
 			o.Digest() != cmd.Digest || !o.RecordedAt.Equal(cmd.ObservedAt) {
 			return "missing_command"
 		}

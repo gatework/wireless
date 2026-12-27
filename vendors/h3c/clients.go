@@ -16,38 +16,78 @@ import (
 // Clients decodes the client listing in this probe's scope. A station
 // panel also needs its serving radio's other clients to measure load.
 func (v *Vendor) Clients(ctx context.Context, c capture.Capture) evidence.Observation[wireless.Client] {
+	obs, _ := v.clientListing(ctx, c)
+	return obs
+}
+
+func (v *Vendor) clientListing(ctx context.Context, c capture.Capture) (evidence.Observation[wireless.Client], *wireless.StationCoverage) {
 	o, ok := c.Output(v.command(wireless.DimensionClients))
 	if !ok {
-		return evidence.NotRequested[wireless.Client](wireless.DimensionClients)
+		return evidence.NotRequested[wireless.Client](wireless.DimensionClients), nil
 	}
-	obs := parseClientsContext(ctx, o, v.stationFor(wireless.DimensionClients))
-	if v.scoped[wireless.DimensionClients] == "" {
-		return obs
+	target := v.stationFor(wireless.DimensionClients)
+	obs := parseClientsContext(ctx, o, target)
+	if target.IsZero() {
+		return obs, nil
 	}
-	if len(obs.Facts) == 0 {
-		return obs
+	if len(obs.Facts) > 1 {
+		obs.Status = evidence.StatusPartial
+	}
+	scope := &wireless.StationCoverage{MAC: target, Association: obs.Status, ObservedAt: obs.ObservedAt, Peers: evidence.StatusNotRequested}
+	if len(obs.Facts) != 1 || v.stationOnly || !obs.Status.Complete() {
+		return obs, scope
 	}
 	client := obs.Facts[0]
-	peers, ok := c.Output(v.RadioClientsCommand(client))
-	if !ok || !peers.OK() {
-		obs.Status = evidence.StatusPartial
-		return obs
+	command := v.RadioClientsCommand(client)
+	peers, ok := c.Output(command)
+	if command == "" || !ok || !peers.OK() {
+		scope.Peers, obs.Status = evidence.StatusFailed, evidence.StatusPartial
+		return obs, scope
 	}
 	radio := parseClientsContext(ctx, peers, wireless.MAC{})
 	obs.Sources = append(obs.Sources, radio.Sources...)
 	obs.Issues = append(obs.Issues, radio.Issues...)
+	scope.Peers = radio.Status
+	if !radio.Status.Complete() || !sameRadio(client, radio.Facts) {
+		if radio.Status.Complete() {
+			scope.Peers = evidence.StatusPartial
+		}
+		obs.Status = evidence.StatusPartial
+		return obs, scope
+	}
 	if radio.ObservedAt.Before(obs.ObservedAt) {
 		obs.ObservedAt = radio.ObservedAt
 	}
-	if radio.Status != evidence.StatusComplete {
-		obs.Status = evidence.StatusPartial
-	}
 	for _, peer := range radio.Facts {
-		if peer.MAC != client.MAC && peer.APName == client.APName && peer.RadioID == client.RadioID {
+		if peer.MAC != client.MAC {
 			obs.Facts = append(obs.Facts, peer)
 		}
 	}
-	return obs
+	return obs, scope
+}
+
+// The station may have moved between the two commands. Its earlier
+// association remains useful, but a mismatched listing cannot prove load.
+func sameRadio(client wireless.Client, rows []wireless.Client) bool {
+	seen := make(map[wireless.MAC]bool, len(rows))
+	apID := client.APID
+	for _, peer := range rows {
+		if seen[peer.MAC] || peer.APName != client.APName || peer.RadioID != client.RadioID {
+			return false
+		}
+		if peer.APID != 0 {
+			if apID != 0 && apID != peer.APID {
+				return false
+			}
+			apID = peer.APID
+		}
+		if peer.MAC == client.MAC && (peer.SSID != "" && client.SSID != "" && peer.SSID != client.SSID ||
+			!peer.BSSID.IsZero() && !client.BSSID.IsZero() && peer.BSSID != client.BSSID) {
+			return false
+		}
+		seen[peer.MAC] = true
+	}
+	return seen[client.MAC]
 }
 
 // parseClients decodes "display wlan client verbose".

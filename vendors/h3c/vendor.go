@@ -56,9 +56,10 @@ type Options struct {
 
 // Vendor decodes H3C Comware V7 wireless controller output.
 type Vendor struct {
-	location *time.Location
-	station  wireless.MAC
-	scoped   map[evidence.Dimension]string
+	location    *time.Location
+	station     wireless.MAC
+	stationOnly bool
+	scoped      map[evidence.Dimension]string
 }
 
 // New returns an H3C vendor.
@@ -85,6 +86,14 @@ func (v *Vendor) ForStation(mac wireless.MAC) *Vendor {
 		wireless.DimensionDot1X:   CommandDot1X + suffix,
 		wireless.DimensionMAC:     CommandMAC + suffix,
 	}}
+}
+
+// ForStationOnly scopes a query like ForStation, without requesting a
+// radio load. This is sufficient for a station's own association history.
+func (v *Vendor) ForStationOnly(mac wireless.MAC) *Vendor {
+	scope := v.ForStation(mac)
+	scope.stationOnly = true
+	return scope
 }
 
 // ForCapture resolves each station dimension against the listings present in
@@ -147,7 +156,7 @@ var apCommandName = regexp.MustCompile(`^[a-zA-Z0-9_./\[\]-]{1,64}$`)
 // RadioClientsCommand selects the associated radio's peers for the link load
 // calculation. Only a scoped station read needs this additional observation.
 func (v *Vendor) RadioClientsCommand(c wireless.Client) string {
-	if v.scoped[wireless.DimensionClients] == "" || c.MAC != v.station || c.RadioID < 1 || !apCommandName.MatchString(c.APName) {
+	if v.stationOnly || v.scoped[wireless.DimensionClients] == "" || c.MAC != v.station || c.RadioID < 1 || !apCommandName.MatchString(c.APName) {
 		return ""
 	}
 	return fmt.Sprintf("display wlan client ap %s radio %d verbose", c.APName, c.RadioID)
@@ -234,7 +243,7 @@ func (v *Vendor) stationSnapshot(ctx context.Context, c capture.Capture) (*wirel
 			}
 		}
 	}
-	s.Clients = v.Clients(ctx, c)
+	s.Clients, s.Station = v.clientListing(ctx, c)
 	if o, ok := c.Output(v.command(wireless.DimensionDot1X)); ok {
 		s.Dot1X = v.parseSessionsContext(ctx, wireless.DimensionDot1X, wireless.AuthDot1X, o, loc)
 	}

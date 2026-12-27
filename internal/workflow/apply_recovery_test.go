@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 
 	"github.com/gatework/netops/v2/apply"
 	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/change"
 	"github.com/gatework/netops/v2/device"
@@ -31,6 +33,7 @@ type stationFaultPort struct {
 	*dialer
 	fault   string
 	revoked atomic.Bool
+	reads   atomic.Int32
 }
 
 func (d *stationFaultPort) Open(ctx context.Context, target device.Device, fn func(context.Context, ops.Session) error) (error, error) {
@@ -38,6 +41,9 @@ func (d *stationFaultPort) Open(ctx context.Context, target device.Device, fn fu
 		transport, ok := s.(session)
 		if !ok {
 			return errors.New("unexpected synthetic session")
+		}
+		if d.fault == "revoke on open" {
+			d.revoked.Store(true)
 		}
 		return fn(ctx, &stationFaultSession{session: transport, port: d})
 	})
@@ -50,8 +56,20 @@ type stationFaultSession struct {
 }
 
 func (s *stationFaultSession) Collect(ctx context.Context, commands []string, b *budget.Budget) (capture.Capture, error) {
+	s.port.reads.Add(1)
 	c, err := s.session.Collect(ctx, commands, b)
 	s.reads++
+	if s.port.fault == "wrong precheck" && s.reads == 1 || s.port.fault == "wrong readback" && s.reads == 2 {
+		for i := range c.Outputs {
+			c.Outputs[i].Identity = cache.IdentityMismatch
+		}
+	}
+	if s.port.fault == "wrong capture key" && s.reads == 1 {
+		c.DeviceKey = "unrelated-controller"
+	}
+	if s.port.fault == "wrong capture host" && s.reads == 2 {
+		c.Host = netip.MustParseAddr("192.0.2.253")
+	}
 	if s.port.fault == "revoke after precheck" && s.reads == 1 || s.port.fault == "revoke before save" && s.reads == 2 {
 		s.port.revoked.Store(true)
 	}
@@ -70,7 +88,8 @@ func (s *stationFaultSession) Write(ctx context.Context, cmd change.Command) err
 		return errors.New("synthetic interrupted command")
 	}
 	err := s.session.Write(ctx, cmd)
-	if s.port.fault == "revoke after view" && cmd.Text == "system-view" {
+	if s.port.fault == "revoke after view" && cmd.Text == "system-view" ||
+		s.port.fault == "revoke after writes" && cmd.Text == "return" {
 		s.port.revoked.Store(true)
 	}
 	return err
@@ -168,6 +187,37 @@ func TestStationRevocationDuringSession(t *testing.T) {
 	}
 }
 
+func TestStationGrantRequiredForEachProbe(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		fault  string
+		reads  int32
+		writes int
+	}{
+		{"revoke on open", 0, 0},
+		{"revoke after writes", 1, 3},
+	} {
+		x := executeStationFault(t, tc.fault, true)
+		o := x.report.Outcomes[0]
+		if x.port.reads.Load() != tc.reads || len(x.ac.writes) != tc.writes || x.ac.saves != 0 ||
+			o.Succeeded() || o.Record.Sent() != (tc.writes > 0) || !slices.Contains(o.Codes, failure.CodeRejected) {
+			t.Errorf("%s: reads=%d writes=%d saves=%d outcome=%+v", tc.fault, x.port.reads.Load(), len(x.ac.writes), x.ac.saves, o)
+		}
+	}
+}
+
+func TestStationVerificationGrantWithdrawnDuringLogin(t *testing.T) {
+	t.Parallel()
+	x := executeStationFault(t, "complete", false)
+	x.port.fault = "revoke on open"
+	reads := x.port.reads.Load()
+	ctx := operator.Operation{}.WithDeviceAuthorization(t.Context(), func(string, device.Device) bool { return !x.port.revoked.Load() })
+	proofs, ok, err := bootstrap.VerifyAttempt(ctx, x.st, x.attempt, x.review, h3c.New(h3c.Options{}), x.port)
+	if !errors.Is(err, ops.ErrUnauthorized) || ok || len(proofs) != 0 || x.port.reads.Load() != reads {
+		t.Fatalf("verification after withdrawal: reads=%d proofs=%+v ok=%t err=%v", x.port.reads.Load()-reads, proofs, ok, err)
+	}
+}
+
 func TestStationVerificationRequiresExecutionEvidence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -244,6 +294,60 @@ func TestStationReplayWithLostReadback(t *testing.T) {
 	repeat, err := bootstrap.ExecuteStations(ctx, x.st, next, x.review, h3c.New(h3c.Options{}), x.port, nil, stationLeases(t), "ops", governance.Policy{})
 	if !errors.Is(err, bootstrap.ErrStationPending) || x.port.opens != sessions || repeat.Previous != x.attempt.ID {
 		t.Fatalf("missing readback admitted replay, err=%v sessions=%d prior=%s", err, x.port.opens-sessions, repeat.Previous)
+	}
+}
+
+type conflictingStationSession struct{ ops.Session }
+
+func (conflictingStationSession) Identity() cache.IdentityStatus { return cache.IdentityMismatch }
+
+type conflictingStationPort struct{ ops.Dialer }
+
+func (p conflictingStationPort) Open(ctx context.Context, d device.Device, f func(context.Context, ops.Session) error) (error, error) {
+	return p.Dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
+		return f(ctx, conflictingStationSession{s})
+	})
+}
+
+func TestStationReadbackRejectsControllerMismatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		fault  string
+		writes int
+	}{
+		{"wrong precheck", 0},
+		{"wrong readback", 3},
+		{"wrong capture key", 0},
+		{"wrong capture host", 3},
+	} {
+		x := executeStationFault(t, tc.fault, true)
+		o := x.report.Outcomes[0]
+		saved, err := bootstrap.ReadAttempt(t.Context(), x.st, x.attempt, x.review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair := saved.Readbacks[o.Plan]
+		if x.ac.saves != 0 || len(x.ac.writes) != tc.writes || o.Succeeded() || pair.After != nil ||
+			(pair.Before != nil) != (tc.writes > 0) || !slices.Contains(o.Codes, failure.CodeDrifted) {
+			t.Errorf("%s: writes=%v saves=%d evidence=%+v codes=%v", tc.fault, x.ac.writes, x.ac.saves, pair, o.Codes)
+		}
+	}
+	x := executeStationFault(t, "complete", false)
+	ctx := operator.Operation{}.WithDeviceAuthorization(t.Context(), func(string, device.Device) bool { return true })
+	for _, tc := range []struct {
+		port  ops.Dialer
+		fault string
+	}{
+		{conflictingStationPort{x.port}, "complete"},
+		{x.port, "wrong capture key"},
+	} {
+		x.port.fault = tc.fault
+		proofs, ok, err := bootstrap.VerifyAttempt(ctx, x.st, x.attempt, x.review, h3c.New(h3c.Options{}), tc.port)
+		if err != nil || ok || len(proofs) != 1 || proofs[0].Current != nil || proofs[0].RuntimeVerified ||
+			proofs[0].Status != "unconfirmed" || proofs[0].Reason != "identity_mismatch" || len(proofs[0].Diagnostics) != 1 ||
+			proofs[0].Diagnostics[0].Stage != apply.StageVerify || proofs[0].Diagnostics[0].Code != failure.CodeDrifted {
+			t.Fatalf("wrong controller verified: %+v ok=%t err=%v", proofs, ok, err)
+		}
 	}
 }
 

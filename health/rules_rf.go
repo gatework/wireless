@@ -33,31 +33,31 @@ var rfRequired = []evidence.Dimension{wireless.DimensionClients, wireless.Dimens
 
 func rfRules() []assess.Rule[Controller] {
 	return []assess.Rule[Controller]{
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleStickyClients, Title: "AP 下有疑似粘滞终端", Severity: assess.SeverityMedium,
 			Category: assess.CategoryRuntime, Requires: append(slices.Clone(rfRequired), wireless.DimensionConfiguration),
 			Verify: rfRequired, Params: []assess.Param{assess.Integer("min_clients", 2)},
 		}, stickyClients),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RulePoorQualityShare, Title: "AP 下链路质量差的终端占比高", Severity: assess.SeverityMedium,
 			Category: assess.CategoryCapacity, Requires: rfRequired, Verify: rfRequired,
 			Params: []assess.Param{assess.Number("share_percent", 30), assess.Integer("min_clients", 5)},
 		}, poorQualityShare),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleCochannel, Title: "同 AP 组信道规划不佳（同频密集或 2.4G 重叠信道）", Severity: assess.SeverityLow,
 			Category: assess.CategoryCapacity, Requires: []evidence.Dimension{wireless.DimensionAccessPoints},
 			Params: []assess.Param{assess.Integer("min_radios", 5), assess.Number("share_percent", 40)},
 		}, cochannel),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleBandImbalance, Title: "双频 AP 上 2.4G 终端占比过高", Severity: assess.SeverityLow,
 			Category: assess.CategoryCapacity, Requires: append(slices.Clone(rfRequired), wireless.DimensionConfiguration),
 			Params: []assess.Param{assess.Number("share_percent", 50), assess.Integer("min_clients", 10)},
 		}, bandImbalance),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RulePolicyConflict, Title: "射频策略妨碍漫游", Severity: assess.SeverityMedium,
 			Category: assess.CategoryConfiguration, Requires: []evidence.Dimension{wireless.DimensionAccessPoints, wireless.DimensionConfiguration},
 		}, policyConflict),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RulePingPong, Title: "终端乒乓漫游", Severity: assess.SeverityMedium,
 			Category: assess.CategoryRuntime, Requires: []evidence.Dimension{DimensionRoaming},
 		}, pingPong),
@@ -67,11 +67,14 @@ func rfRules() []assess.Rule[Controller] {
 func stickyClients(in assess.Input[Controller]) []assess.Finding {
 	per := map[string][]string{}
 	var order []string
-	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+	nearby := in.Model.neighbours()
+	links := in.Model.clients()
+	for i := range links {
+		v := &links[i]
 		if v.AP == nil {
 			continue
 		}
-		if st := in.Model.Roaming.Sticky(in.Model.Index, &v); st.Suspected {
+		if st := nearby.Sticky(v); st.Suspected {
 			if per[v.Client.APName] == nil {
 				order = append(order, v.Client.APName)
 			}
@@ -81,6 +84,7 @@ func stickyClients(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range order {
 		if macs := per[ap]; len(macs) >= in.Params.Integer("min_clients") {
+			in.Model.measured(RuleStickyClients, in.Model.ap(ap), len(macs), 0)
 			out = append(out, assess.Finding{Subject: in.Model.ap(ap), Actual: strconv.Itoa(len(macs)), Detail: sample(macs)})
 		}
 	}
@@ -94,11 +98,13 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	}
 	per := map[string]*tally{}
 	var order []string
-	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+	links := in.Model.clients()
+	for i := range links {
+		v := &links[i]
 		if v.AP == nil {
 			continue
 		}
-		s := in.Model.Quality.Assess(quality.InputOf(&v))
+		s := in.Model.Quality.Assess(quality.InputOf(v))
 		if s.Grade == quality.GradeUnknown {
 			continue
 		}
@@ -124,6 +130,7 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 		if t.total < in.Params.Integer("min_clients") || pct < in.Params.Number("share_percent") {
 			continue
 		}
+		in.Model.measured(RulePoorQualityShare, in.Model.ap(ap), t.poor, t.total)
 		top := quality.CauseNone
 		for c, n := range t.causes {
 			if n > t.causes[top] || n == t.causes[top] && c < top {
@@ -150,7 +157,7 @@ func runningRadios(s *wireless.Snapshot, f func(ap *wireless.AccessPoint, r *wir
 			continue
 		}
 		for j := range ap.Radios {
-			if r := &ap.Radios[j]; r.Up && r.Channel != 0 {
+			if r := &ap.Radios[j]; !r.StateUnknown && r.Up && r.Channel != 0 {
 				f(ap, r)
 			}
 		}
@@ -161,7 +168,7 @@ func runningRadios(s *wireless.Snapshot, f func(ap *wireless.AccessPoint, r *wir
 func denseChannels(in assess.Input[Controller]) []assess.Finding {
 	channels := map[string]map[int]int{}
 	runningRadios(in.Model.Snapshot, func(ap *wireless.AccessPoint, r *wireless.Radio) {
-		if r.Band() != wireless.Band5G {
+		if ap.Group == "" || r.Band() != wireless.Band5G {
 			return
 		}
 		if channels[ap.Group] == nil {
@@ -182,7 +189,9 @@ func denseChannels(in assess.Input[Controller]) []assess.Finding {
 			in.Model.evaluated(RuleCochannel, in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String()))
 		}
 		if total >= in.Params.Integer("min_radios") && float64(count)*100/float64(total) >= in.Params.Number("share_percent") {
-			out = append(out, assess.Finding{Subject: in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String()),
+			subject := in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String())
+			in.Model.measured(RuleCochannel, subject, count, total)
+			out = append(out, assess.Finding{Subject: subject,
 				Actual: fmt.Sprintf(detailChannelShare, busiest, count, total)})
 		}
 	}
@@ -199,7 +208,9 @@ func overlappingChannels(in assess.Input[Controller]) []assess.Finding {
 	})
 	var out []assess.Finding
 	for _, g := range sortedKeys(overlap) {
-		out = append(out, assess.Finding{Subject: in.Model.subject().Child("group", g).Child("band", wireless.Band2G4.String()),
+		subject := in.Model.subject().Child("group", g).Child("band", wireless.Band2G4.String())
+		in.Model.measured(RuleCochannel, subject, len(overlap[g]), 0)
+		out = append(out, assess.Finding{Subject: subject,
 			Actual: strconv.Itoa(len(overlap[g])), Detail: fmt.Sprintf(detailOverlap, sample(overlap[g]))})
 	}
 	return out
@@ -219,7 +230,9 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 	navigation := cfg != nil && cfg.RRM.BandNavigation
 	type tally struct{ total, low int }
 	per := map[string]*tally{}
-	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+	links := in.Model.clients()
+	for i := range links {
+		v := &links[i]
 		if v.AP == nil {
 			continue
 		}
@@ -246,6 +259,7 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 		}
 		in.Model.evaluated(RuleBandImbalance, in.Model.ap(ap.Name))
 		if pct := float64(t.low) * 100 / float64(t.total); pct >= in.Params.Number("share_percent") {
+			in.Model.measured(RuleBandImbalance, in.Model.ap(ap.Name), t.low, t.total)
 			detail := fmt.Sprintf(detailBand, t.low, t.total)
 			if !navigation {
 				detail += detailNoNavigation
@@ -259,6 +273,9 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 func dualBand(ap wireless.AccessPoint) bool {
 	var low, high bool
 	for _, r := range ap.Radios {
+		if r.StateUnknown {
+			continue
+		}
 		low = low || r.Up && r.Band() == wireless.Band2G4
 		high = high || r.Up && r.Band() == wireless.Band5G
 	}
@@ -293,7 +310,14 @@ func policyConflict(in assess.Input[Controller]) []assess.Finding {
 		if e.Low != 0 || e.High != 0 {
 			actual = fmt.Sprintf(detailPolicyValues, len(aps), e.Low, e.High)
 		}
-		out = append(out, assess.Finding{Subject: in.Model.subject().Child("policy", string(code)), Actual: actual,
+		subject := in.Model.subject().Child("policy", string(code))
+		if d := in.Model.detail(RulePolicyConflict, subject); d != nil {
+			d.count = len(aps)
+			for _, name := range aps {
+				d.affected = append(d.affected, in.Model.ap(name).Child("policy", string(code)))
+			}
+		}
+		out = append(out, assess.Finding{Subject: subject, Actual: actual,
 			Detail: code.Word() + "：" + sample(aps)})
 	}
 	return out

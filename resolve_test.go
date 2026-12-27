@@ -2,6 +2,7 @@ package wireless_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/gatework/wireless"
 )
@@ -45,5 +46,43 @@ func TestIndex_Resolve(t *testing.T) {
 	q, _ := wireless.ParseQuery("0200-5e10-0001")
 	if r := ix.Resolve(q); len(r[0].Online) != 2 {
 		t.Errorf("online controllers = %v", r[0].Online)
+	}
+}
+
+func TestInferredStationNeedsOneConsistentAssociation(t *testing.T) {
+	t.Parallel()
+	m := mac("0200-5e10-0001")
+	client := wireless.Client{MAC: m, APName: "one", AKM: "802.1x", Username: "alice"}
+	auth := wireless.AuthSession{MAC: m, Kind: wireless.AuthDot1X, Username: "alice"}
+	for _, tc := range []struct {
+		name string
+		edit func(*wireless.Snapshot)
+	}{
+		{"handoff", func(s *wireless.Snapshot) {
+			other := client
+			other.APName = "two"
+			s.Clients.Facts = append(s.Clients.Facts, other)
+		}},
+		{"repeated session", func(s *wireless.Snapshot) { s.Dot1X.Facts = append(s.Dot1X.Facts, auth) }},
+		{"unknown time", func(s *wireless.Snapshot) { s.Dot1X.ObservedAt = time.Time{} }},
+		{"stale", func(s *wireless.Snapshot) { s.Dot1X.ObservedAt = s.Clients.ObservedAt.Add(-time.Hour) }},
+		{"other authenticator", func(s *wireless.Snapshot) { s.Dot1X.Facts[0].Kind = wireless.AuthMAC }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.1"}, time.Time{})
+			s.Clients = observation(wireless.DimensionClients, client)
+			s.Dot1X = observation(wireless.DimensionDot1X, auth)
+			tc.edit(s)
+			ix := wireless.NewIndex(s)
+			q, _ := wireless.ParseQuery("alice")
+			if got := ix.Resolve(q); len(got) != 1 || !got[0].Ambiguous || len(wireless.Actionable(got)) != 0 {
+				t.Fatalf("ambiguous station resolved: %+v", got)
+			}
+			q, _ = wireless.ParseQuery(m.String())
+			if got := wireless.Actionable(ix.Resolve(q)); len(got) != 1 || got[0].MAC != m {
+				t.Fatalf("explicit station lost: %+v", got)
+			}
+		})
 	}
 }

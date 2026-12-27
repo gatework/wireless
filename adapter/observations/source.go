@@ -11,21 +11,27 @@ import (
 // Source returns the unique witness of a freshly collected single-command
 // table. A partial, ambiguous or inherited receipt is not a new observation.
 func Source(m *environment.Member, collection string, table evidence.Dimension) string {
+	if m.Receipt.Identity == cache.IdentityMismatch {
+		return ""
+	}
 	var ref string
 	for _, dim := range m.Receipt.Dimensions {
 		if dim.Dimension != table {
 			continue
 		}
-		if ref != "" || !dim.Status.Complete() || dim.Source != cache.SourceCollected || dim.ObservedAt.IsZero() || len(dim.Commands) != 1 {
+		if dim.Identity == cache.IdentityMismatch || ref != "" || !dim.Status.Complete() || dim.Source != cache.SourceCollected || dim.ObservedAt.IsZero() || len(dim.Commands) != 1 {
 			return ""
 		}
 		cmd := dim.Commands[0]
-		if !dim.MatchesCommand(cmd.Command) || cmd.Failure != "" || cmd.ObservedAt.After(time.Now()) {
+		if cmd.Identity == cache.IdentityMismatch || !dim.MatchesCommand(cmd.Command) || cmd.Failure != "" || cmd.ObservedAt.After(time.Now()) {
 			return ""
 		}
 		count := 0
 		for _, o := range m.Capture.Outputs {
 			if o.Command == cmd.Command {
+				if o.Identity == cache.IdentityMismatch {
+					return ""
+				}
 				count++
 			}
 		}

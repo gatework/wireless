@@ -35,6 +35,12 @@ func (a *app) rfCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for v := range ix.AccessPoints() {
+				if v.APConflict && a.partialRead == nil {
+					a.partialRead = errIncomplete
+					break
+				}
+			}
 			report := rfReport{
 				Channels: channelPlan(ix, want),
 				APs:      apQuality(ix, cfg.Models.Quality),
@@ -89,12 +95,12 @@ func channelPlan(ix *wireless.Index, want wireless.Band) []channelRow {
 	rows := map[key]*channelRow{}
 	var order []key
 	for v := range ix.AccessPoints() {
-		if !v.AP.Running() {
+		if v.APConflict || !v.AP.Running() {
 			continue
 		}
 		for _, r := range v.AP.Radios {
 			b := r.Band()
-			if !r.Up || r.Channel == 0 || want != wireless.BandUnset && b != want {
+			if r.StateUnknown || !r.Up || r.Channel == 0 || want != wireless.BandUnset && b != want {
 				continue
 			}
 			k := key{v.Controller.Host, v.AP.Group, b}
@@ -139,47 +145,55 @@ type apQualityRow struct {
 // minRanked is the fewest clients for an AP's percentile to mean much.
 const minRanked = 3
 
+type apScores struct {
+	row    apQualityRow
+	scores []int
+	causes map[quality.Cause]int
+}
+
+func (x *apScores) add(band wireless.Band, score quality.Score) {
+	x.row.Clients++
+	x.scores = append(x.scores, score.Total)
+	switch band {
+	case wireless.Band2G4:
+		x.row.Band24++
+	case wireless.Band5G:
+		x.row.Band5++
+	case wireless.Band6G:
+		x.row.Band6++
+	case wireless.BandUnset:
+	}
+	if score.Grade == quality.GradeFair || score.Grade == quality.GradePoor {
+		x.row.Poor++
+		x.causes[score.Cause]++
+	}
+}
+
 // apQuality scores every client and aggregates per AP, worst first by
 // the 10th percentile — the experience of the unluckiest users.
 func apQuality(ix *wireless.Index, p quality.Profile) []apQualityRow {
-	type acc struct {
-		row    apQualityRow
-		scores []int
-		causes map[quality.Cause]int
-	}
-	per := map[string]*acc{}
-	var order []string
-	for v := range ix.Clients() {
-		s := p.Assess(quality.InputOf(&v))
-		if s.Grade == quality.GradeUnknown {
-			continue
-		}
-		k := v.Controller.Host + "/" + v.Client.APName
-		x, ok := per[k]
-		if !ok {
-			x = &acc{row: apQualityRow{Controller: v.Controller, AP: v.Client.APName}, causes: map[quality.Cause]int{}}
-			per[k] = x
-			order = append(order, k)
-		}
-		x.row.Clients++
-		x.scores = append(x.scores, s.Total)
-		switch v.Band() {
-		case wireless.Band2G4:
-			x.row.Band24++
-		case wireless.Band5G:
-			x.row.Band5++
-		case wireless.Band6G:
-			x.row.Band6++
-		case wireless.BandUnset:
-		}
-		if s.Grade == quality.GradeFair || s.Grade == quality.GradePoor {
-			x.row.Poor++
-			x.causes[s.Cause]++
+	per := map[*wireless.AccessPoint]*apScores{}
+	var order []*apScores
+	for _, snapshot := range ix.Snapshots() {
+		for _, v := range ix.ClientLinks(snapshot) {
+			if v.APConflict || v.AP == nil {
+				continue
+			}
+			s := p.Assess(quality.InputOf(&v))
+			if s.Grade == quality.GradeUnknown {
+				continue
+			}
+			x, ok := per[v.AP]
+			if !ok {
+				x = &apScores{row: apQualityRow{Controller: v.Controller, AP: v.Client.APName}, causes: map[quality.Cause]int{}}
+				per[v.AP] = x
+				order = append(order, x)
+			}
+			x.add(v.Band(), s)
 		}
 	}
 	out := make([]apQualityRow, 0, len(order))
-	for _, k := range order {
-		x := per[k]
+	for _, x := range order {
 		if len(x.scores) < minRanked {
 			continue
 		}
@@ -212,15 +226,19 @@ type policyRow struct {
 
 func policyIssues(ix *wireless.Index) []policyRow {
 	var out []policyRow
+	configs := make(map[string]*wireless.Configuration)
 	for _, s := range ix.Snapshots() {
-		cfg, ok := s.Config()
-		if !ok {
+		if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
+			configs[s.Controller.Host] = cfg
+		}
+	}
+	for v := range ix.AccessPoints() {
+		cfg := configs[v.Controller.Host]
+		if cfg == nil || v.APConflict {
 			continue
 		}
-		for i := range s.AccessPoints.Facts {
-			for _, issue := range roam.CheckPolicy(cfg, &s.AccessPoints.Facts[i]) {
-				out = append(out, policyRow{Controller: s.Controller, Issue: issue})
-			}
+		for _, issue := range roam.CheckPolicy(cfg, v.AP) {
+			out = append(out, policyRow{Controller: v.Controller, Issue: issue})
 		}
 	}
 	return out

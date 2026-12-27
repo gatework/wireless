@@ -57,3 +57,41 @@ func TestRecoveryRequiresMatchingAPAndSufficientSample(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownMeasurementsDoNotFailOrRecover(t *testing.T) {
+	t.Parallel()
+	in, err := health.New(assess.Policy{}, nil, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := snapshot()
+	s.Capacity.LicensesRemainingUnknown = true
+	s.AccessPoints.Facts[0].EchoLossUnknown = true
+	s.AccessPoints.Facts[0].Radios[1].StateUnknown = true
+	s.AccessPoints.Facts[1].State = ""
+	r, err := in.RunCollected(t.Context(), wireless.NewIndex(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range r.Findings() {
+		switch f.Rule {
+		case health.RuleLicenseLow, health.RuleAPNotRunning, health.RuleAPEchoLoss, health.RuleRadioDown:
+			t.Errorf("unverified finding: %s", f.Rule)
+		}
+	}
+	for _, id := range []assess.RuleID{health.RuleLicenseLow, health.RuleAPEchoLoss, health.RuleRadioDown} {
+		got := in.Outcomes(r.Controllers[0], assess.Observation{Rule: string(id), Status: "pass"})
+		if len(got) != 1 || got[0].Status != "unobserved" {
+			t.Errorf("unknown evidence supplied recovery for %s: %v", id, got)
+		}
+	}
+	s.Capacity.LicensesRemainingUnknown, s.Capacity.LicensesRemaining = false, 0
+	r, err = in.RunCollected(t.Context(), wireless.NewIndex(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := in.Outcomes(r.Controllers[0], assess.Observation{Rule: string(health.RuleLicenseLow), Status: "fail"})
+	if len(got) != 1 || got[0].Status != "fail" {
+		t.Fatal("a measured zero license balance must be actionable")
+	}
+}

@@ -44,6 +44,15 @@ func (c Controller) Label() string {
 	return c.Name + "(" + c.Host + ")"
 }
 
+// StationCoverage separates a targeted association from the optional
+// follow-up listing of clients on its serving radio. Neither covers an AC.
+type StationCoverage struct {
+	MAC         MAC             `json:"mac"`
+	Association evidence.Status `json:"association"`
+	ObservedAt  time.Time       `json:"observed_at,omitzero"`
+	Peers       evidence.Status `json:"peers"`
+}
+
 // Snapshot is everything observed on one controller at one time. Every
 // dimension carries its own completeness; a dimension that was not
 // collected has status not_requested and no facts.
@@ -51,6 +60,8 @@ type Snapshot struct {
 	Controller  Controller `json:"controller"`
 	CollectedAt time.Time  `json:"collected_at"`
 	Capacity    APCapacity `json:"capacity"`
+	// Station is nil for a controller-wide client table.
+	Station *StationCoverage `json:"station,omitempty"`
 
 	Clients       evidence.Observation[Client]        `json:"clients"`
 	AccessPoints  evidence.Observation[AccessPoint]   `json:"access_points"`

@@ -16,6 +16,9 @@ const (
 	APIdle APState = "Idle"
 )
 
+// Known reports whether the CAPWAP state has defined semantics here.
+func (s APState) Known() bool { return s == APRun || s == APIdle }
+
 // AccessPoint is one AP as the controller reports it.
 type AccessPoint struct {
 	Name   string     `json:"name"`
@@ -38,6 +41,8 @@ type AccessPoint struct {
 	// an unstable path between the AP and the controller.
 	EchoRequests int `json:"echo_requests,omitempty"`
 	LostEchoes   int `json:"lost_echoes,omitempty"`
+	// EchoLossUnknown marks missing, malformed or contradictory counters.
+	EchoLossUnknown bool `json:"echo_loss_unknown,omitempty"`
 
 	Radios []Radio           `json:"radios,omitempty"`
 	Extra  map[string]string `json:"extra,omitempty"`
@@ -46,10 +51,10 @@ type AccessPoint struct {
 // Running reports whether the AP is joined and serving.
 func (a *AccessPoint) Running() bool { return a.State == APRun }
 
-// EchoLoss returns the fraction of keepalives lost, or zero when none were
-// sent.
+// EchoLoss returns the fraction of keepalives lost, or zero when the sample
+// is unavailable.
 func (a *AccessPoint) EchoLoss() float64 {
-	if a.EchoRequests <= 0 {
+	if a.EchoLossUnknown || a.EchoRequests <= 0 || a.LostEchoes < 0 || a.LostEchoes > a.EchoRequests {
 		return 0
 	}
 	return float64(a.LostEchoes) / float64(a.EchoRequests)
@@ -60,11 +65,15 @@ func (a *AccessPoint) Radio(id int) (*Radio, bool) {
 	return uniqueBy(a.Radios, id, func(r *Radio) int { return r.ID })
 }
 
-// Radio is one AP radio.
+// Radio is one AP radio. A literal without unknown flags retains the
+// original wire semantics of a reported state and usage, including 0%.
+// For partial observations, start with [NewRadio].
 type Radio struct {
 	ID    int  `json:"id"`
 	BSSID MAC  `json:"bssid,omitzero"`
 	Up    bool `json:"up"`
+	// StateUnknown distinguishes an absent or unfamiliar state from Down.
+	StateUnknown bool `json:"state_unknown,omitempty"`
 	// Type is the PHY and band, for example "802.11ax(5GHz)".
 	Type    string `json:"type,omitempty"`
 	Channel int    `json:"channel,omitempty"`
@@ -84,6 +93,12 @@ type Radio struct {
 	Extra map[string]string `json:"extra,omitempty"`
 }
 
+// NewRadio returns an inventory record with no observed state or usage.
+// Set each value and clear its corresponding unknown flag together.
+func NewRadio(id int) Radio {
+	return Radio{ID: id, StateUnknown: true, UsageUnknown: true}
+}
+
 // Plausible noise floor range. Controllers print 0 or values such as -35
 // for radios that did not measure, which must not count as noise.
 const (
@@ -101,7 +116,9 @@ func (r *Radio) Noise() (int, bool) {
 
 // Measured reports whether the radio's utilization is a measurement: a
 // radio that is down reports zero usage, which means nothing.
-func (r *Radio) Measured() bool { return r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100 }
+func (r *Radio) Measured() bool {
+	return !r.StateUnknown && r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100
+}
 
 // Band derives the band from the radio type, falling back to the channel.
 func (r *Radio) Band() Band {
@@ -135,4 +152,6 @@ type APCapacity struct {
 	Max               int `json:"max"`
 	Licenses          int `json:"licenses"`
 	LicensesRemaining int `json:"licenses_remaining"`
+	// LicensesRemainingUnknown distinguishes a missing or invalid count from zero.
+	LicensesRemainingUnknown bool `json:"licenses_remaining_unknown,omitempty"`
 }

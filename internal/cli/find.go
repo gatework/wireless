@@ -118,8 +118,12 @@ func apsTable(views []wireless.APView) *table {
 	t := newTable(headAPs...)
 	for _, v := range views {
 		ap := v.AP
+		count := fmt.Sprint(v.Clients)
+		if v.APConflict {
+			count = "-"
+		}
 		t.add(v.Controller.Label(), ap.Name, dash(string(ap.State)), dash(ap.Model), addrCell(ap.IP), macCell(ap.MAC),
-			fmt.Sprint(v.Clients), durationCell(ap.Online), dash(ap.Software))
+			count, durationCell(ap.Online), dash(ap.Software))
 	}
 	return t
 }

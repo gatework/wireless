@@ -68,9 +68,15 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 	}
 	bouncing := slices.DeleteFunc(slices.Clone(tracks), func(t roam.Track) bool { return t.PingPong == nil })
 	var sticky []stickyRow
-	for v := range ix.Clients() {
-		if st := cfg.Models.Roaming.Sticky(ix, &v); st.Suspected {
-			sticky = append(sticky, stickyRow{Controller: v.Controller, MAC: v.Client.MAC, AP: v.Client.APName, RSSI: v.Client.RSSI, Sticky: st})
+	for _, s := range ix.Snapshots() {
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		nearby := cfg.Models.Roaming.Neighbourhood(s)
+		for _, v := range ix.ClientLinks(s) {
+			if st := nearby.Sticky(&v); st.Suspected {
+				sticky = append(sticky, stickyRow{Controller: v.Controller, MAC: v.Client.MAC, AP: v.Client.APName, RSSI: v.Client.RSSI, Sticky: st})
+			}
 		}
 	}
 	slices.SortStableFunc(sticky, func(a, b stickyRow) int {

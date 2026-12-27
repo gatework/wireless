@@ -78,6 +78,7 @@ func TestChannelUsageJSON(t *testing.T) {
 	}{
 		{"missing", false, false, 0, "missing", "null"},
 		{"down", false, false, 0, "down", "null"},
+		{"state missing", false, false, 0, "unknown", "null"},
 		{"unknown", true, true, 0, "unknown", "null"},
 		{"measured zero", true, false, 0, "measured", "0"},
 		{"measured full", true, false, 100, "measured", "100"},
@@ -87,7 +88,7 @@ func TestChannelUsageJSON(t *testing.T) {
 			c := wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1, Online: time.Hour, IPv4State: wireless.AddressInvalid, AKM: "802.1x", Username: "alice"}
 			ix, v := station(c, func(s *wireless.Snapshot) {
 				s.Dot1X = complete(wireless.DimensionDot1X, wireless.AuthSession{Kind: wireless.AuthDot1X, MAC: c.MAC, Username: "bob", InitialVLAN: 1, AuthorizedVLAN: 42})
-				s.AccessPoints.Facts[0].Radios = []wireless.Radio{{ID: 1, Up: tc.up, Usage: tc.usage, UsageUnknown: tc.unknown}}
+				s.AccessPoints.Facts[0].Radios = []wireless.Radio{{ID: 1, Up: tc.up, StateUnknown: tc.name == "state missing", Usage: tc.usage, UsageUnknown: tc.unknown}}
 				if tc.name == "missing" {
 					s.AccessPoints.Facts = nil
 				}

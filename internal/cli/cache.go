@@ -36,6 +36,28 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 	if err != nil {
 		return nil, err
 	}
+	return a.decodeIndex(ctx, cfg, captures)
+}
+
+// stationPlanIndex retains the three required tables and their original
+// receipts. A replay may also include configuration for time zones or a
+// blacklist preview. A foreign configuration cannot support either purpose.
+func (a *app) stationPlanIndex(ctx context.Context, cfg *bootstrap.Config) (*wireless.Index, error) {
+	captures, err := a.selectedCaptures(ctx, cfg, workflow.StationPlanDimensions())
+	if err != nil {
+		return nil, err
+	}
+	for i, c := range captures {
+		if o, ok := c.Output(h3c.CommandConfiguration); ok && o.Identity == cache.IdentityMismatch {
+			captures[i].Outputs = slices.DeleteFunc(slices.Clone(c.Outputs), func(o capture.Output) bool {
+				return o.Command == h3c.CommandConfiguration
+			})
+		}
+	}
+	return a.decodeIndex(ctx, cfg, captures)
+}
+
+func (a *app) decodeIndex(ctx context.Context, cfg *bootstrap.Config, captures []capture.Capture) (*wireless.Index, error) {
 	ix, err := workflow.Decode(ctx, a.readVendor(cfg), captures, cfg.Parallel)
 	if err != nil {
 		return nil, err

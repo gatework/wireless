@@ -22,7 +22,9 @@ func TestStationScope_Resolve(t *testing.T) {
 	s := wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.1"}, time.Time{})
 	m := wireless.MAC{2, 0, 0, 0, 0, 1}
 	s.Clients.Facts = []wireless.Client{{MAC: m}}
-	s.Dot1X.Facts = []wireless.AuthSession{{MAC: m, Username: "alice"}}
+	s.Dot1X.Facts = []wireless.AuthSession{{MAC: m, Kind: wireless.AuthDot1X, Username: "alice"}}
+	s.Clients.Status, s.Dot1X.Status = evidence.StatusComplete, evidence.StatusComplete
+	s.Clients.ObservedAt, s.Dot1X.ObservedAt = t0, t0
 	scope := workflow.StationScope{Index: wireless.NewIndex(s)}
 	a, issues, err := scope.Resolve([]string{"alice", m.H3C()}, true)
 	if err != nil || len(issues) > 0 || len(a) != 1 || len(a[0].Online) != 1 ||
@@ -125,6 +127,37 @@ func TestStationScopeIncompleteEvidence(t *testing.T) {
 			if err != nil || (len(got) > 0) != tc.infer || (len(issues) > 0) == tc.infer {
 				t.Fatalf("inferred %+v: %s %v %v %v", tc, q, got, issues, err)
 			}
+		}
+	}
+}
+
+func TestStationScopeChecksOnlySelectedPlanObservations(t *testing.T) {
+	t.Parallel()
+	d := acs(1)[0]
+	s := wireless.NewSnapshot(wireless.Controller{Host: d.Mgmt.String()}, t0)
+	s.Clients.Status, s.Dot1X.Status, s.MAC.Status = evidence.StatusComplete, evidence.StatusComplete, evidence.StatusComplete
+	s.Clients.Facts = []wireless.Client{{MAC: wireless.MAC{2, 0, 0, 0, 0, 1}, Username: "alice"}}
+	for _, tc := range []struct {
+		name     string
+		identity cache.IdentityStatus
+		dim      cache.DimensionReceipt
+		reject   bool
+	}{
+		{"receipt", cache.IdentityMismatch, cache.DimensionReceipt{}, true},
+		{"client table", "", cache.DimensionReceipt{Dimension: wireless.DimensionClients, Identity: cache.IdentityMismatch}, true},
+		{"authentication command", "", cache.DimensionReceipt{Dimension: wireless.DimensionDot1X, Commands: []cache.CommandReceipt{{Identity: cache.IdentityMismatch}}}, true},
+		{"MAC authentication", cache.IdentityMismatch, cache.DimensionReceipt{Dimension: wireless.DimensionMAC, Identity: cache.IdentityMismatch}, true},
+		{"optional table", cache.IdentityMismatch, cache.DimensionReceipt{Dimension: wireless.DimensionAccessPoints, Identity: cache.IdentityMismatch}, false},
+		{"matched", cache.IdentityMatched, cache.DimensionReceipt{Dimension: wireless.DimensionClients, Identity: cache.IdentityMatched}, false},
+	} {
+		fr := cache.Freshness{Device: d, Receipt: &cache.Receipt{Source: cache.SourceStored, Identity: tc.identity, Dimensions: []cache.DimensionReceipt{tc.dim}},
+			Attempt: &cache.Receipt{Identity: cache.IdentityMismatch}}
+		fresh := workflow.Freshness{Controllers: []workflow.ControllerFreshness{{Host: s.Controller.Host, Freshness: fr}}}
+		scope := workflow.SelectStations(nil, fresh, wireless.NewIndex(s), true)
+		got, issues, err := scope.Resolve([]string{"alice"}, false)
+		if err != nil || tc.reject && (len(got) != 0 || len(issues) != 1 || !issues[0].IdentityMismatch || len(scope.Index.Snapshots()) != 0) ||
+			!tc.reject && (len(got) != 1 || len(issues) != 0 || len(got[0].Online) != 1) {
+			t.Errorf("%s: targets=%v issues=%v err=%v", tc.name, got, issues, err)
 		}
 	}
 }

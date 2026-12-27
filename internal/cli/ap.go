@@ -31,13 +31,16 @@ func (a *app) apCommand() *cobra.Command {
 			if len(args) == 0 {
 				return a.listAccessPoints(cmd, ix)
 			}
-			views := ix.Find(q).APs
-			if len(views) == 0 {
+			details := ix.FindAPs(q)
+			if len(details) == 0 {
 				return a.noMatches(q.String(), []apDetail{})
 			}
-			details := make([]apDetail, 0, len(views))
-			for _, v := range views {
-				details = append(details, newAPDetail(ix, v, weak))
+			for i := range details {
+				d := &details[i]
+				if d.APConflict && a.partialRead == nil {
+					a.partialRead = errIncomplete
+				}
+				orderAPClients(d, weak)
 			}
 			if a.json {
 				return a.emitJSON(details)
@@ -60,6 +63,9 @@ func (a *app) apCommand() *cobra.Command {
 func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index) error {
 	var views []wireless.APView
 	for v := range ix.AccessPoints() {
+		if v.APConflict && a.partialRead == nil {
+			a.partialRead = errIncomplete
+		}
 		views = append(views, v)
 	}
 	// Problems first: APs that are not running, then by load.
@@ -78,42 +84,34 @@ func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index) error {
 	return a.list(apsTable(views))
 }
 
-// apDetail is one AP with its BSSs and stations.
-type apDetail struct {
-	wireless.APView
-	BSS     []wireless.BSS        `json:"bss"`
-	Clients []wireless.ClientView `json:"clients"`
-}
+type apDetail = wireless.APDetail
 
-func newAPDetail(ix *wireless.Index, v wireless.APView, weak int) apDetail {
-	d := apDetail{APView: v}
-	if s, ok := ix.Snapshot(v.Controller.Host); ok {
-		for _, b := range s.BSS.Facts {
-			if b.APName == v.AP.Name {
-				d.BSS = append(d.BSS, b)
-			}
-		}
-	}
-	for c := range ix.Clients() {
-		if c.Controller.Host == v.Controller.Host && c.Client.APName == v.AP.Name && (weak <= 0 || c.Client.RSSI > 0 && c.Client.RSSI < weak) {
-			d.Clients = append(d.Clients, c)
-		}
+func orderAPClients(d *apDetail, weak int) {
+	if weak > 0 {
+		d.Clients = slices.DeleteFunc(d.Clients, func(c wireless.ClientView) bool {
+			return c.Client.RSSI <= 0 || c.Client.RSSI >= weak
+		})
 	}
 	slices.SortStableFunc(d.Clients, func(x, y wireless.ClientView) int {
 		return cmp.Or(cmp.Compare(boolRank(x.Client.RSSI <= 0), boolRank(y.Client.RSSI <= 0)), cmp.Compare(x.Client.RSSI, y.Client.RSSI))
 	})
-	return d
 }
 
 func (a *app) renderAP(d apDetail) error {
 	ap := d.AP
 	a.printf(msgAPTitle, ap.Name, d.Controller.Label())
+	echo := "-"
+	if !ap.EchoLossUnknown && ap.EchoRequests > 0 {
+		echo = fmt.Sprintf("%d/%d", ap.LostEchoes, ap.EchoRequests)
+	}
 	a.printf(msgAPInfo, dash(string(ap.State)), dash(ap.Model), dash(ap.Serial), addrCell(ap.IP), macCell(ap.MAC), dash(ap.Group),
-		dash(ap.Software), durationCell(ap.Online), durationCell(ap.Uptime), dash(ap.RebootReason), dash(ap.Power), ap.LostEchoes, ap.EchoRequests)
+		dash(ap.Software), durationCell(ap.Online), durationCell(ap.Uptime), dash(ap.RebootReason), dash(ap.Power), echo)
 	radios := newTable(headRadios...)
 	for _, r := range ap.Radios {
 		state := "Down"
-		if r.Up {
+		if r.StateUnknown {
+			state = "-"
+		} else if r.Up {
 			state = "Up"
 		}
 		channel := intCell(r.Channel)
@@ -130,6 +128,10 @@ func (a *app) renderAP(d apDetail) error {
 	a.printf("\n")
 	if err := radios.render(a.env.Stdout); err != nil {
 		return err
+	}
+	if d.APConflict {
+		a.printf(msgAPConflict)
+		return nil
 	}
 	if len(d.BSS) > 0 {
 		bss := newTable(headBSS...)

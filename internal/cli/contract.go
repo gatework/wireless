@@ -36,6 +36,7 @@ func BindResult(cmd *cobra.Command) {
 		return
 	}
 	id := strings.TrimPrefix(strings.ReplaceAll(cmd.CommandPath(), " ", "."), "wireless.")
+	id = strings.TrimPrefix(id, "inspect.")
 	flag := func(name string) bool {
 		f := cmd.Flags().Lookup(name)
 		return f != nil && f.Changed && f.Value.String() != "" && (f.Value.Type() != "bool" || f.Value.String() == "true")

@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,9 +10,101 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/store/snapshot"
+
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/vendors/h3c"
 )
+
+func TestChangeRejectsConflictingControllerEvidence(t *testing.T) {
+	t.Parallel()
+	root := snapshotRoot(t)
+	st, err := snapshot.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := st.Load(t.Context(), netip.MustParseAddr("198.51.100.1"))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for i := range c.Outputs {
+		c.Outputs[i].Identity = cache.IdentityMismatch
+		c.Outputs[i].CollectionID = "wrong-ac"
+	}
+	if err := st.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, target string }{
+		{"block", "alice"}, {"kick", "alice"}, {"block", "0200-5e10-0001"}, {"unblock", "192.0.2.10"},
+	} {
+		dir := t.TempDir()
+		code, out, diag := run(t, "change", "--plan", "--action", tc.kind, tc.target, "--offline", "--cache-dir", cacheRoot(root), "--journal", dir, "--json")
+		var doc struct {
+			Result   struct{ Issues []struct{ Code string } }
+			Evidence struct {
+				Controllers []struct{ Receipt cache.Receipt }
+			}
+		}
+		if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil ||
+			len(doc.Result.Issues) != 1 || doc.Result.Issues[0].Code != "identity_mismatch" ||
+			len(doc.Evidence.Controllers) != 1 || doc.Evidence.Controllers[0].Receipt.Identity != cache.IdentityMismatch ||
+			strings.Contains(out, "plan_id") {
+			t.Fatalf("%+v: exit=%d %s %s", tc, code, out, diag)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("issued plan from conflicting observations: %v %v", files, err)
+		}
+	}
+	code, out, diag := run(t, "find", "alice", "--offline", "--cache-dir", cacheRoot(root), "--json")
+	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(out, `"identity":"mismatch"`) {
+		t.Fatalf("lost read-only diagnostics: exit=%d %s %s", code, out, diag)
+	}
+}
+
+func TestChangeDoesNotTrustForeignConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, identity := range []cache.IdentityStatus{cache.IdentityMatched, cache.IdentityMismatch} {
+		root := snapshotRoot(t)
+		st, err := snapshot.Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, ok, err := st.Load(t.Context(), netip.MustParseAddr("198.51.100.1"))
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		for i := range c.Outputs {
+			o := &c.Outputs[i]
+			if o.Command == h3c.CommandConfiguration {
+				o.Identity, o.CollectionID = identity, "config-ac"
+				o.Raw = "#\nwlan static-blacklist mac-address 0200-5e10-0001\n#\nreturn"
+			}
+		}
+		if err := st.Save(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		home := labHome(t, ac1)
+		id := importRuntime(t, home, root)
+		code, out, diag := labRun(t, home, "change", "--plan", "--action", "block", "alice", "--snapshot", id, "--json")
+		var doc actionDocument
+		if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || doc.Result.ID == "" || len(doc.Result.Selection.Impact) != 2 {
+			t.Fatalf("configuration %s: exit=%d %s %s", identity, code, out, diag)
+		}
+		impact := doc.Result.Selection.Impact[0]
+		if impact.Association != "associated" || doc.Result.Selection.Impact[1].Expected != "disconnect" {
+			t.Fatal("optional evidence changed station association")
+		}
+		if identity == cache.IdentityMismatch {
+			if impact.StaticList != "unknown" || impact.Expected != "recheck" || !impact.ConfigurationAt.IsZero() || impact.ConfigurationDigest != "" {
+				t.Fatalf("foreign configuration influenced plan: %+v", impact)
+			}
+		} else if impact.StaticList != "listed" || impact.Expected != "already_satisfied" || impact.ConfigurationAt.IsZero() || !impact.ConfigurationDigest.Valid() {
+			t.Fatalf("lost matched configuration: %+v", impact)
+		}
+	}
+}
 
 type actionDocument struct {
 	Result struct {

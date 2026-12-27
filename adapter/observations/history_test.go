@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -88,5 +90,24 @@ func TestHistoryLimitsCallbacksToOverlappingAcquisitions(t *testing.T) {
 	})
 	if err != nil || accepted != 3 || !slices.Equal(ids, []string{"crossing", "first", "last"}) {
 		t.Fatalf("accepted %d, visited %v, err = %v", accepted, ids, err)
+	}
+}
+
+func TestHistoryRejectsMisnamedEnvironment(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	path := publish(t, root, "batch", epoch, member(d, epoch, wireless.DimensionClients))
+	other := filepath.Join(root, "other.sqlite")
+	if err := os.Rename(path, other); err != nil {
+		t.Fatal(err)
+	}
+	h := observations.History{Path: other}
+	err := h.Walk(t.Context(), epoch, epoch.Add(time.Hour), func(string, time.Time, device.Device, capture.Capture, cache.Receipt) error {
+		t.Fatal("visited a different environment")
+		return nil
+	})
+	if !errors.Is(err, environment.ErrReplayUnavailable) {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

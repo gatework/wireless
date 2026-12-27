@@ -62,10 +62,14 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 		}
 	}
 	cfg, loc := configuration(ctx, content, admission)
+	decoder := policyDecoder{content: content, sc: r.sc}
+	for _, profile := range admission.Profiles {
+		decoder.applyProfile(&cfg, profile)
+	}
 	if r.cancelled(ctx) {
 		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
 	}
-	if !o.OK() || !complete {
+	if !o.OK() || !complete || !r.sc.Status(true).Complete() {
 		cfg.StaticBlacklist = nil
 		r.sc.Issue("incomplete_configuration", 0)
 		loc = nil
@@ -97,9 +101,6 @@ func configuration(ctx context.Context, content *parse.Content, admission comwar
 			Dot1XDomain: t.Dot1XDomain, MACDomain: t.MACDomain, Portal: t.Portal,
 			PortalDomain: t.PortalDomain, PortalWebServer: t.PortalWebServer, BTM: t.BTM,
 		}
-	}
-	for _, profile := range admission.Profiles {
-		applyProfile(&cfg, content, profile)
 	}
 	var loc *time.Location
 	for s := range sections(ctx, content.Cursor()) {

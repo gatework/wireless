@@ -44,16 +44,20 @@ func Read(ctx context.Context, path, collectionID, subject string, selection dev
 	}
 	r := Report{CollectionID: collectionID, Subject: subject, Controllers: []Controller{}, Candidates: []Candidate{}}
 	var private bool
+	ref := environment.CollectionRef{Module: "wireless", ID: collectionID}
 	err = environment.Read(ctx, path, func(db *sql.DB) error {
-		err := db.QueryRowContext(ctx, "SELECT private FROM metadata JOIN v1_collections ON collection_id=? AND module='wireless'", collectionID).Scan(&private)
+		err := db.QueryRowContext(ctx, "SELECT private,metadata.environment FROM metadata JOIN v1_collections ON collection_id=? AND module=?", ref.ID, ref.Module).Scan(&private, &ref.Environment)
 		if err != nil {
 			return fmt.Errorf("wireless collection: %w", err)
 		}
-		return (reader{&r}).readControllers(ctx, db, selection, private)
+		read := reader{&r}
+		if err := read.readControllers(ctx, db, selection, private); err != nil || !private {
+			return err
+		}
+		// Keep the outer generation guard around the private replay. A new
+		// publication must not mix an old projection with a different member.
+		return read.readStations(ctx, path, ref)
 	})
-	if err == nil && private {
-		err = (reader{&r}).readStations(ctx, path)
-	}
 	if err != nil {
 		return Report{}, err
 	}
@@ -195,7 +199,7 @@ func (r reader) readCandidates(ctx context.Context, db *sql.DB, selected map[str
 	return errors.Join(rows.Err())
 }
 
-func (r reader) readStations(ctx context.Context, path string) error {
+func (r reader) readStations(ctx context.Context, path string, batch environment.CollectionRef) error {
 	vendor := h3c.New(h3c.Options{})
 	var previous string
 	var snapshot *wireless.Snapshot
@@ -204,7 +208,7 @@ func (r reader) readStations(ctx context.Context, path string) error {
 	for i := range r.Candidates {
 		c := &r.Candidates[i]
 		if c.DeviceKey != previous {
-			m, err := environment.LoadMember(ctx, path, r.CollectionID, c.DeviceKey)
+			m, err := environment.PinnedMember(ctx, path, batch, c.DeviceKey)
 			if err != nil {
 				return err
 			}
@@ -214,7 +218,7 @@ func (r reader) readStations(ctx context.Context, path string) error {
 				return fmt.Errorf("wireless association replay: %w", err)
 			}
 			ref = m.SourceObservation(r.CollectionID, snapshot.Clients.Sources)
-			sessions = verifiedSessions(r.CollectionID, &m, snapshot)
+			sessions = verifiedSessions(r.CollectionID, &m.Member, snapshot)
 		}
 		if c.ObservationID == "" || ref != c.ObservationID || !snapshot.Clients.ObservedAt.Equal(c.ObservedAt) {
 			continue

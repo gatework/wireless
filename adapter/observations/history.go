@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-
 	"time"
 
 	"github.com/gatework/netops/v2/cache"
@@ -49,6 +48,11 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 		}
 		return nil
 	}
+	name, err := environment.DatabaseName(h.Path)
+	if err != nil {
+		return err
+	}
+	ctx = environment.WithPrivateEnvironment(ctx, name)
 	refs, err := h.references(ctx, start, end)
 	if err != nil {
 		return err
@@ -57,7 +61,8 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("history: %w", err)
 		}
-		m, err := environment.LoadMember(ctx, h.Path, ref.id, ref.key)
+		batch := environment.CollectionRef{Environment: name, Module: "wireless", ID: ref.id}
+		m, err := environment.PinnedMember(ctx, h.Path, batch, ref.key)
 		if err != nil {
 			return err
 		}

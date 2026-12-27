@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Evidence kinds explain why a MAC became an action target.
@@ -51,29 +53,23 @@ func (ix *Index) Resolve(q Query) []Target {
 	if m, ok := q.MAC(); ok {
 		r.add(m, EvidenceTyped)
 	}
-	exact := func(name string) bool { return q.Textual() && name != "" && strings.EqualFold(name, q.String()) }
+	matches := func(mac MAC, v4, v6 netip.Addr, user string) bool {
+		return q.MatchMAC(mac) || q.matchAddresses(v4, v6) || q.Textual() && user != "" && strings.EqualFold(user, q.String())
+	}
 	for _, s := range ix.snapshots {
 		for _, c := range s.Clients.Facts {
-			if q.MatchMAC(c.MAC) || q.matchAddresses(c.IPv4, c.IPv6) || exact(c.Username) {
+			if matches(c.MAC, c.IPv4, c.IPv6, c.Username) {
 				r.add(c.MAC, EvidenceClient)
 			}
 		}
-		for _, a := range s.Sessions() {
-			if q.MatchMAC(a.MAC) || q.matchAddresses(a.IPv4, a.IPv6) || exact(a.Username) {
-				r.add(a.MAC, EvidenceSession)
+		for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
+			for _, a := range list {
+				if matches(a.MAC, a.IPv4, a.IPv6, a.Username) {
+					r.add(a.MAC, EvidenceSession)
+				}
 			}
 		}
-		for _, b := range s.Blocked.Facts {
-			if q.MatchMAC(b.MAC) {
-				r.add(b.MAC, EvidenceBlocked)
-			}
-		}
-		for _, c := range s.Conflicts.Facts {
-			if q.MatchAddr(c.IP) {
-				r.hint(c.NewMAC)
-				r.hint(c.OldMAC)
-			}
-		}
+		r.historical(s, q)
 	}
 	// A session-only match can still refer to a currently associated MAC.
 	// Resolve locations independently of which input supplied the identity.
@@ -90,6 +86,20 @@ func (ix *Index) Resolve(q Query) []Target {
 
 type resolver struct {
 	byMAC map[MAC]*Target
+}
+
+func (r *resolver) historical(s *Snapshot, q Query) {
+	for _, b := range s.Blocked.Facts {
+		if q.MatchMAC(b.MAC) {
+			r.add(b.MAC, EvidenceBlocked)
+		}
+	}
+	for _, c := range s.Conflicts.Facts {
+		if q.MatchAddr(c.IP) {
+			r.hint(c.NewMAC)
+			r.hint(c.OldMAC)
+		}
+	}
 }
 
 func (r *resolver) add(m MAC, evidence string) {
@@ -135,6 +145,8 @@ func Actionable(targets []Target) []Target {
 // an in-progress handover from stale evidence on a different controller.
 type identity struct {
 	sources    []Controller
+	associated bool
+	session    bool
 	user, ssid string
 	ipv4, ipv6 netip.Addr
 }
@@ -173,17 +185,16 @@ func (ix *Index) checkIdentities(r resolver) {
 			if id == nil {
 				continue
 			}
-			if !id.add(s.Controller, c.Username, c.SSID, c.IPv4, c.IPv6) || ix.conflictingSession(i, c) {
+			// Two rows for one MAC are competing claims, even if they
+			// repeat the same account and IP during a handoff.
+			if !id.add(s.Controller, c.Username, c.SSID, c.IPv4.Unmap(), c.IPv6) || id.associated ||
+				ix.serving[i].Conflicting(c.APName) || ix.conflictingSession(i, c) {
 				r.byMAC[c.MAC].Ambiguous = true
 			}
+			id.associated = true
 		}
-		for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
-			for _, a := range list {
-				if id := ids[a.MAC]; id != nil && !id.add(s.Controller, a.Username, a.SSID, a.IPv4, a.IPv6) {
-					r.byMAC[a.MAC].Ambiguous = true
-				}
-			}
-		}
+		r.checkSessions(s, ids, AuthDot1X, s.Dot1X)
+		r.checkSessions(s, ids, AuthMAC, s.MAC)
 	}
 	for m, id := range ids {
 		t := r.byMAC[m]
@@ -194,12 +205,30 @@ func (ix *Index) checkIdentities(r resolver) {
 	}
 }
 
-func (ix *Index) conflictingSession(i int, c *Client) bool {
-	kind, required := c.Access().Authenticator()
-	for _, a := range ix.sessions[stationKey{i, c.MAC}] {
-		if !sameAssociation(c, a) || required && a.Kind != kind {
-			return true
+func (r *resolver) checkSessions(s *Snapshot, ids map[MAC]*identity, kind AuthKind, table evidence.Observation[AuthSession]) {
+	verified := table.Status.Complete() && s.Clients.Status.Complete() && SessionTimeVerified(s.Clients.ObservedAt, table.ObservedAt)
+	for _, a := range table.Facts {
+		id := ids[a.MAC]
+		if id == nil {
+			continue
 		}
+		if !id.add(s.Controller, a.Username, a.SSID, a.IPv4.Unmap(), a.IPv6) || id.session || a.Kind != kind || !verified {
+			r.byMAC[a.MAC].Ambiguous = true
+		}
+		id.session = true
 	}
-	return false
+}
+
+func (ix *Index) conflictingSession(i int, c *Client) bool {
+	sessions := ix.sessions[stationKey{i, c.MAC}]
+	if len(sessions) == 0 {
+		return false
+	}
+	access := c.Access()
+	kind, required := access.Authenticator()
+	if len(sessions) > 1 || !required && access != AccessUnknown {
+		return true
+	}
+	a := sessions[0]
+	return !sameAssociation(c, a) || required && a.Kind != kind
 }

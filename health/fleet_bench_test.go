@@ -61,3 +61,32 @@ func fleetMember(id, clients, conflicts int) *wireless.Snapshot {
 	}
 	return s
 }
+
+// BenchmarkFleetArea exercises the area-based neighbourhood lookup for a
+// controller with 200 APs and 2,000 weak clients.
+func BenchmarkFleetArea(b *testing.B) {
+	opts := options()
+	opts.Roaming.AreaPattern = `^(\d+F)`
+	in, err := health.New(assess.Policy{}, nil, opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	s := fleetMember(0, 2000, 1000)
+	ap := s.AccessPoints.Facts[0]
+	s.AccessPoints.Facts = make([]wireless.AccessPoint, 200)
+	for i := range s.AccessPoints.Facts {
+		ap.Name = fmt.Sprintf("%dF-AP-%d", i/10, i)
+		s.AccessPoints.Facts[i] = ap
+	}
+	for i := range s.Clients.Facts {
+		s.Clients.Facts[i].APName = s.AccessPoints.Facts[i%len(s.AccessPoints.Facts)].Name
+		s.Clients.Facts[i].RSSI = 15 + i%10
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		r, err := in.Run(b.Context(), wireless.NewIndex(s), nil)
+		if err != nil || len(r.Controllers) != 1 {
+			b.Fatalf("inspection: %v, got %d controllers", err, len(r.Controllers))
+		}
+	}
+}
