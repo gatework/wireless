@@ -350,8 +350,12 @@ func VerifyAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, rev
 	read := workflow.ReadStation(rd)
 	authorize := stationAuthorization(ctx)
 	for i, p := range review.Plans {
-		proof := StationProof{Step: p.Meta().ID, Status: "unconfirmed"}
-		proof.StationReadback = rep.Readbacks[p.Meta().ID]
+		step := p.Meta().ID
+		proof := StationProof{
+			Step:            step,
+			Status:          "unconfirmed",
+			StationReadback: rep.Readbacks[step],
+		}
 		c, _ := action.Of(p)
 		o := rep.Outcomes[i]
 		if proof.Before != nil {

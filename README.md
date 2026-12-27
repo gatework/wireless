@@ -16,7 +16,7 @@
 - 全局巡检，按站点、SSID 或 AP 对比容量与体验趋势；
 - 受控地踢下线或加入静态黑名单。
 
-模块路径 `github.com/gatework/wireless`，要求 Go 1.26+。[设计说明](docs/design.md)介绍领域模型和诊断依据。[工程审查](docs/engineering-review.md)列出风险、修正和回归验证。部署前请核对[上线、监控与回退说明](docs/production.md)。
+模块路径 `github.com/gatework/wireless`，要求 Go 1.27+。[设计说明](docs/design.md)介绍领域模型和诊断依据。[工程审查](docs/engineering-review.md)列出风险、修正和回归验证。部署前请核对[上线、监控与回退说明](docs/production.md)。
 
 通过 MCP 按固定采集批次关联终端、AP 和认证会话，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
 

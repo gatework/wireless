@@ -46,8 +46,8 @@ type observed struct{ clients, aps bool }
 
 func newPeriod(end time.Time, window time.Duration) *period {
 	return &period{
-		Coverage: Coverage{Start: end.Add(-window), End: end},
-		batches:  make(map[string]bool), devices: make(map[string]observed),
+		Start: end.Add(-window), End: end,
+		batches: make(map[string]bool), devices: make(map[string]observed),
 		data: make(map[key]*series), tracks: make(map[wireless.MAC]station),
 		pending: make(map[wireless.MAC]int), sampled: make(map[string]bool),
 		gaps: make(map[string]bool),

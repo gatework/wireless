@@ -74,7 +74,7 @@ func addWireless(s *observation.Snapshot, host netip.Addr, snap *wireless.Snapsh
 		if client.MAC.IsZero() || !client.MAC.Unicast() {
 			continue
 		}
-		b := observation.Binding{Evidence: ce, Scope: observation.Scope{VLAN: client.VLAN}, MAC: client.MAC.String(), Local: true,
+		b := observation.Binding{Evidence: ce, VLAN: client.VLAN, MAC: client.MAC.String(), Local: true,
 			AP: client.APName, SSID: client.SSID, Radio: client.RadioID}
 		if !client.BSSID.IsZero() {
 			b.BSSID = client.BSSID.String()
