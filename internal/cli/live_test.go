@@ -13,10 +13,11 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/connectortest"
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/job"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -129,6 +130,7 @@ func (l *lab) run(want int, scripts [][]step, args ...string) []byte {
 }
 
 type document[T any] struct {
+	Status    string             `json:"status"`
 	Result    T                  `json:"result"`
 	Freshness workflow.Freshness `json:"freshness"`
 }
@@ -252,15 +254,17 @@ func TestLive_reviewApplyAndVerify(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, true)
 	type review struct {
-		ID    evidence.Digest `json:"plan_id"`
-		Steps []struct {
+		ID             evidence.Digest            `json:"plan_id"`
+		SavePolicy     int                        `json:"save_policy"`
+		SaveProcedures map[string]evidence.Digest `json:"save_procedures"`
+		Steps          []struct {
 			Step, Action, MAC, Requires string
 			Commands                    []string
 		}
 		Save bool
 	}
 	plan := decode[review](t, l.run(cli.ExitOK, [][]step{authDialogue(t)}, "change", "--plan", "--action", "block", "alice", "--save", "--live")).Result
-	if !plan.ID.Valid() || !plan.Save || len(plan.Steps) != 2 || plan.Steps[0].Action != "block" ||
+	if !plan.ID.Valid() || !plan.Save || plan.SavePolicy != 1 || len(plan.SaveProcedures) != 1 || len(plan.Steps) != 2 || plan.Steps[0].Action != "block" ||
 		plan.Steps[0].MAC != stationMAC || !slices.Contains(plan.Steps[0].Commands, "wlan static-blacklist mac-address "+stationMAC) ||
 		plan.Steps[1].Action != "kick" || plan.Steps[1].Requires != plan.Steps[0].Step {
 		t.Fatalf("review: %+v", plan)
@@ -279,27 +283,32 @@ func TestLive_reviewApplyAndVerify(t *testing.T) {
 		connectortest.Reply("return\n", "return\r\n"+prompt), listed,
 		plain("save force", "Validating file. Please wait....", "Saved the current configuration to mainboard device successfully."))
 	kick := session(oneStation(readStation), plain("reset wlan client mac-address "+stationMAC), plain(readStation, "Total number of clients: 0"))
-	report := decode[bootstrap.AttemptReport](t, l.run(cli.ExitOK, [][]step{block, kick}, "change", "--apply", id, "--confirm", id)).Result
+	doc := decode[bootstrap.AttemptReport](t, l.run(term.ExitUndecided, [][]step{block, kick}, "change", "--apply", id, "--confirm", id))
+	report := doc.Result
+	facts := report.Facts[plan.Steps[0].Step]
+	if doc.Status != "needs_review" || !facts.RuntimeVerified || !facts.SaveAcknowledged || facts.StartupVerified || !facts.SaveProcedure.Valid() {
+		t.Fatalf("runtime and save facts: %+v", doc)
+	}
 	if report.Plan != id || report.Execution == "" || !report.Finished || len(report.Outcomes) != 2 ||
-		report.Outcomes[0].Record.Status != apply.StatusVerified || !report.Outcomes[0].Saved ||
+		report.Outcomes[0].Record.Status != apply.StatusVerified || report.Outcomes[0].Saved ||
 		report.Outcomes[1].Record.Status != apply.StatusVerified || report.Outcomes[1].Saved {
 		t.Fatalf("execution: %+v", report)
 	}
+	storedReport := decode[bootstrap.AttemptReport](t, l.run(term.ExitUndecided, nil, "change", "--show", report.Execution))
+	if storedReport.Status != "needs_review" || !reflect.DeepEqual(storedReport.Result.Facts, report.Facts) {
+		t.Fatalf("replayed facts: %+v", storedReport)
+	}
 	alreadyEffective := [][]step{session(listed), session(plain(readStation, "Total number of clients: 0"))}
-	proof := decode[struct{ Steps []bootstrap.StationProof }](t, l.run(cli.ExitOK,
-		alreadyEffective, "change", "--verify", report.Execution)).Result
-	if len(proof.Steps) != 2 || proof.Steps[0].Status != "verified" || proof.Steps[1].Status != "verified" {
+	proof := decode[struct{ Steps []bootstrap.StationProof }](t, l.run(term.ExitUndecided,
+		alreadyEffective, "change", "--verify", report.Execution))
+	if proof.Status != "needs_review" || len(proof.Result.Steps) != 2 || proof.Result.Steps[0].Status != "startup_unverified" ||
+		!proof.Result.Steps[0].RuntimeVerified || !proof.Result.Steps[0].SaveAcknowledged || proof.Result.Steps[0].StartupVerified ||
+		proof.Result.Steps[1].Status != "verified" {
 		t.Fatalf("read-only verification: %+v", proof)
 	}
-
-	second := decode[bootstrap.AttemptReport](t, l.run(cli.ExitOK, alreadyEffective, "change", "--apply", id, "--confirm", id)).Result
-	if second.Plan != id || second.Execution == report.Execution || !second.Finished || len(second.Outcomes) != 2 {
-		t.Fatalf("second execution: %+v", second)
-	}
-	for _, o := range second.Outcomes {
-		if o.Record.Status != apply.StatusSatisfied || o.Record.Sent() || o.Saved {
-			t.Fatalf("already effective step: %+v", o)
-		}
+	second := decode[bootstrap.AttemptReport](t, l.run(term.ExitUndecided, nil, "change", "--apply", id, "--confirm", id)).Result
+	if second.Plan != id || second.Previous != report.Execution || second.Finished || len(second.Outcomes) != 0 {
+		t.Fatalf("attempt was allowed to repeat a pending save: %+v", second)
 	}
 	stored := decode[struct{ Unknown []string }](t, l.run(cli.ExitIncomplete, nil, "block", "list"))
 	if !slices.Equal(stored.Result.Unknown, []string{"ac1"}) || stored.Freshness.Mode != workflow.ModeOffline {

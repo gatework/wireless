@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/wireless"
 )
@@ -64,9 +64,10 @@ func classify(l parse.Line) entry {
 // label table are stored under their canonical name; every other label
 // keeps its device spelling in extra.
 type record struct {
-	line   int
-	values map[string]string
-	extra  map[string]string
+	line       int
+	values     map[string]string
+	extra      map[string]string
+	ipv4, ipv6 addressField
 	// lastKey and lastExtra locate the field a continuation line extends.
 	lastKey   string
 	lastExtra bool

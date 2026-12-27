@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -97,13 +97,17 @@ func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *ro
 }
 
 func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
-	s := Signal{RSSI: v.Client.RSSI}
+	s := Signal{RSSI: v.Client.RSSI, ChannelUsageStatus: "missing"}
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
-		if v.Radio.Measured() {
-			s.ChannelUsage = v.Radio.Usage
-		} else {
-			s.ChannelUsageUnknown = true
+		switch {
+		case !v.Radio.Up:
+			s.ChannelUsageStatus = "down"
+		case v.Radio.Measured():
+			s.ChannelUsage = new(v.Radio.Usage)
+			s.ChannelUsageStatus = "measured"
+		default:
+			s.ChannelUsageStatus = "unknown"
 		}
 	}
 	s.DBm, s.Estimated = v.SignalDBm()
@@ -128,11 +132,11 @@ type Signal struct {
 	RSSI int `json:"rssi"`
 	// DBm is the estimated signal strength; Estimated reports whether the
 	// noise floor was known.
-	DBm                 int  `json:"dbm,omitempty"`
-	Estimated           bool `json:"estimated"`
-	NoiseFloor          int  `json:"noise_floor_dbm,omitempty"`
-	ChannelUsage        int  `json:"channel_usage_percent"`
-	ChannelUsageUnknown bool `json:"channel_usage_unknown,omitempty"`
+	DBm                int    `json:"dbm,omitempty"`
+	Estimated          bool   `json:"estimated"`
+	NoiseFloor         int    `json:"noise_floor_dbm,omitempty"`
+	ChannelUsage       *int   `json:"channel_usage_percent"`
+	ChannelUsageStatus string `json:"channel_usage_status"`
 }
 
 // checkEvidence reports dimensions whose evidence is incomplete, because

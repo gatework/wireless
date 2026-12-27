@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/event"
-	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/notify"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/runs"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/event"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/notify"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store/runs"
 )
 
 // MinWatchInterval keeps watch from hammering controllers.

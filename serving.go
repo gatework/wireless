@@ -1,0 +1,101 @@
+package wireless
+
+// ServingRadios indexes one controller's inventory and client load. Keep it
+// local to the snapshot that owns the AP and radio records. A client-only
+// sample can establish peer load without claiming inventory attributes.
+type ServingRadios struct {
+	aps      map[string]*AccessPoint
+	ids      map[string]int
+	clients  map[string]int
+	loads    map[radioKey]RadioLoad
+	conflict map[string]bool
+}
+
+type radioKey struct {
+	ap string
+	id int
+}
+
+// NewServingRadios indexes the original AP records. Repeated names are
+// ambiguous even if one happens to be the last row of the table.
+func NewServingRadios(aps []AccessPoint) *ServingRadios {
+	r := &ServingRadios{
+		aps: make(map[string]*AccessPoint, len(aps)), ids: map[string]int{},
+		clients: map[string]int{}, loads: map[radioKey]RadioLoad{}, conflict: map[string]bool{},
+	}
+	for i := range aps {
+		ap := &aps[i]
+		if _, found := r.aps[ap.Name]; found || ap.Name == "" {
+			r.aps[ap.Name] = nil
+			r.conflict[ap.Name] = true
+			continue
+		}
+		r.aps[ap.Name] = ap
+		r.ids[ap.Name] = ap.ID
+	}
+	return r
+}
+
+// Add includes one client in its serving AP and radio totals. A mismatched
+// ID can signal AP replacement. Neither the old nor the new load is known.
+func (r *ServingRadios) Add(c *Client) {
+	if c.APName == "" {
+		return
+	}
+	if different(r.ids[c.APName], c.APID) {
+		r.conflict[c.APName] = true
+	} else if c.APID != 0 {
+		r.ids[c.APName] = c.APID
+	}
+	if r.conflict[c.APName] {
+		return
+	}
+	r.clients[c.APName]++
+	if c.RadioID == 0 {
+		return
+	}
+	key := radioKey{c.APName, c.RadioID}
+	load := r.loads[key]
+	load.Clients++
+	load.RxKbps += c.RxKbps
+	load.TxKbps += c.TxKbps
+	r.loads[key] = load
+}
+
+// Conflicting reports an ambiguous AP name or a changed AP identifier.
+func (r *ServingRadios) Conflicting(ap string) bool {
+	return r.conflict[ap]
+}
+
+// Load returns the measured peer load. A conflicting identity cannot
+// establish that the radio was idle.
+func (r *ServingRadios) Load(ap string, id int) (RadioLoad, bool) {
+	if r == nil || ap == "" || id == 0 || r.conflict[ap] {
+		return RadioLoad{}, false
+	}
+	if inventory := r.aps[ap]; inventory != nil {
+		if _, ok := inventory.Radio(id); !ok {
+			return RadioLoad{}, false
+		}
+	}
+	return r.loads[radioKey{ap, id}], true
+}
+
+// Bind assigns compatible inventory and, for complete client samples,
+// load evidence to a station view. Raw client fields remain available.
+func (r *ServingRadios) Bind(v *ClientView, complete bool) {
+	c := v.Client
+	v.AP, v.Radio, v.RadioLoad = nil, nil, RadioLoad{}
+	ap := r.aps[c.APName]
+	v.APConflict = r.conflict[c.APName] || ap != nil && different(ap.ID, c.APID)
+	if v.APConflict {
+		return
+	}
+	if ap != nil {
+		v.AP = ap
+		v.Radio, _ = ap.Radio(c.RadioID)
+	}
+	if complete {
+		v.RadioLoad, _ = r.Load(c.APName, c.RadioID)
+	}
+}

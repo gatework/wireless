@@ -2,6 +2,19 @@
 
 定位某个终端可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
 
+## 常用查询的字段授权
+
+先用 MAC 或 IP 定位。stdio 和 HTTP 默认保留 MAC、IP、设备身份、AP 编号、射频、VLAN、观测时间和缺测原因，省略账号、SSID、AP 名、认证域、设备扩展字段及原始命令。HTTP 的服务权限上限和调用者都必须允许 Wireless 环境级 `sensitive_read`，并在该次调用显式传 `include_sensitive: true`，才可使用账号、SSID、AP 名筛选或从工件读取变更目标。权限不会延续到下一次请求。工件本身还需要服务的共享目录读取权限。个人 stdio 入口不提供名称授权。
+
+```jsonl
+{"name":"wireless_find","arguments":{"target":"02:00:5e:10:00:01","select":["id=ac1"]}}
+{"name":"wireless_auth","arguments":{"method":"dot1x","user":"alice","include_sensitive":true}}
+```
+
+`netops.locate`、`netops.diagnose` 和 `netops.path` 在完成关联后返回设备内的 AP 关联键。固定批次表与重投影维持独立字段清单。它们不接受名称授权参数。
+
+`watch` 在 MCP 缺省一轮。HTTP 直接返回完成结果，stdio 返回后台作业 ID，通过 `netops_watch_status` 查看进度。命令行 JSON 要显式指定正数 `--rounds`。变更只允许规划、查看、人工交接和获授权的只读复核。保存应答与启动配置核验分开，`startup_verified=false` 且缺启动证据时保留 `needs_review`，不得重发。具体处置见[迁移说明](migration-v2.md)。
+
 ## 从批次定位终端
 
 下列请求是 MCP 初始化完成后发往模块入口 `/mcp/wireless` 的 `tools/call` 参数。示例来自合成环境 `lab`。使用自己的数据时，依次取上一个结果的 `result.collections[].collection_id`、`result.members[].device_key`。第二页传入 `result.next_offset`，沿用同一设备、批次与表。
@@ -15,7 +28,7 @@
 
 该样例首个终端为 `02:00:5e:10:00:01`，AP ID 为 3，接入 VLAN 为 100，认证授权 VLAN 为 120。终端表的采样时间为 `2025-01-01T00:00:02Z`，802.1X 会话表早两秒。两个 `observation_id` 应分别保留。VLAN 差异提供排查线索，需要结合采样时间与现场策略判断。
 
-统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境，上述四项原生操作（含下文的 `refresh`）都要求整个环境的相应权限。非绑定的 `operator.Operations()` 可在参数中指定 `environment`。模块入口使用下划线工具名，原生操作 ID 使用点号。
+统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境，批次查询和下文的 `refresh`都要求整个环境的相应权限。本地 Go 调用方使用 `operator.Operations()` 保留完整 CLI 结果，个人 MCP 必须使用 `operator.AssistantOperations()`。模块入口使用下划线工具名，原生操作 ID 使用点号。
 
 - `collections` 按完成时间排序，缺失时使用开始时间。翻页将 `next_before` 传给 `before`。批次排序无法说明每条证据的新旧。
 - `members`、`model` 分页从 `offset=0` 起，三个查询均默认 `limit=50`，允许 1–100。批次 ID 与导入快照 ID 分属不同目录。
@@ -53,11 +66,11 @@
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 中的 48 项按 HTTP 权限分组。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
+`operator.OperationsForEnvironment` 中的 49 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 48 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
 
 | 权限 | 操作 |
 | --- | --- |
-| `read` | `collections`、`members`、`model`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
+| `read` | `collections`、`members`、`model`、`reproject`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
 | `sensitive_read` | `cache.import.preview`、`change.show`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
 | `online_read` | `lookup.live`、`find.live`、`client.live`、`ap.live`、`auth.live`、`block.list.live`、`conflicts.live`、`rf.live`、`roam.live`、`summary.live`、`health.live` |
 | `collect` | `refresh`、`collect`、`health.collect`、`cache.refresh`、`cache.import` |
@@ -65,4 +78,4 @@
 | `plan`、`verify` | 分别对应 `change.plan`、`change.verify` |
 | `operator_cli` | `cache.prune`、`change.apply`、`settings.import`，返回人工操作指引 |
 
-运行 `go test -count=1 -v -run '^TestModel' ./operator` 可用临时环境库复现样例。测试直接调用原生注册表，核对分页、字段限制、授权、取消、计数与独立证据，不连接控制器。受控执行工具由服务另行绑定，未计入上述目录。
+运行 `go test -count=1 -v -run '^TestModel' ./operator` 可用临时环境库复现样例。测试直接调用原生注册表，核对分页、字段限制、授权、取消、计数与独立证据，不连接控制器。默认只开放只读查询。在线采集、计划和只读复核分别授权，实际设备写入仅由人工 CLI 执行。绑定环境的目录也不注册变更执行回调。

@@ -2,9 +2,10 @@ package action
 
 import (
 	"fmt"
+	"maps"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/wireless"
 )
@@ -39,4 +40,20 @@ func Batch(meta change.Meta, kind Kind, mac wireless.MAC, controllers []device.D
 		}
 	}
 	return out, nil
+}
+
+// LinkedKick checks the entire pre-reviewed dependency. A matching step ID
+// alone does not establish the station or the controller's inventory view.
+func LinkedKick(block, kick *change.Plan[State]) bool {
+	if block == nil || kick == nil {
+		return false
+	}
+	parent, ok := Of(block)
+	child, linked := Of(kick)
+	if !ok || !linked || parent.Action != KindBlock || child.Action != KindKick ||
+		child.Requires == "" || child.Requires != block.Meta().ID || child.MAC != parent.MAC {
+		return false
+	}
+	a, b := block.Target(), kick.Target()
+	return a.ID == b.ID && a.Mgmt == b.Mgmt && a.Platform == b.Platform && maps.Equal(a.Labels, b.Labels)
 }

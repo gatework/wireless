@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -74,11 +74,19 @@ func checkAccess(_ *Diagnoser, s *subject) []Finding {
 	if v.Access == wireless.AccessPSK {
 		out = append(out, newFinding(LayerAuth, LevelInfo, CodeSharedKey))
 	}
-	if want, ok := v.Access.Authenticator(); ok && len(v.MatchingSessions()) == 0 && s.complete(sessionDimension(want)) {
-		out = append(out, newFinding(LayerAuth, LevelWarn, CodeNoSession, want.String()))
-	}
-	if len(v.MatchingSessions()) > 1 {
+	_, status := v.Authorization()
+	switch status {
+	case wireless.SessionAbsent:
+		if want, ok := v.Access.Authenticator(); ok && s.complete(sessionDimension(want)) {
+			out = append(out, newFinding(LayerAuth, LevelWarn, CodeNoSession, want.String()))
+		}
+	case wireless.SessionAmbiguous:
 		out = append(out, newFinding(LayerAuth, LevelInfo, CodeAmbiguousSession))
+	case wireless.SessionConflict, wireless.SessionUnverified:
+		if _, required := v.Access.Authenticator(); required {
+			out = append(out, newFinding(LayerAuth, LevelInfo, CodeUnverifiedSession))
+		}
+	case wireless.SessionUnique:
 	}
 	if v.Template != nil && v.Template.Legacy() {
 		out = append(out, newFinding(LayerAuth, LevelWarn, CodeLegacySecurity, v.Template.Name))
@@ -105,13 +113,17 @@ func checkVLAN(_ *Diagnoser, s *subject) []Finding {
 func checkAddress(d *Diagnoser, s *subject) []Finding {
 	v := s.view
 	c := v.Client
-	switch {
-	case !c.IPv4.IsValid():
+	switch c.IPv4Status() {
+	case wireless.AddressInvalid, wireless.AddressUnknown, wireless.AddressScoped:
+		return []Finding{newFinding(LayerAddress, LevelInfo, CodeIPv4Unknown)}
+	case wireless.AddressAbsent:
 		if c.Online < d.t.DHCPGrace {
 			return nil
 		}
 		return []Finding{newFinding(LayerAddress, LevelFail, CodeNoIPv4, c.Online.Round(time.Second), c.VLAN)}
-	case c.IPv4.IsLinkLocalUnicast():
+	case wireless.AddressPresent:
+	}
+	if c.IPv4.IsLinkLocalUnicast() {
 		return []Finding{newFinding(LayerAddress, LevelFail, CodeLinkLocal, c.IPv4)}
 	}
 	var others []string

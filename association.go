@@ -4,8 +4,8 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // AssociationReport includes all selected controllers, even those that failed to observe clients.
@@ -44,8 +44,39 @@ type AssociatedStation struct {
 	SSID string     `json:"ssid,omitempty"`
 	VLAN int        `json:"vlan,omitempty"`
 	// Sessions contains at most one fresh, uniquely matching authorization.
-	SessionGap string        `json:"-"`
+	SessionGap string        `json:"session_gap,omitempty"`
 	Sessions   []AuthSession `json:"sessions,omitempty"`
+}
+
+// AddressState preserves the distinction between an explicit absence and
+// missing or damaged input, even though all three carry a zero netip.Addr.
+type AddressState string
+
+// States for an address field reported by a controller.
+const (
+	AddressPresent AddressState = "present"
+	AddressAbsent  AddressState = "absent"
+	AddressUnknown AddressState = "unknown"
+	AddressScoped  AddressState = "scoped"
+	AddressInvalid AddressState = "invalid"
+)
+
+// IPv4Status validates the family as well as the parser's field state.
+// For caller-constructed records a zero address defaults to absent.
+func (c *Client) IPv4Status() AddressState {
+	if c.IPv4State == AddressInvalid || c.IPv4State == AddressUnknown {
+		return c.IPv4State
+	}
+	if !c.IPv4.IsValid() || c.IPv4.Is4() && c.IPv4.IsUnspecified() {
+		if c.IPv4State == AddressPresent {
+			return AddressInvalid
+		}
+		return AddressAbsent
+	}
+	if !AssociationAddress(c.IPv4, 32).IsValid() || c.IPv4State == AddressAbsent {
+		return AddressInvalid
+	}
+	return AddressPresent
 }
 
 // AssociationAddress returns a usable endpoint address of the expected family.

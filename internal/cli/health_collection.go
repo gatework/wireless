@@ -3,17 +3,19 @@ package cli
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/assess"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/health"
+	"github.com/gatework/wireless/internal/bootstrap"
 )
 
 type inspectedCollection struct {
@@ -33,7 +35,7 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 	if a.snapshot != "" || a.offline {
 		return nil, nil, errors.New("--collect 不能与 --snapshot 或 --offline 同用")
 	}
-	cfg, err := a.config(ctx)
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Reuse: maxAge > 0})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -52,6 +54,7 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 	}
 	var snapshots []*wireless.Snapshot
 	vendor := cfg.Vendor()
+	a.checkReceipts(result.Receipts)
 	for _, r := range result.Receipts {
 		key := r.DeviceKey()
 		m, err := environment.LoadMember(ctx, path, c.id, key)
@@ -90,10 +93,22 @@ type inspectedMember struct {
 	dimensions map[evidence.Dimension]witness
 }
 
+func (c *inspectedCollection) clientWitnesses() map[string]health.ClientWitness {
+	out := make(map[string]health.ClientWitness, len(c.members))
+	for host, m := range c.members {
+		w := m.dimensions[wireless.DimensionClients]
+		out[host] = health.ClientWitness{DeviceKey: m.key, ObservationID: w.id, ObservedAt: w.at}
+	}
+	return out
+}
+
 // A multi-command rule is only as fresh as its oldest necessary witness.
 func (m inspectedMember) source(required []evidence.Dimension) witness {
 	var oldest witness
 	for _, dim := range required {
+		if dim == health.DimensionFleetClients {
+			continue
+		}
 		w, ok := m.dimensions[dim]
 		if !ok {
 			return witness{}
@@ -143,7 +158,13 @@ func (c *inspectedCollection) record(ctx context.Context, report health.Report, 
 			if outcome.State == assess.RuleRan && src.id == "" {
 				base.Status = "incomplete"
 			}
-			objects = append(objects, in.Outcomes(r, base)...)
+			rows := in.Outcomes(r, base)
+			objects = append(objects, rows...)
+			// A combined fleet finding is displayed only once, but its
+			// contributing ACs each have an independently witnessed failure.
+			if slices.ContainsFunc(rows, func(row assess.Observation) bool { return row.Status == "fail" }) {
+				status = "fail"
+			}
 			findings = append(findings, environment.Finding{DeviceKey: key, Rule: string(outcome.Rule), Severity: severity.String(), Status: status})
 		}
 	}

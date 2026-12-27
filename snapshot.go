@@ -3,7 +3,7 @@ package wireless
 import (
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Dimensions a vendor can observe. Each one maps to one or more commands.

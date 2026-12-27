@@ -8,10 +8,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
 )
@@ -19,11 +19,13 @@ import (
 // StationTimeline uses the command observation time for ordering. A timestamp
 // reported by a controller is separate and can have a different UTC offset.
 type StationTimeline struct {
-	MAC        wireless.MAC   `json:"mac"`
-	Start      time.Time      `json:"start"`
-	End        time.Time      `json:"end"`
-	Events     []StationEvent `json:"events"`
-	Incomplete bool           `json:"incomplete"`
+	MAC                wireless.MAC   `json:"mac"`
+	Start              time.Time      `json:"start"`
+	End                time.Time      `json:"end"`
+	Events             []StationEvent `json:"events"`
+	Incomplete         bool           `json:"incomplete"`
+	ClientSamples      int            `json:"client_samples"`
+	MissingControllers []string       `json:"missing_controllers"`
 }
 
 // StationEvent preserves the exact source of a fact without copying logins,
@@ -37,59 +39,48 @@ type StationEvent struct {
 	ObservedAt     time.Time          `json:"observed_at"`
 	SourceDigest   evidence.Digest    `json:"source_digest,omitempty"`
 	DeviceTime     time.Time          `json:"device_time,omitzero"`
-	AP             string             `json:"ap,omitempty"`
-	SSID           string             `json:"ssid,omitempty"`
-	Address        netip.Addr         `json:"address,omitzero"`
-	IPv6           netip.Addr         `json:"ipv6,omitzero"`
-	VLAN           int                `json:"vlan,omitempty"`
-	AuthorizedVLAN int                `json:"authorized_vlan,omitempty"`
-	Ambiguous      bool               `json:"ambiguous,omitempty"`
-	Transition     roam.EventKind     `json:"transition,omitempty"`
-	Gap            string             `json:"gap,omitempty"`
+	host           string
+	APID           int            `json:"ap_id,omitempty"`
+	AP             string         `json:"ap,omitempty"`
+	SSID           string         `json:"ssid,omitempty"`
+	Address        netip.Addr     `json:"address,omitzero"`
+	IPv6           netip.Addr     `json:"ipv6,omitzero"`
+	VLAN           int            `json:"vlan,omitempty"`
+	AuthorizedVLAN int            `json:"authorized_vlan,omitempty"`
+	Ambiguous      bool           `json:"ambiguous,omitempty"`
+	Transition     roam.EventKind `json:"transition,omitempty"`
+	Gap            string         `json:"gap,omitempty"`
 }
 
 // Timeline never refreshes the cache. Only complete receipts for this exact
 // MAC in [start,end) can supply a fact. Missing samples break movement inference.
-func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start, end time.Time, p roam.Params) (StationTimeline, error) {
+func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start, end time.Time, p roam.Params, expected map[string]bool) (StationTimeline, error) {
 	if err := ctx.Err(); err != nil {
 		return StationTimeline{}, err
 	}
 	if mac.IsZero() || !mac.Unicast() || !start.Before(end) || p.Validate() != nil {
 		return StationTimeline{}, errors.New("timeline: invalid station or window")
 	}
-	out := StationTimeline{MAC: mac, Start: start, End: end, Events: []StationEvent{}}
-	seen := map[observationKey]bool{}
+	out := StationTimeline{MAC: mac, Start: start, End: end, Events: []StationEvent{}, MissingControllers: []string{}}
+	observed := map[string]bool{}
+	reader := newStationReader(v, false)
 	err := h.Walk(ctx, start, end, func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error {
-		key := cache.DeviceKey(d, d.Labels["view"])
-		if r.DeviceKey() != key || c.DeviceKey != "" && c.DeviceKey != key || c.Host.IsValid() && c.Host.Unmap() != d.Mgmt.Unmap() {
-			return errors.New("timeline: inconsistent member identity")
-		}
-		base := StationEvent{Collection: id, DeviceKey: key, Controller: d.ID, ObservedAt: at, Kind: "gap"}
-		selected := capture.Capture{Host: d.Mgmt, DeviceKey: key}
-		if r.Failure != "" && len(r.Dimensions) == 0 {
-			base.Dimension, base.Gap = wireless.DimensionClients, "collection_failed"
-			out.append(base)
-		}
-		for _, dim := range r.Dimensions {
-			switch dim.Dimension {
-			case wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConflicts, wireless.DimensionConfiguration:
-			default:
-				continue
-			}
-			if reason := selectObservation(key, &selected, c, dim, seen); reason != "" {
-				gap := base
-				gap.Dimension, gap.Gap = dim.Dimension, reason
-				out.append(gap)
-			}
-		}
-		if len(selected.Outputs) == 0 {
-			return ctx.Err()
-		}
-		s, err := v.DecodeContext(ctx, selected)
+		m, err := reader.read(ctx, id, at, d, c, r)
 		if err != nil {
 			return err
 		}
-		out.addSnapshot(s, base)
+		for _, gap := range m.gaps {
+			out.append(gap)
+		}
+		s := m.snapshot
+		if s == nil {
+			return ctx.Err()
+		}
+		if at := s.Clients.ObservedAt; s.Clients.Status.Complete() && !at.Before(start) && at.Before(end) {
+			observed[d.ID] = true
+			out.ClientSamples++
+		}
+		out.addSnapshot(s, m.base)
 		return ctx.Err()
 	})
 	if err != nil {
@@ -98,8 +89,74 @@ func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start,
 	if ctx.Err() != nil {
 		return StationTimeline{}, ctx.Err()
 	}
+	out.coverage(observed, expected)
 	out.movements(p)
 	return out, nil
+}
+
+// A reader belongs to one replay. Movement inference and station timelines
+// share device, receipt, command and deduplication checks.
+type stationReader struct {
+	vendor      Vendor
+	clientsOnly bool
+	seen        map[observationKey]bool
+}
+
+type stationMember struct {
+	base     StationEvent
+	clients  bool
+	gaps     []StationEvent
+	snapshot *wireless.Snapshot
+}
+
+func newStationReader(v Vendor, clientsOnly bool) stationReader {
+	return stationReader{vendor: v, clientsOnly: clientsOnly, seen: map[observationKey]bool{}}
+}
+
+func (r stationReader) read(ctx context.Context, id string, at time.Time, d device.Device, c capture.Capture, receipt cache.Receipt) (stationMember, error) {
+	if err := ctx.Err(); err != nil {
+		return stationMember{}, err
+	}
+	key := cache.DeviceKey(d, d.Labels["view"])
+	if id == "" || !d.Mgmt.IsValid() || receipt.DeviceKey() != key || c.DeviceKey != "" && c.DeviceKey != key || c.Host.IsValid() && c.Host.Unmap() != d.Mgmt.Unmap() {
+		return stationMember{}, errors.New("wireless: inconsistent history member identity")
+	}
+	m := stationMember{base: StationEvent{host: d.Mgmt.String(), Collection: id, DeviceKey: key, Controller: d.ID, ObservedAt: at, Kind: "gap"}}
+	if receipt.Failure != "" && len(receipt.Dimensions) == 0 {
+		m.clients = true
+		m.gap(wireless.DimensionClients, "collection_failed")
+	}
+	selected := capture.Capture{Host: d.Mgmt, DeviceKey: key}
+	for _, dim := range receipt.Dimensions {
+		switch dim.Dimension {
+		case wireless.DimensionClients:
+			m.clients = true
+		case wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConflicts, wireless.DimensionConfiguration:
+			if r.clientsOnly {
+				continue
+			}
+		default:
+			continue
+		}
+		if reason := selectObservation(key, &selected, c, dim, r.seen); reason != "" {
+			m.gap(dim.Dimension, reason)
+		}
+	}
+	if len(selected.Outputs) == 0 {
+		return m, ctx.Err()
+	}
+	snap, err := r.vendor.DecodeContext(ctx, selected)
+	if err != nil {
+		return stationMember{}, err
+	}
+	m.snapshot = snap
+	return m, ctx.Err()
+}
+
+func (m *stationMember) gap(dim evidence.Dimension, reason string) {
+	e := m.base
+	e.Dimension, e.Gap = dim, reason
+	m.gaps = append(m.gaps, e)
 }
 
 func (t *StationTimeline) append(e StationEvent) {
@@ -116,6 +173,7 @@ func (t *StationTimeline) addSnapshot(s *wireless.Snapshot, base StationEvent) {
 		start := len(t.Events)
 		for _, c := range s.Clients.Facts {
 			if c.MAC == t.MAC {
+				e.APID = c.APID
 				e.AP, e.SSID, e.Address, e.IPv6, e.VLAN = c.APName, c.SSID, c.IPv4, c.IPv6, c.VLAN
 				t.append(e)
 			}
@@ -171,6 +229,11 @@ func (t *StationTimeline) movements(p roam.Params) {
 			instants[e.ObservedAt.UTC()]++
 		}
 	}
+	// An unseen controller can contain a competing association anywhere in
+	// the window. Keep observed events but omit inferred transitions.
+	if len(t.MissingControllers) > 0 {
+		return
+	}
 	var last *StationEvent
 	for i := range t.Events {
 		e := &t.Events[i]
@@ -191,10 +254,10 @@ func (t *StationTimeline) movements(p roam.Params) {
 			last = nil
 			continue
 		}
-		if last != nil && e.SSID == last.SSID && e.SSID != "" && e.ObservedAt.Sub(last.ObservedAt) <= p.Window {
+		if last != nil {
 			track := p.Analyze([]roam.Observation{
-				{At: last.ObservedAt, Host: last.DeviceKey, AP: last.AP, MAC: t.MAC},
-				{At: e.ObservedAt, Host: e.DeviceKey, AP: e.AP, MAC: t.MAC},
+				{At: last.ObservedAt, DeviceKey: last.DeviceKey, Host: last.host, SSID: last.SSID, APID: last.APID, AP: last.AP, MAC: t.MAC},
+				{At: e.ObservedAt, DeviceKey: e.DeviceKey, Host: e.host, SSID: e.SSID, APID: e.APID, AP: e.AP, MAC: t.MAC},
 			})
 			if len(track.Events) == 1 {
 				e.Transition = track.Events[0].Kind
@@ -217,4 +280,14 @@ func (t *StationTimeline) tableEvent(base StationEvent, dim evidence.Dimension, 
 		t.append(e)
 	}
 	return e, status.Complete()
+}
+
+func (t *StationTimeline) coverage(observed, expected map[string]bool) {
+	for id := range expected {
+		if !observed[id] {
+			t.MissingControllers = append(t.MissingControllers, id)
+		}
+	}
+	slices.Sort(t.MissingControllers)
+	t.Incomplete = t.Incomplete || t.ClientSamples == 0 || len(t.MissingControllers) != 0
 }

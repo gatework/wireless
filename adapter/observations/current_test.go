@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
@@ -42,7 +42,7 @@ func publish(t *testing.T, root, id string, at time.Time, members ...environment
 	return path
 }
 
-func current(t *testing.T, path string, d device.Device) environment.Member {
+func current(t *testing.T, path string, d device.Device) observations.Latest {
 	t.Helper()
 	got, err := observations.Current(t.Context(), path, []device.Device{d}, wireless.Dimensions())
 	if err != nil || len(got) != 1 {
@@ -91,10 +91,13 @@ func TestCurrentDoesNotHideFailedAttempts(t *testing.T) {
 	root := t.TempDir()
 	publish(t, root, "sweep", epoch, member(d, epoch, wireless.DimensionClients, wireless.DimensionDot1X))
 	later := epoch.Add(time.Hour)
-	failed := environment.Member{Device: d, Receipt: cache.Receipt{Device: d, Source: cache.SourceUnavailable, Failure: failure.Code("timeout")}}
+	failed := environment.Member{Device: d, Receipt: cache.Receipt{Device: d, Source: cache.SourceUnavailable, Failure: failure.Code("timeout"), LastAttempt: later}}
 	failed.Receipt.Dimensions = []cache.DimensionReceipt{{Dimension: wireless.DimensionClients, Source: cache.SourceUnavailable, Status: evidence.StatusFailed}}
 	path := publish(t, root, "watch", later, failed)
 	got := current(t, path, d)
+	if !got.LastAttempt.Equal(later) {
+		t.Fatalf("last attempt %v, want %v", got.LastAttempt, later)
+	}
 	if got.Receipt.Failure != failed.Receipt.Failure {
 		t.Errorf("failure disappeared: %+v", got.Receipt)
 	}

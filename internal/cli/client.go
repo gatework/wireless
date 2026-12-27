@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -88,10 +88,10 @@ func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wirel
 // noClient explains a query that matched no associated station: show
 // what did match, such as a stale authentication session.
 func (a *app) noClient(q wireless.Query, r wireless.Result) error {
-	if err := a.writeMatches(q, r); err != nil {
-		return err
+	if a.json && r.Empty() {
+		return a.emitJSON([]clientReport{})
 	}
-	return errNotFound
+	return a.writeMatches(q, r)
 }
 
 func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {

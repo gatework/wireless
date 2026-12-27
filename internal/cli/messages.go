@@ -9,6 +9,7 @@ import (
 
 const (
 	flagCollectPreview = "仅显示本地清单中本次采集的控制器"
+	msgPreviewPending  = "本地预览未读取 Netdisco，实际采集范围尚未确定。\n"
 	flagCollectOutput  = "导出本次采集快照的根目录"
 	msgCollectPath     = "快照目录 %s\n"
 	shortRoot          = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
@@ -69,8 +70,8 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagBand       = "按 2.4g、5g 或 6g 筛选信道规划"
 	flagFile       = "批量目标文件：每行一个 MAC、IP 或账号，# 开头为注释"
 	flagAll        = "将同一输入命中的所有终端 MAC 纳入计划"
-	flagTop        = "文本排名中每项最多列出 N 条"
-	flagRounds     = "采集轮数（0 表示直到 Ctrl-C）"
+	flagTop        = "每项排名最多列出 N 条，显式指定时也限制 JSON 结果"
+	flagRounds     = "采集轮数，文本模式 0 表示直到 Ctrl-C，JSON 模式须指定正数"
 	flagRefreshAll = "忽略有效期，刷新全部维度"
 	flagDetail     = "在文本报告中逐条列出发现，默认按规则汇总"
 	flagFailOn     = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"

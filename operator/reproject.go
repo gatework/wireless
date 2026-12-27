@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/netip"
 
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay"
 	wire "github.com/gatework/netparse/observation"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/observation"

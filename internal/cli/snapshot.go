@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/cli/cachecmd"
-	"github.com/gatework/netops/store/snapshot"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/cli/cachecmd"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 // The native suite view can inspect a shared cache. A linked service exposes

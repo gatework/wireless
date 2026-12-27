@@ -3,9 +3,9 @@ package observations
 import (
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // Source returns the unique witness of a freshly collected single-command

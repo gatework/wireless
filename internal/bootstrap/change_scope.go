@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"reflect"
 	"sync"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless/action"
 	"github.com/gatework/wireless/internal/workflow"
@@ -131,4 +133,23 @@ func stationAuthorization(ctx context.Context) func(device.Device) error {
 		}
 		return nil
 	}
+}
+
+// StationAllowed checks the live inventory and refuses policy changes between
+// review and dispatch. Dynamic controllers must be corroborated by Netdisco.
+func (c *Config) StationAllowed(ctx context.Context, review *StationReview, d device.Device) bool {
+	opts := c.source
+	opts.Offline = len(review.Selection.Dynamic) == 0
+	current, err := Load(ctx, opts)
+	if err != nil || !reflect.DeepEqual(c.StationPolicy, current.StationPolicy) {
+		return false
+	}
+	for _, p := range review.Plans {
+		if sameController(d, p.Target()) {
+			one := *review
+			one.Plans = []*change.Plan[action.State]{p}
+			return current.CheckStationScope(ctx, &one, nil) == nil
+		}
+	}
+	return false
 }

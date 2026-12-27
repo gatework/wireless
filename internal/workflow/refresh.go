@@ -8,13 +8,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
 )
@@ -122,7 +122,18 @@ type RoamEvidence struct {
 type ControllerFreshness struct {
 	cache.Freshness
 
-	Host string `json:"host"`
+	Host        string    `json:"host"`
+	DeviceKey   string    `json:"device_key"`
+	LastAttempt time.Time `json:"last_attempt,omitzero"`
+	PublishedAt time.Time `json:"published_at,omitzero"`
+}
+
+func controllerFreshness(fr cache.Freshness) ControllerFreshness {
+	row := ControllerFreshness{Host: fr.Device.Mgmt.String(), DeviceKey: cache.DeviceKey(fr.Device, fr.Device.Labels["view"]), Freshness: fr}
+	if fr.Receipt != nil {
+		row.LastAttempt = fr.Receipt.LastAttempt
+	}
+	return row
 }
 
 // Refresh returns the evidence and receipts selected by NetOps for this query.
@@ -137,7 +148,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	consume := func(group ops.Refreshed) error {
 		captures = append(captures, group.Captures...)
 		for _, fr := range group.Freshness {
-			f.Controllers = append(f.Controllers, ControllerFreshness{Host: fr.Device.Mgmt.String(), Freshness: fr})
+			f.Controllers = append(f.Controllers, controllerFreshness(fr))
 		}
 		return nil
 	}
@@ -151,7 +162,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	// Legacy caches can include controllers no longer in inventory. Read
 	// only these extra hosts, without making them eligible for a refresh.
 	req.Devices, req.Dialer, req.Policy.Mode = r.CachedOnly, nil, ModeOffline
-	err = ops.Read(ctx, req, func(group ops.Refreshed) error {
+	err = ops.Read(rctx, req, func(group ops.Refreshed) error {
 		for i := range group.Freshness {
 			if len(group.Freshness[i].Stale) != 0 {
 				group.Freshness[i].Skipped = SkipNotConfigured
@@ -197,7 +208,7 @@ func SnapshotFreshness(v Vendor, policy Policy, targets []device.Device, capture
 			f.Failure = receipt.Failure
 		}
 		f.Receipt = &receipt
-		result.Controllers = append(result.Controllers, ControllerFreshness{Host: host.String(), Freshness: f})
+		result.Controllers = append(result.Controllers, controllerFreshness(f))
 	}
 	slices.SortFunc(result.Controllers, func(a, b ControllerFreshness) int {
 		return a.Device.Mgmt.Compare(b.Device.Mgmt)

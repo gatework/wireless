@@ -3,7 +3,7 @@ package operator
 import (
 	"context"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/associations"
 )

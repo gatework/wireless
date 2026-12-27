@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/workflow"
 )
@@ -22,15 +22,16 @@ func (a *app) timelineCommand() *cobra.Command {
 			if err != nil || mac.IsZero() || !mac.Unicast() {
 				return fmt.Errorf("%w: %s", ncli.ErrUsage, errInvalidMAC)
 			}
-			cfg, history, _, err := a.history(cmd.Context())
+			cfg, history, expected, err := a.history(cmd.Context())
 			if err != nil {
 				return err
 			}
 			end := a.env.Now()
-			report, err := workflow.Timeline(cmd.Context(), history, cfg.Vendor(), mac, end.Add(-since), end, cfg.Models.Roaming)
+			report, err := workflow.Timeline(cmd.Context(), history, cfg.Vendor(), mac, end.Add(-since), end, cfg.Models.Roaming, expected)
 			if err != nil {
 				return err
 			}
+			a.unavailable = report.ClientSamples == 0 && len(report.Events) == 0
 			if a.json {
 				err = a.emitJSON(report)
 			} else {
@@ -41,8 +42,7 @@ func (a *app) timelineCommand() *cobra.Command {
 				return err
 			case report.Incomplete:
 				return errIncomplete
-			case len(report.Events) == 0:
-				return errNotFound
+
 			}
 			return nil
 		}}

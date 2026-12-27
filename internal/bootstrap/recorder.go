@@ -5,9 +5,9 @@ import (
 
 	ncbootstrap "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/terminal"
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/recording"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/recording"
 )
 
 type sessionRecorder = terminal.Recorder
@@ -24,11 +24,9 @@ func (c *Config) sessionRecorder() (sessionRecorder, error) {
 	return terminal.RecordWith(open), nil
 }
 
-func environmentPort(env nbootstrap.Env, profile nbootstrap.Environment, home string) ops.Dialer {
-	layout := env
-	layout.Home = home
-	target := recording.Target{Root: layout.DataRoot(), Home: home, Module: "wireless", Environment: profile.Name}
-	return ncbootstrap.EnvironmentPort(env, profile, ncbootstrap.WithRecorderProvider(target.Recorder))
+func environmentPort(env nbootstrap.Env, profile nbootstrap.Environment, path string, noSettings bool) ops.Dialer {
+	target := recording.Target{Root: env.DataRoot(), Home: env.Home, Module: "wireless", Environment: profile.Name}
+	return ncbootstrap.EnvironmentPort(env, profile, ncbootstrap.WithCredentialSettings(path, noSettings), ncbootstrap.WithRecorderProvider(target.Recorder))
 }
 
 // DataPath isolates explicit private directories from earlier layouts.

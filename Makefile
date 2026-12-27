@@ -13,7 +13,7 @@ scripted:
 cli-contract:
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	  $(GO) build -o "$$tmp/wireless" ./cmd/wireless; \
-	  sdk=$$($(GO) list -m -f '{{.Dir}}' github.com/gatework/netops); \
+	  sdk=$$($(GO) list -m -f '{{.Dir}}' github.com/gatework/netops/v2); \
 	  python3 "$$sdk/scripts/check-cli-contract.py" "$$tmp/wireless"
 
 build:

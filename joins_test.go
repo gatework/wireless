@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
 )
 
@@ -165,5 +166,47 @@ func TestAssociationAddress(t *testing.T) {
 	ip := netip.MustParseAddr("192.0.2.1")
 	if wireless.AssociationAddress(ip, 128).IsValid() || wireless.AssociationAddress(ip, 32) != ip {
 		t.Fatal("address family not checked")
+	}
+}
+
+func TestAuthorizationSeparatesConflictingEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		edit   func(*wireless.Snapshot)
+		status wireless.SessionStatus
+	}{
+		{"user", func(s *wireless.Snapshot) { s.Dot1X.Facts[0].Username = "bob" }, wireless.SessionConflict},
+		{"address", func(s *wireless.Snapshot) { s.Dot1X.Facts[0].IPv4 = netip.MustParseAddr("192.0.2.2") }, wireless.SessionConflict},
+		{"partial", func(s *wireless.Snapshot) { s.Dot1X.Status = evidence.StatusPartial }, wireless.SessionUnverified},
+		{"old", func(s *wireless.Snapshot) { s.Dot1X.ObservedAt = s.Clients.ObservedAt.Add(-31 * time.Minute) }, wireless.SessionUnverified},
+		{"duplicate", func(s *wireless.Snapshot) { s.Dot1X.Facts = append(s.Dot1X.Facts, s.Dot1X.Facts[0]) }, wireless.SessionAmbiguous},
+		{"matching", func(s *wireless.Snapshot) { s.Dot1X.Facts[0].Username = "ALICE" }, wireless.SessionUnique},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.1"}, time.Now())
+			c := wireless.Client{MAC: mac("0200-5e10-0001"), AKM: "802.1x", Username: "alice", IPv4: netip.MustParseAddr("192.0.2.1"), SSID: "Corp", APName: "A"}
+			s.Clients = observation(wireless.DimensionClients, c)
+			s.Dot1X = observation(wireless.DimensionDot1X, wireless.AuthSession{Kind: wireless.AuthDot1X, MAC: c.MAC, Username: c.Username, IPv4: c.IPv4, SSID: c.SSID, APName: c.APName, AuthorizedVLAN: 42})
+			s.Clients.ObservedAt, s.Dot1X.ObservedAt = s.CollectedAt, s.CollectedAt
+			tc.edit(s)
+			ix := wireless.NewIndex(s)
+			v := find(t, ix, c.MAC.String()).Clients[0]
+			if _, ok := v.Session(); ok != (tc.status == wireless.SessionUnique) || v.SessionStatus != tc.status || len(v.Sessions) != len(s.Dot1X.Facts) {
+				t.Fatalf("view: %+v", v)
+			}
+			if tc.status == wireless.SessionConflict {
+				for _, q := range []string{"bob", "192.0.2.2"} {
+					r := find(t, ix, q)
+					if len(r.Clients) != 0 || len(r.Sessions) != 0 && r.Sessions[0].Session != &s.Dot1X.Facts[0] {
+						t.Fatalf("misjoined %q: %+v", q, r)
+					}
+				}
+				if r := find(t, ix, c.MAC.String()); len(r.Sessions) != 1 {
+					t.Fatalf("lost session: %+v", r)
+				}
+			}
+		})
 	}
 }

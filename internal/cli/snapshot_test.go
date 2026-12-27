@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/cli"
@@ -52,8 +53,49 @@ func labRun(t *testing.T, home string, args ...string) (int, string, string) {
 	return code, out.String(), diag.String()
 }
 
+func runtimeExport(t *testing.T, src, env string, inv *device.Inventory) string {
+	t.Helper()
+	dirs, err := snapshot.List(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) == 0 {
+		return src
+	}
+	dest := t.TempDir()
+	for _, dir := range dirs {
+		c, err := snapshot.ReadDir(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, ok := inv.ByAddr(c.Host)
+		if !ok {
+			continue
+		}
+		for i, o := range c.Outputs {
+			if o.RecordedAt.IsZero() && o.OK() {
+				c.Outputs[i].RecordedAt = time.Unix(1700000000, 0)
+			}
+		}
+		if err := snapshot.WriteExport(t.Context(), filepath.Join(dest, d.Mgmt.String()), env, d, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dest
+}
+
+func labExport(t *testing.T, home, src string) string {
+	t.Helper()
+	inv, err := inventory.ReadFile(t.Context(), filepath.Join(home, ".gatework", "environments", "devices.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeExport(t, src, "lab", inv)
+}
+
 func importRuntime(t *testing.T, home, src string, selection ...string) string {
 	t.Helper()
+	src = labExport(t, home, src)
 	args := append([]string{"cache", "import", src, "--json"}, selection...)
 	code, out, diag := labRun(t, home, args...)
 	var doc struct {
@@ -124,7 +166,7 @@ func TestPartialImportKeepsMemberAndQueryEvidence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	code, out, diag := labRun(t, home, "cache", "import", src, "--json")
+	code, out, diag := labRun(t, home, "cache", "import", labExport(t, home, src), "--json")
 	var imported struct {
 		Result struct{ Snapshot evidence.Digest }
 	}
@@ -324,7 +366,7 @@ func TestOperatorSnapshotScope(t *testing.T) {
 	publish := func(source, env string, members ...device.Device) string {
 		t.Helper()
 		inv, _ := device.New(members)
-		_, set, err := snapshot.ImportSet(t.Context(), cacheDir, env, inv, source, false)
+		_, set, err := snapshot.ImportSet(t.Context(), cacheDir, env, inv, runtimeExport(t, source, env, inv), false)
 		if set == nil {
 			t.Fatalf("import: %v", err)
 		}

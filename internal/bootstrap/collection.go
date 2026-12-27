@@ -8,29 +8,30 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless/internal/workflow"
 )
 
 // CollectionExport owns one private run directory, separate from the rolling cache.
 type CollectionExport struct {
-	batch   *store.Store
-	started time.Time
-	now     func() time.Time
+	batch       *store.Store
+	environment string
+	started     time.Time
+	now         func() time.Time
 }
 
 // NewCollectionExport reserves an exclusive directory even for simultaneous runs.
-func NewCollectionExport(root string, now func() time.Time) (*CollectionExport, error) {
+func NewCollectionExport(root, environment string, now func() time.Time) (*CollectionExport, error) {
 	started := now().UTC()
 	batch, err := store.NewBatch(root, started)
 	if err != nil {
 		return nil, err
 	}
-	return &CollectionExport{batch: batch, started: started, now: now}, nil
+	return &CollectionExport{batch: batch, environment: environment, started: started, now: now}, nil
 }
 
 // Write persists only the command bodies attested by this device's terminal receipt.
@@ -64,11 +65,11 @@ func (e *CollectionExport) Write(ctx context.Context, c capture.Capture, r cache
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	return snapshot.WriteDir(persist, filepath.Join(e.batch.Root(), selected.Host.String()), selected)
+	return snapshot.WriteExport(persist, filepath.Join(e.batch.Root(), selected.Host.String()), e.environment, r.Device, selected)
 }
 
 func matchesObservation(r cache.CommandReceipt, o capture.Output, start, now time.Time) bool {
-	if r.Failure != o.Failure || !r.ObservedAt.Equal(o.RecordedAt) || r.ObservedAt.After(now) || o.OK() && r.ObservedAt.IsZero() {
+	if r.Identity != o.Identity || r.CollectionID != o.CollectionID || r.Failure != o.Failure || !r.ObservedAt.Equal(o.RecordedAt) || r.ObservedAt.After(now) || o.OK() && r.ObservedAt.IsZero() {
 		return false
 	}
 	if r.Source != cache.SourceReused && (r.Source != cache.SourceCollected || !r.ObservedAt.IsZero() && r.ObservedAt.Before(start)) {

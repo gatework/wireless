@@ -5,10 +5,10 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/controller"
@@ -164,7 +164,8 @@ func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, 
 	return snap, row, nil, ctx.Err()
 }
 
-func apIdentity(device, name string) string {
+// APKey correlates an AP label within the same controller identity across projections.
+func APKey(device, name string) string {
 	if name == "" {
 		return ""
 	}
@@ -179,7 +180,7 @@ func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, 
 				return err
 			}
 			row := base
-			row.APKey, row.APID, row.RadioID = apIdentity(req.DeviceKey, c.APName), c.APID, c.RadioID
+			row.APKey, row.APID, row.RadioID = APKey(req.DeviceKey, c.APName), c.APID, c.RadioID
 			row.MAC, row.IPv4, row.IPv6 = c.MAC.String(), wireless.AssociationAddress(c.IPv4, 32), wireless.AssociationAddress(c.IPv6, 128)
 			row.Channel, row.VLAN, row.Access, row.RSSI = c.Channel, c.VLAN, c.Access().String(), c.RSSI
 			page.Add(req, row)
@@ -196,7 +197,7 @@ func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, 
 				return err
 			}
 			row := base
-			row.APKey, row.RadioID = apIdentity(req.DeviceKey, a.APName), a.RadioID
+			row.APKey, row.RadioID = APKey(req.DeviceKey, a.APName), a.RadioID
 			row.MAC, row.IPv4, row.IPv6 = a.MAC.String(), wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
 			row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = a.Kind, a.InitialVLAN, a.AuthorizedVLAN
 			page.Add(req, row)
@@ -219,7 +220,7 @@ func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, b
 			return err
 		}
 		row := base
-		row.APKey, row.APID = apIdentity(req.DeviceKey, ap.Name), ap.ID
+		row.APKey, row.APID = APKey(req.DeviceKey, ap.Name), ap.ID
 		if !ap.MAC.IsZero() {
 			row.MAC = ap.MAC.String()
 		}

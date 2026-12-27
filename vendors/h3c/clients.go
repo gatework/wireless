@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/wireless"
 )
@@ -85,8 +85,6 @@ func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 	}
 	c := wireless.Client{
 		MAC:        mac,
-		IPv4:       addr(r.str("ipv4")),
-		IPv6:       addr(r.str("ipv6")),
 		Username:   r.str("username"),
 		APID:       r.num("ap_id"),
 		APName:     r.str("ap_name"),
@@ -106,6 +104,8 @@ func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 		SleepCount: r.num("sleep"),
 		Extra:      r.extras(),
 	}
+	c.IPv4, c.IPv4State = r.ipv4.parse(sc, r, "ipv4", 32)
+	c.IPv6, c.IPv6State = r.ipv6.parse(sc, r, "ipv6", 128)
 	if rate := r.str("rate"); rate != "" {
 		var valid bool
 		c.RxRate, c.TxRate, valid = pair(rate, mbps)
@@ -134,7 +134,7 @@ func (v *Vendor) parseSessionsContext(ctx context.Context, dim evidence.Dimensio
 		if reply.cancelled(ctx) {
 			break
 		}
-		s := session(kind, r, loc)
+		s := session(kind, r, loc, reply.sc)
 		if s.MAC.IsZero() || !s.MAC.Unicast() {
 			reply.sc.Issue("invalid_mac", r.line)
 			continue
@@ -148,15 +148,13 @@ func (v *Vendor) parseSessionsContext(ctx context.Context, dim evidence.Dimensio
 	return observe(dim, reply, sessions)
 }
 
-func session(kind wireless.AuthKind, r *record, loc *time.Location) wireless.AuthSession {
+func session(kind wireless.AuthKind, r *record, loc *time.Location, sc *parse.Scanner) wireless.AuthSession {
 	s := wireless.AuthSession{
 		Kind:           kind,
 		MAC:            r.mac("mac"),
 		Username:       r.str("username"),
 		Domain:         r.str("domain"),
 		Method:         r.str("method"),
-		IPv4:           addr(r.str("ipv4")),
-		IPv6:           addr(r.str("ipv6")),
 		APName:         r.str("ap_name"),
 		RadioID:        r.num("radio"),
 		SSID:           r.str("ssid"),
@@ -167,6 +165,8 @@ func session(kind wireless.AuthKind, r *record, loc *time.Location) wireless.Aut
 		UserProfile:    r.str("profile"),
 		Extra:          r.extras(),
 	}
+	s.IPv4, s.IPv4State = r.ipv4.parse(sc, r, "ipv4", 32)
+	s.IPv6, s.IPv6State = r.ipv6.parse(sc, r, "ipv6", 128)
 	if t, err := time.ParseInLocation("2006/01/02 15:04:05", r.str("since"), loc); err == nil {
 		s.OnlineSince = t
 	}
@@ -200,6 +200,42 @@ func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wirele
 		out = append(out, b)
 	}
 	return observe(wireless.DimensionBSS, reply, out)
+}
+
+// Keep field provenance without retaining malformed device text.
+type addressField struct {
+	line      int
+	duplicate bool
+}
+
+func (f *addressField) record(line int) {
+	f.duplicate = f.line != 0
+	f.line = line
+}
+
+func (f *addressField) parse(sc *parse.Scanner, r *record, key string, bits int) (netip.Addr, wireless.AddressState) {
+	if f.duplicate {
+		sc.Issue("duplicate_"+key, f.line)
+		return netip.Addr{}, wireless.AddressInvalid
+	}
+	text := strings.TrimSpace(r.values[key])
+	if text == "" || strings.EqualFold(text, "unknown") {
+		return netip.Addr{}, wireless.AddressUnknown
+	}
+	ip := addr(text)
+	if bits == 128 && ip.Zone() != "" && ip.IsLinkLocalUnicast() {
+		// A link-local scope is meaningful on the source controller only.
+		// Keep neither its text nor an unscoped address as an identity.
+		return netip.Addr{}, wireless.AddressScoped
+	}
+	if clean(text) == "" || ip.BitLen() == bits && ip.IsUnspecified() && ip.Zone() == "" {
+		return netip.Addr{}, wireless.AddressAbsent
+	}
+	if !wireless.AssociationAddress(ip, bits).IsValid() {
+		sc.Issue("invalid_"+key, f.line)
+		return netip.Addr{}, wireless.AddressInvalid
+	}
+	return ip, wireless.AddressPresent
 }
 
 // addr parses an IPv4 or IPv6 address, or returns the zero Addr.

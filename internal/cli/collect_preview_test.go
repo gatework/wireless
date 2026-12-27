@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/wireless/internal/cli"
 )
@@ -44,5 +44,28 @@ func TestCollectPreviewUsesOnlyConfiguredControllers(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 {
 		t.Fatalf("preview changed home: %v, %v", entries, err)
+	}
+}
+
+func TestCollectPreviewMarksUnresolvedDiscovery(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	settings := filepath.Join(home, "wireless.yml")
+	writeErr := os.WriteFile(settings, []byte("netdisco: {url: https://fixture.invalid}\n"), 0600)
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	var out, diag bytes.Buffer
+	args := []string{"collect", "--settings", settings, "--env-file", filepath.Join(home, "missing.env"), "--dry-run", "--json"}
+	code := cli.Run(t.Context(), args, cli.Env{Stdout: &out, Stderr: &diag, Home: home})
+	var doc struct {
+		Status string
+		Result struct {
+			Targets        []device.Device
+			DynamicPending bool `json:"dynamic_pending"`
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || code != cli.ExitIncomplete || doc.Status != "partial" || !doc.Result.DynamicPending || doc.Result.Targets == nil || len(doc.Result.Targets) != 0 {
+		t.Fatalf("incomplete preview: %d %s %s (%v)", code, &out, &diag, err)
 	}
 }

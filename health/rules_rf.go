@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -68,6 +68,9 @@ func stickyClients(in assess.Input[Controller]) []assess.Finding {
 	per := map[string][]string{}
 	var order []string
 	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		if v.AP == nil {
+			continue
+		}
 		if st := in.Model.Roaming.Sticky(in.Model.Index, &v); st.Suspected {
 			if per[v.Client.APName] == nil {
 				order = append(order, v.Client.APName)
@@ -92,6 +95,9 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	per := map[string]*tally{}
 	var order []string
 	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		if v.AP == nil {
+			continue
+		}
 		s := in.Model.Quality.Assess(quality.InputOf(&v))
 		if s.Grade == quality.GradeUnknown {
 			continue
@@ -214,6 +220,9 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 	type tally struct{ total, low int }
 	per := map[string]*tally{}
 	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		if v.AP == nil {
+			continue
+		}
 		c := v.Client
 		band := v.Band()
 		if band != wireless.Band2G4 && band != wireless.Band5G {

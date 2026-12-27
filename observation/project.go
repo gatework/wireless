@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netparse/observation"
 
 	"github.com/gatework/wireless"
@@ -70,12 +70,21 @@ func addWireless(s *observation.Snapshot, host netip.Addr, snap *wireless.Snapsh
 	ce := observation.Evidence{Device: host, Dimension: clients.Dimension, At: clients.ObservedAt.UTC(), Status: clients.Status}
 	ae := observation.Evidence{Device: host, Dimension: aps.Dimension, At: aps.ObservedAt.UTC(), Status: aps.Status}
 	s.Evidence = append(s.Evidence, ce, ae)
+	radios := wireless.NewServingRadios(aps.Facts)
+	for i := range clients.Facts {
+		radios.Add(&clients.Facts[i])
+	}
 	for _, client := range clients.Facts {
 		if client.MAC.IsZero() || !client.MAC.Unicast() {
 			continue
 		}
 		b := observation.Binding{Evidence: ce, VLAN: client.VLAN, MAC: client.MAC.String(), Local: true,
 			AP: client.APName, SSID: client.SSID, Radio: client.RadioID}
+		if radios.Conflicting(client.APName) {
+			// The exported binding has no AP ID. It cannot safely name
+			// either physical AP when the name was reused.
+			b.AP, b.Radio = "", 0
+		}
 		if !client.BSSID.IsZero() {
 			b.BSSID = client.BSSID.String()
 		}

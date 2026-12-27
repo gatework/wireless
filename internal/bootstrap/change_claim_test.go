@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"

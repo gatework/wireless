@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/event"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/event"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 )
@@ -34,10 +34,12 @@ type watchResult struct {
 // does not return persistence and notification errors to the job.
 type watchLog struct {
 	job.History
-	events event.Publisher
-	stderr io.Writer
-	mu     sync.Mutex
-	result watchResult
+	events     event.Publisher
+	stderr     io.Writer
+	roundLimit int
+	stop       context.CancelFunc
+	mu         sync.Mutex
+	result     watchResult
 }
 
 func (l *watchLog) Record(ctx context.Context, run job.Run) error {
@@ -51,6 +53,12 @@ func (l *watchLog) Record(ctx context.Context, run job.Run) error {
 		rounds, failed = &l.result.Sweeps, &l.result.FailedSweeps
 	}
 	*rounds++
+	// End a finite watch only after the scheduler has classified the final
+	// result. Cancelling inside the job can hide a child cancellation as a
+	// normal scheduler shutdown. Panics recovered by the scheduler also count.
+	if run.Job == jobClients && l.roundLimit > 0 && *rounds >= l.roundLimit {
+		l.stop()
+	}
 	if run.Status == job.StatusFailed {
 		*failed++
 	}
@@ -105,20 +113,27 @@ func runWatch(parent context.Context, cfg bootstrap.Watch, rounds int, log *watc
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	log.roundLimit, log.stop = rounds, cancel
 	gate := make(roundGate, 1)
-	n := 0
+	// Each scheduled job is a separate request. Local inherits any managed
+	// caller's budget and cancellation without resetting either.
+	var limits bootstrap.RequestLimits
+	run := func(ctx context.Context, name string) (string, error) {
+		return gate.run(ctx, func() (string, error) {
+			request, err := limits.Local(ctx)
+			if err != nil {
+				return "", err
+			}
+			return collect(request, name)
+		})
+	}
 	clients := job.Job{Name: jobClients, Spec: every, Timeout: 2 * cfg.Interval, Run: func(ctx context.Context) (string, error) {
-		n++
-		summary, err := gate.run(ctx, func() (string, error) { return collect(ctx, jobClients) })
-		if rounds > 0 && n >= rounds {
-			cancel()
-		}
-		return summary, err
+		return run(ctx, jobClients)
 	}}
 	jobs := []job.Job{clients}
 	if cfg.Sweep != nil {
 		jobs = append(jobs, job.Job{Name: jobSweep, Spec: *cfg.Sweep, Timeout: cfg.SweepTimeout, Run: func(ctx context.Context) (string, error) {
-			return gate.run(ctx, func() (string, error) { return collect(ctx, jobSweep) })
+			return run(ctx, jobSweep)
 		}})
 	}
 	s, err := job.NewScheduler(jobs, job.Options{History: log, Events: log, Source: "wireless", Now: now})

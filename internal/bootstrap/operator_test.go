@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	nboot "github.com/gatework/netops/bootstrap"
+	nboot "github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 

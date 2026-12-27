@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/connectortest"
-	"github.com/gatework/netops/apply"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/store/environment"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/apply"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"
@@ -104,4 +104,31 @@ func TestLive_stationMissingClaim(t *testing.T) {
 	l.run(cli.ExitOK, nil, "change", "--show", rep.Execution)
 	l.run(cli.ExitOK, [][]step{session(absent)}, "change", "--verify", rep.Execution)
 	l.run(cli.ExitIncomplete, nil, args...)
+}
+
+func TestLive_stationPreflightOutputFailure(t *testing.T) {
+	t.Parallel()
+	l, id, args := newKickPlan(t)
+	dialer := connectortest.NewDialer(t)
+	r, w := io.Pipe()
+	_ = r.Close()
+	defer w.Close()
+	var out bytes.Buffer
+	code := cli.Run(t.Context(), append(args, "--settings", l.settings, "--json"), cli.Env{
+		Home: l.home, Stdin: strings.NewReader(""), Stdout: &out, Stderr: w,
+		Configure: func(o *bootstrap.Options) { o.Transport, o.DisableRecording = dialer, true },
+	})
+	rep := decode[bootstrap.AttemptReport](t, out.Bytes()).Result
+	if code != cli.ExitIncomplete || len(dialer.Auth) != 0 || rep.Plan != id || rep.Execution == "" || !rep.Finished ||
+		rep.Preflight == nil || rep.Preflight.Sent || rep.Preflight.Stage != "output" {
+		t.Fatalf("preflight exit=%d auth=%d report=%+v", code, len(dialer.Auth), rep)
+	}
+	shown := decode[bootstrap.AttemptReport](t, l.run(cli.ExitOK, nil, "change", "--show", rep.Execution)).Result
+	if shown.Preflight == nil || *shown.Preflight != *rep.Preflight || len(shown.Outcomes) != 0 {
+		t.Fatalf("missing durable local outcome: %+v", shown)
+	}
+	l.run(cli.ExitIncomplete, nil, "change", "--verify", rep.Execution)
+	// A local failure occurred before claiming this plan. The next attempt
+	// must still perform its own online read.
+	l.run(cli.ExitOK, [][]step{session(plain(readStation, "Total number of clients: 0"))}, args...)
 }

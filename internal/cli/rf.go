@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -41,6 +41,10 @@ func (a *app) rfCommand() *cobra.Command {
 				Policies: policyIssues(ix),
 			}
 			if a.json {
+				if cmd.Flags().Changed("top") {
+					report.APs = report.APs[:min(top, len(report.APs))]
+					report.Policies = report.Policies[:min(top, len(report.Policies))]
+				}
 				return a.emitJSON(report)
 			}
 			return a.renderRF(report, top)

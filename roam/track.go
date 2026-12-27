@@ -13,15 +13,22 @@ import (
 // moment. Periodic collections produce sightings with Start unset; a
 // controller's roam history produces association starts.
 type Observation struct {
-	At      time.Time     `json:"t"`
-	Host    string        `json:"ctrl"`
-	MAC     wireless.MAC  `json:"mac"`
-	AP      string        `json:"ap"`
-	Radio   int           `json:"radio,omitempty"`
-	Channel int           `json:"ch,omitempty"`
-	RSSI    int           `json:"rssi,omitempty"`
-	IP      netip.Addr    `json:"ip,omitzero"`
-	Online  time.Duration `json:"online,omitempty"`
+	At         time.Time    `json:"t"`
+	Host       string       `json:"ctrl"`
+	DeviceKey  string       `json:"device_key,omitempty"`
+	Collection string       `json:"collection_id,omitempty"`
+	SSID       string       `json:"ssid,omitempty"`
+	APID       int          `json:"ap_id,omitempty"`
+	BSSID      wireless.MAC `json:"bssid,omitzero"`
+	// Incomplete marks a sighting from a partial table. It cannot establish a transition.
+	Incomplete bool          `json:"incomplete,omitempty"`
+	MAC        wireless.MAC  `json:"mac"`
+	AP         string        `json:"ap"`
+	Radio      int           `json:"radio,omitempty"`
+	Channel    int           `json:"ch,omitempty"`
+	RSSI       int           `json:"rssi,omitempty"`
+	IP         netip.Addr    `json:"ip,omitzero"`
+	Online     time.Duration `json:"online,omitempty"`
 	// OnlineKnown distinguishes a just-associated client from missing uptime.
 	OnlineKnown bool `json:"online_known,omitempty"`
 	// Start marks At as the beginning of the association.
@@ -38,6 +45,7 @@ func Observe(s *wireless.Snapshot) []Observation {
 	for _, c := range s.Clients.Facts {
 		out = append(out, Observation{
 			At: at, Host: s.Controller.Host, MAC: c.MAC, AP: c.APName, Radio: c.RadioID,
+			SSID: c.SSID, APID: c.APID, BSSID: c.BSSID, Incomplete: !s.Clients.Status.Complete(),
 			Channel: c.Channel, RSSI: c.RSSI, IP: c.IPv4, Online: c.Online, OnlineKnown: c.OnlineKnown,
 		})
 	}
@@ -162,6 +170,26 @@ func bounces(t Track) int {
 		return 0
 	}
 	return t.PingPong.Bounces
+}
+
+// Continuous reports whether two sightings can describe one uninterrupted
+// association chain. Controller-reported starts have their own timeline.
+func (p Params) Continuous(a, b Observation) bool {
+	if a.Start != b.Start || a.MAC != b.MAC || a.Incomplete || b.Incomplete || !b.At.After(a.At) || a.Host == "" || b.Host == "" || a.AP == "" || b.AP == "" {
+		return false
+	}
+	if !b.Start && (b.At.Sub(a.At) > p.Window || a.SSID != b.SSID) {
+		return false
+	}
+	if a.DeviceKey != "" || b.DeviceKey != "" {
+		if a.DeviceKey == "" || b.DeviceKey == "" || a.SSID == "" || (a.DeviceKey == b.DeviceKey) != (a.Host == b.Host) {
+			return false
+		}
+	}
+	if a.Host == b.Host && a.APID > 0 && b.APID > 0 && (a.AP == b.AP) != (a.APID == b.APID) {
+		return false
+	}
+	return true
 }
 
 // event classifies the change between two consecutive sightings.

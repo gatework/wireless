@@ -79,7 +79,7 @@ func (q Query) MatchMAC(m MAC) bool {
 
 // MatchClient reports whether the query identifies an associated station.
 func (q Query) MatchClient(c Client) bool {
-	return q.MatchMAC(c.MAC) || q.MatchAddr(c.IPv4) || q.MatchAddr(c.IPv6) || q.MatchName(c.Username)
+	return q.MatchMAC(c.MAC) || q.matchAddresses(c.IPv4, c.IPv6) || q.MatchName(c.Username)
 }
 
 // MatchAddr reports whether a is the queried address or inside the subnet.
@@ -105,5 +105,9 @@ func (q Query) MatchName(name string) bool {
 
 // MatchSession reports whether the query identifies an authentication record.
 func (q Query) MatchSession(a *AuthSession) bool {
-	return q.MatchMAC(a.MAC) || q.MatchAddr(a.IPv4) || q.MatchAddr(a.IPv6) || q.MatchName(a.Username)
+	return q.MatchMAC(a.MAC) || q.matchAddresses(a.IPv4, a.IPv6) || q.MatchName(a.Username)
+}
+
+func (q Query) matchAddresses(v4, v6 netip.Addr) bool {
+	return q.MatchAddr(AssociationAddress(v4, 32)) || q.MatchAddr(AssociationAddress(v6, 128))
 }

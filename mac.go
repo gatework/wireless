@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/text/width"
 
-	"github.com/gatework/netops/iface"
+	"github.com/gatework/netops/v2/iface"
 )
 
 // ErrInvalidMAC reports text that is not a 48-bit MAC address.

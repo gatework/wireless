@@ -12,10 +12,10 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -236,20 +236,22 @@ func stationEvidence(c wireless.Client, sessions []*wireless.AuthSession, at tim
 		return st
 	}
 	view := wireless.ClientView{Client: &c, Access: c.Access(), Sessions: sessions}
-	matches := view.MatchingSessions()
-	switch len(matches) {
-	case 0:
+	matched, status := view.Authorization()
+	switch status {
+	case wireless.SessionConflict, wireless.SessionAbsent:
 		st.SessionGap = "conflicting_authorization"
-	case 1:
-		a := *matches[0]
-		if at.IsZero() || a.ObservedAt.IsZero() || at.Sub(a.ObservedAt).Abs() > 30*time.Minute {
+	case wireless.SessionUnique:
+		a := *matched
+		if !wireless.SessionTimeVerified(at, a.ObservedAt) {
 			st.SessionGap = "authorization_time_unverified"
 			break
 		}
 		a.IPv4, a.IPv6 = wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
 		st.Sessions = []wireless.AuthSession{a}
-	default:
+	case wireless.SessionAmbiguous:
 		st.SessionGap = "ambiguous_authorization"
+	case wireless.SessionUnverified:
+		st.SessionGap = "authorization_time_unverified"
 	}
 	return st
 }

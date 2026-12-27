@@ -3,6 +3,7 @@ package roam
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/gatework/wireless"
@@ -17,10 +18,17 @@ type trackBuilder struct {
 	startKnown bool
 	ambiguous  bool
 	gaps, long int
+	segment    int
+	broken     bool
+	samples    int
 }
 
 func (b *trackBuilder) add(p Params, o Observation) {
+	b.samples++
 	a := b.last
+	if b.track.Sightings > 0 && a == o {
+		return
+	}
 	b.last = o
 	b.track.Sightings++
 	if b.track.Sightings == 1 {
@@ -31,7 +39,7 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	if b.ambiguous {
 		return
 	}
-	if a.MAC != o.MAC || a.At.Equal(o.At) && (a.Host != o.Host || a.AP != o.AP) {
+	if a.MAC != o.MAC || a.At.Equal(o.At) && (a.Host != o.Host || a.AP != o.AP || a.SSID != o.SSID || a.APID != o.APID || a.DeviceKey != o.DeviceKey) {
 		b.ambiguous = true
 		return
 	}
@@ -46,20 +54,55 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	if o.At.Sub(a.At) > p.Window {
 		b.long++
 	}
+	if b.broken || !p.Continuous(a, o) {
+		b.endSegment(p)
+		b.broken = false
+		return
+	}
 	if e, ok := event(a, o); ok {
 		b.track.Events = append(b.track.Events, e)
 	}
 }
 
+// Never form a bounce or burst out of moves on opposite sides of a gap.
+func (b *trackBuilder) endSegment(p Params) {
+	if len(b.track.Events)-b.segment < 2 {
+		b.segment = len(b.track.Events)
+		return
+	}
+	pp := p.pingPong(b.track.Events[b.segment:])
+	b.segment = len(b.track.Events)
+	if pp == nil {
+		return
+	}
+	total := b.track.PingPong
+	if total == nil {
+		b.track.PingPong = pp
+		return
+	}
+	total.Bounces += pp.Bounces
+	if total.Fastest == 0 || pp.Fastest > 0 && pp.Fastest < total.Fastest {
+		total.Fastest = pp.Fastest
+	}
+	total.SameChannel = total.SameChannel || pp.SameChannel
+	total.Edge = total.Edge || pp.Edge
+	for _, ap := range pp.APs {
+		if !slices.Contains(total.APs, ap) {
+			total.APs = append(total.APs, ap)
+		}
+	}
+}
+
 func (b *trackBuilder) finish(p Params) Track {
+	b.endSegment(p)
 	t := b.track
 	t.Host, t.Span = b.last.Host, b.last.At.Sub(b.start)
 	if b.ambiguous || t.Events == nil {
 		t.Events = []Event{}
 	}
-	t.Insufficient = b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
-	if !t.Insufficient {
-		t.PingPong = p.pingPong(t.Events)
+	t.Insufficient = t.Insufficient || b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
+	if t.Insufficient {
+		t.PingPong = nil
 	}
 	return t
 }
@@ -83,7 +126,7 @@ func (p Params) AnalyzeStream(ctx context.Context, scan func(context.Context, fu
 			unordered[o.MAC] = nil
 		}
 		if _, replay := unordered[o.MAC]; replay {
-			b.track.Sightings++
+			b.samples++
 			b.track.Events = nil
 			return
 		}
@@ -111,7 +154,7 @@ func (p Params) AnalyzeStream(ctx context.Context, scan func(context.Context, fu
 			return nil, ctx.Err()
 		}
 		if list, ok := unordered[mac]; ok {
-			if len(list) != b.track.Sightings {
+			if len(list) != b.samples {
 				return nil, errors.New("roam: observation count changed during replay")
 			}
 			out = append(out, p.Analyze(list))

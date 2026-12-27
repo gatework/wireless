@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless/health"
 	"github.com/gatework/wireless/internal/cli"

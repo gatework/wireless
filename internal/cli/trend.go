@@ -8,10 +8,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/environment"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
@@ -58,6 +58,7 @@ func (a *app) runTrend(ctx context.Context, opts trend.Options) error {
 		return err
 	}
 	if report.Incomplete {
+		a.unavailable = report.Current.ClientSamples+report.Previous.ClientSamples+report.Current.APSamples+report.Previous.APSamples == 0
 		return errIncomplete
 	}
 	return nil
@@ -126,13 +127,9 @@ func (a *app) history(ctx context.Context) (*bootstrap.Config, observations.Hist
 	if a.selected != nil && len(targets) == 0 {
 		targets = []device.Device{}
 	}
-	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
-	var path string
-	if layout.DataRoot() != "" {
-		path, err = environment.Path(layout.DataRoot(), layout.EnvironmentName(cfg.Environment))
-		if err != nil {
-			return nil, observations.History{}, nil, err
-		}
+	path, err := a.historyPath(cfg)
+	if err != nil {
+		return nil, observations.History{}, nil, err
 	}
 	expected := make(map[string]bool, len(targets))
 	for _, d := range targets {
@@ -147,4 +144,15 @@ func (a *app) history(ctx context.Context) (*bootstrap.Config, observations.Hist
 		return targets != nil || a.selector.MatchNames(d, name)
 	}}
 	return cfg, h, expected, nil
+}
+
+// historyPath resolves storage only. A query that already selected devices
+// must not reload inventory just to read history.
+func (a *app) historyPath(cfg *bootstrap.Config) (string, error) {
+	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
+	root := layout.DataRoot()
+	if root == "" {
+		return "", nil
+	}
+	return environment.Path(root, layout.EnvironmentName(cfg.Environment))
 }

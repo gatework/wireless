@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/event"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/event"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 )

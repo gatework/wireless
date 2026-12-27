@@ -63,7 +63,7 @@ def main():
             subprocess.run(["tar", "-xf", "-", "-C", str(source)], stdin=tree, check=True)
         sums = []
         binary = work / "wireless"
-        flags = "-s -w -X github.com/gatework/netops/cli.releaseVersion=" + args.version
+        flags = "-s -w -X github.com/gatework/netops/v2/cli.releaseVersion=" + args.version
         for system, arch in (("darwin", "arm64"), ("linux", "amd64")):
             env = dict(os.environ, GOWORK="off", GOFLAGS="-mod=readonly", GOTOOLCHAIN="local",
                        CGO_ENABLED="0", GOOS=system, GOARCH=arch, GOAMD64="v1", GOARM64="v8.0")

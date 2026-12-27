@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/connectortest"
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/cli"
@@ -81,7 +83,7 @@ func TestLive_collectExportContainsChosenEvidence(t *testing.T) {
 		return got
 	}
 	first := read(cli.ExitOK, [][]step{session(answer(t, h3c.CommandClients, "clients.txt"))})
-	second := read(cli.ExitOK, nil, "--max-age", "10m")
+	second := read(cli.ExitOK, nil, "--max-age", "10m", "--env-file", filepath.Join(l.home, "missing.env"))
 	if first.Path == second.Path || second.Receipts[0].Source != cache.SourceReused {
 		t.Fatalf("reuse overwrote the original run or changed the source")
 	}
@@ -143,4 +145,82 @@ func TestLive_collectMaxAgeCLI(t *testing.T) {
 		t.Fatalf("failed refresh counted historical clients: %+v", data)
 	}
 	l.run(cli.ExitError, nil, "collect", "--max-age=-1s")
+}
+
+func TestLiveRefreshPublishesCurrentEvidence(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	first := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")).Result
+	if len(first.Receipts) != 1 {
+		t.Fatal("missing original receipt")
+	}
+	sweep := fullSweep(t)
+	sweep[len(login())] = plain(h3c.CommandClients, "Total number of clients: 0")
+	l.run(cli.ExitOK, [][]step{sweep}, "cache", "refresh", "--all")
+	doc := decode[wireless.Result](t, l.run(cli.ExitOK, nil, "find", stationMAC))
+	if len(doc.Result.Clients) != 0 {
+		t.Fatal("refresh was shadowed by a previous collection")
+	}
+	status := decode[struct {
+		Controllers []struct{ Refresh *cache.Status }
+	}](t, l.run(cli.ExitOK, nil, "status", "--offline")).Result
+	if len(status.Controllers) != 1 || status.Controllers[0].Refresh == nil || status.Controllers[0].Refresh.LastAttempt.IsZero() {
+		t.Fatalf("no attempt time: %+v", status)
+	}
+	path, err := environment.Path((bootstrap.Env{Home: l.home}).DataRoot(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := environment.LoadMember(t.Context(), path, first.CollectionID, first.Receipts[0].DeviceKey())
+	if err != nil || len(h3c.New(h3c.Options{}).Decode(prior.Capture).Clients.Facts) != 2 {
+		t.Fatalf("original collection mutated: %v", err)
+	}
+}
+
+func TestLiveRefreshKeepsAttemptTimeAndCacheDecisions(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	read := func(code int, scripts [][]step, flags ...string) workflow.ControllerFreshness {
+		t.Helper()
+		args := append([]string{"cache", "refresh"}, flags...)
+		f := decode[struct{ Devices int }](t, l.run(code, scripts, args...)).Freshness
+		if len(f.Controllers) != 1 {
+			t.Fatalf("unexpected refresh: %+v", f)
+		}
+		return f.Controllers[0]
+	}
+	first := read(cli.ExitOK, [][]step{fullSweep(t)}, "--all")
+	if !first.Refreshed || first.Attempt == nil || first.LastAttempt.IsZero() || first.Oldest.IsZero() {
+		t.Fatalf("missing live attempt: %+v", first)
+	}
+	reused := read(cli.ExitOK, nil)
+	if reused.Refreshed || reused.Attempt != nil || !reused.LastAttempt.Equal(first.LastAttempt) ||
+		!reused.Oldest.Equal(first.Oldest) || !reused.PublishedAt.After(first.PublishedAt) || reused.Receipt.Source != cache.SourceReused {
+		t.Fatalf("reuse changed attempt: %+v", reused)
+	}
+	status := decode[struct {
+		Controllers []struct{ Refresh *cache.Status }
+	}](t, l.run(cli.ExitOK, nil, "status", "--offline"))
+	if len(status.Result.Controllers) != 1 || status.Result.Controllers[0].Refresh == nil || !status.Result.Controllers[0].Refresh.LastAttempt.Equal(first.LastAttempt) {
+		t.Fatalf("status moved attempt: %+v", status)
+	}
+}
+
+func TestLiveQueryCoverage(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	noEvidence := decode[map[string]any](t, l.run(cli.ExitIncomplete, nil, "find", "nobody"))
+	if noEvidence.Status != "failed" {
+		t.Fatalf("missing controller returned %s", noEvidence.Status)
+	}
+	l.run(cli.ExitOK, [][]step{session(plain(h3c.CommandClients, "Total number of clients: 0"))}, "collect", "--dimension", "clients")
+	partial := decode[wireless.Result](t, l.run(cli.ExitIncomplete, nil, "find", "nobody"))
+	if partial.Status != "partial" || !partial.Result.Empty() {
+		t.Fatalf("missing dimensions returned %s", partial.Status)
+	}
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "collect")
+	complete := decode[wireless.Result](t, l.run(cli.ExitOK, nil, "find", "nobody"))
+	if complete.Status != "ok" || !complete.Result.Empty() || complete.Result.Clients == nil {
+		t.Fatal("empty match lost type or status")
+	}
 }

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay"
 	domain "github.com/gatework/wireless/internal/cli"
 )
 
@@ -19,22 +19,20 @@ func Operations() []op.Operation { return catalog(scope{}) }
 
 // OperationsForEnvironment pins the service catalog to one environment and artifact root.
 func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
-	items := catalog(scope{environment: environment, artifacts: artifactRoot, bound: true})
-	return op.BindManagedChange(items, "wireless", environment, func(ctx context.Context, argv []string, out, diagnostics io.Writer) int {
-		return domain.RunOperatorEnvironment(ctx, environment, argv, out, diagnostics)
-	})
+	return catalog(scope{environment: environment, artifacts: artifactRoot, bound: true})
 }
 
 type scope struct {
 	environment, artifacts string
 	bound                  bool
+	assistant              bool
 }
 
 func routes() []op.Route {
 	routes := []op.Route{
-		{Path: "collect", Effect: "collect", Flags: "dimension parallel quiet max-age dry-run"},
+		{Path: "collect", Effect: "collect", Flags: "dimension parallel max-age"},
 		{Path: "collect", Action: "preview", Effect: "read", Flags: "dimension parallel max-age", Fixed: []string{"--dry-run"}},
-		{Path: "health", Action: "collect", Effect: "collect", Flags: "fail-on detail max-age", Fixed: []string{"--collect"}},
+		{Path: "health", Action: "collect", Effect: "collect", Flags: "fail-on max-age", Fixed: []string{"--collect"}},
 		{Path: "timeline", Operands: "target", Effect: "read", Flags: "since"},
 		{Path: "trend", Effect: "read", Flags: "group-by since top"},
 		{Path: "status", Effect: "read", Flags: "snapshot"},
@@ -46,7 +44,7 @@ func routes() []op.Route {
 		{Path: "cache.prune", Effect: "operator_cli"},
 		{Path: "snapshot.list", Effect: "read"},
 		{Path: "snapshot.show", Effect: "read", Operands: "target"},
-		{Path: "change", Action: "plan", Effect: "plan", Flags: "snapshot action all save", Required: "action", Fixed: []string{"--offline"}},
+		{Path: "change", Action: "plan", Effect: "plan", Flags: "snapshot action all save ticket", Required: "action", Fixed: []string{"--offline"}},
 		{Path: "change", Action: "show", Effect: "read"},
 		{Path: "change", Action: "verify", Effect: "verify"},
 		{Path: "change", Action: "apply", Effect: "operator_cli"},
@@ -56,17 +54,17 @@ func routes() []op.Route {
 		{Path: "settings.import", Effect: "operator_cli"},
 	}
 	for _, q := range []op.Route{
-		{Action: "lookup", Operands: "target", Flags: "verbose limit"},
-		{Path: "find", Operands: "target", Flags: "verbose limit"},
-		{Path: "client", Operands: "target", Flags: "since verbose limit"},
-		{Path: "ap", Flags: "weak verbose limit"},
-		{Path: "auth", Flags: "method user ssid vlan verbose limit"},
-		{Path: "conflicts", Flags: "ip days verbose limit"},
-		{Path: "rf", Flags: "band top verbose limit"},
-		{Path: "roam", Flags: "since top verbose limit"},
-		{Path: "summary", Flags: "verbose limit"},
-		{Path: "health", Flags: "fail-on detail"},
-		{Path: "block.list", Flags: "verbose limit"},
+		{Action: "lookup", Operands: "target"},
+		{Path: "find", Operands: "target"},
+		{Path: "client", Operands: "target", Flags: "since"},
+		{Path: "ap", Flags: "weak limit"},
+		{Path: "auth", Flags: "method user ssid vlan"},
+		{Path: "conflicts", Flags: "ip days"},
+		{Path: "rf", Flags: "band top"},
+		{Path: "roam", Flags: "since top"},
+		{Path: "summary"},
+		{Path: "health", Flags: "fail-on"},
+		{Path: "block.list"},
 	} {
 		read := q
 		read.Effect, read.Flags = "read", q.Flags+" snapshot"
@@ -90,9 +88,19 @@ func catalog(s scope) []op.Operation {
 	}, declared)
 	for i := range items {
 		configure(&items[i], s)
+		if s.bound || s.assistant {
+			restrictAssistant(&items[i], strings.TrimPrefix(items[i].ID, "wireless."), s.bound)
+		}
 	}
 	items = append(items, replay.Operations(items, "wireless", s.environment, s.bound)...)
 	items = append(items, modelOperation(s), reprojectOperation(s))
+	for i := range items {
+		version := domain.ResultVersion(strings.TrimPrefix(items[i].ID, "wireless."))
+		if items[i].Effect == "operator_cli" {
+			version = 1
+		} // The result is a handoff, not an execution receipt.
+		items[i] = items[i].WithResultVersions(version)
+	}
 	if s.bound {
 		return managedAccess(items)
 	}
@@ -134,7 +142,7 @@ func configure(item *op.Operation, s scope) {
 			return invalid(id), ctx.Err()
 		}
 		defer call.files.Close()
-		if err := call.prepare(ctx, id, args, s.bound); err != nil {
+		if err := call.prepare(ctx, id, args); err != nil {
 			return invalid(id), ctx.Err()
 		}
 		doc, err := invoke(context.WithValue(ctx, invocationKey{}, call), args)
@@ -143,6 +151,18 @@ func configure(item *op.Operation, s scope) {
 		}
 		return call.finish(ctx, doc)
 	}
+}
+
+func stationInputs(files bool) []any {
+	names := []string{"target", "targets"}
+	if files {
+		names = append(names, "file")
+	}
+	var choices []any
+	for _, name := range names {
+		choices = append(choices, map[string]any{"required": []string{name}})
+	}
+	return choices
 }
 
 func declare(item *op.Operation, id string, fields map[string]any, s scope) {
@@ -157,18 +177,32 @@ func declare(item *op.Operation, id string, fields map[string]any, s scope) {
 	case "ap", "ap.live", "roam", "roam.live":
 		fields["target"] = map[string]any{"type": "string", "minLength": 1}
 	case "change.plan":
-		fields["target"] = map[string]any{"type": "string", "minLength": 1}
-		fields["targets"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 500, "items": map[string]any{"type": "string", "minLength": 1}}
+		target := map[string]any{
+			"type": "string", "minLength": 1, "maxLength": 4096, "pattern": `^[^\-\x00\r\n][^\x00\r\n]*$`,
+			"not": map[string]any{"pattern": `^\s*$`},
+		}
+		fields["target"] = target
+		fields["targets"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 500, "items": maps.Clone(target)}
+		fields["ticket"] = map[string]any{
+			"type": "string", "minLength": 1, "maxLength": 128,
+			"pattern":     `^[^\s\x00\r\n]([^\x00\r\n]*[^\s\x00\r\n])?$`,
+			"description": "变更工单编号，UTF-8 最多 128 字节，首尾不可有空白字符。",
+		}
 		action, _ := fields["action"].(map[string]any)
 		action["enum"] = []string{"kick", "block", "unblock"}
-		item.InputSchema["anyOf"] = []any{map[string]any{"required": []string{"target"}}, map[string]any{"required": []string{"targets"}}, map[string]any{"required": []string{"file"}}}
+		item.InputSchema["anyOf"] = stationInputs(true)
+		item.InputSchema["not"] = map[string]any{
+			"required": []string{"save"}, "properties": map[string]any{"action": map[string]any{"const": "kick"}},
+		}
+		item.InputSchema["if"] = map[string]any{"required": []string{"target"}}
+		item.InputSchema["then"] = map[string]any{"properties": map[string]any{"targets": map[string]any{"maxItems": 499}}}
 	case "change.verify":
 		ref, _ := fields["reference"].(map[string]any)
 		ref["pattern"] = "^[a-f0-9]{32}$"
 	case "collect":
 		fields["export"] = map[string]any{"type": "boolean", "description": "导出可复用作 cache import 输入的运行回显目录"}
 	case "watch":
-		if s.bound {
+		{
 			rounds, _ := fields["rounds"].(map[string]any)
 			rounds["minimum"], rounds["default"] = 1, 1
 			item.Description = "在本次请求内完成有限轮次的终端采样，默认一轮，间隔至少 30s。"
@@ -226,5 +260,5 @@ func handoff(item *op.Operation, id string, s scope, fields map[string]any) {
 }
 
 func invalid(id string) map[string]any {
-	return map[string]any{"schema": "wireless." + id + ".error.v1", "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{map[string]string{"code": "invalid_arguments"}}, "next_actions": []any{}}
+	return map[string]any{"schema": resultErrorSchema(id), "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{map[string]string{"code": "invalid_arguments"}}, "next_actions": []any{}}
 }

@@ -11,15 +11,18 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/cli/cachecmd"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/job"
-	native "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/snapshot"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/cli/cachecmd"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/job"
+	native "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/snapshot"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -48,7 +51,7 @@ func (a *app) statusCommand() *cobra.Command {
 
 func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
-	cfg, err := a.config(ctx)
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: a.env.linked})
 	if err != nil {
 		return err
 	}
@@ -177,7 +180,9 @@ func (a *app) statusCaptures(ctx context.Context, cfg *bootstrap.Config, targets
 			a.fresh = &f
 			byHost := map[netip.Addr]cache.Status{}
 			for _, row := range f.Controllers {
-				byHost[row.Device.Mgmt] = cache.Status{Failure: row.Failure, Receipt: row.Receipt}
+				if !row.LastAttempt.IsZero() {
+					byHost[row.Device.Mgmt] = cache.Status{LastAttempt: row.LastAttempt, Failure: row.Failure, Receipt: row.Receipt}
+				}
 			}
 			return captures, func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
 				st, ok := byHost[host]
@@ -202,12 +207,18 @@ func (a *app) flatStatus(ctx context.Context, cfg *bootstrap.Config, flat *snaps
 		return nil, nil, err
 	}
 	var captures []capture.Capture
+	identities := make(map[netip.Addr]string, len(devices))
 	for _, d := range devices {
+		key := cache.DeviceKey(d, d.Labels["view"])
+		identities[d.Mgmt] = key
 		c, found, err := flat.Load(ctx, d.Mgmt)
 		if err != nil {
 			return nil, nil, err
 		}
 		if found {
+			if c.DeviceKey != "" && key != c.DeviceKey {
+				return nil, nil, failure.New(failure.CodeDrifted, "wireless: status").Because("capture_identity_mismatch")
+			}
 			captures = append(captures, c)
 		} else {
 			captures = append(captures, capture.Capture{Host: d.Mgmt})
@@ -215,7 +226,13 @@ func (a *app) flatStatus(ctx context.Context, cfg *bootstrap.Config, flat *snaps
 		}
 	}
 	slices.SortFunc(captures, func(a, b capture.Capture) int { return a.Host.Compare(b.Host) })
-	return captures, flat.Status, nil
+	return captures, func(ctx context.Context, host netip.Addr) (cache.Status, bool, error) {
+		st, ok, err := flat.Status(ctx, host)
+		if ok && st.Receipt != nil && st.Receipt.DeviceKey() != identities[host] {
+			return cache.Status{}, false, failure.New(failure.CodeDrifted, "wireless: status").Because("receipt_identity_mismatch")
+		}
+		return st, ok, err
+	}, nil
 }
 
 func (a *app) statusTargets(ctx context.Context, cfg *bootstrap.Config, flat *snapshot.Store, targets []device.Device) ([]device.Device, error) {
@@ -239,7 +256,7 @@ func (a *app) statusTargets(ctx context.Context, cfg *bootstrap.Config, flat *sn
 		if configured || cfg.Environment != nil || seen[host] || !a.selector.MayMatchAddress(host) {
 			continue
 		}
-		d, err := a.cachedIdentity(ctx, flat, host)
+		d, err := cachedIdentity(ctx, flat, host)
 		if err != nil {
 			return nil, err
 		}
@@ -284,6 +301,7 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status read
 		controllers = append(controllers, row)
 	}
 	return a.emitJSON(map[string]any{
+		"configuration_sources":  cfg.Sources,
 		"settings":               cfg.Path,
 		"credentials_configured": cfg.Snapshot == "" && cfg.HasCredentials(ctx),
 		"targets":                targetCount,
@@ -329,7 +347,7 @@ func (a *app) cacheCommand() *cobra.Command {
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true})
+			cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true, Reuse: !all})
 			if err != nil {
 				return err
 			}
@@ -339,16 +357,7 @@ func (a *app) cacheCommand() *cobra.Command {
 				}
 				cfg.Cache.Mode = workflow.ModeLive
 			}
-			captures, err := a.selectedCaptures(cmd.Context(), cfg, nil)
-			if err != nil {
-				return err
-			}
-			if a.json {
-				return a.emitJSON(struct {
-					Devices int `json:"devices"`
-				}{len(captures)})
-			}
-			return nil
+			return a.refreshControllers(cmd.Context(), cfg)
 		},
 	}
 	refresh.Flags().BoolVar(&all, "all", false, flagRefreshAll)
@@ -435,4 +444,44 @@ func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
 		return cachecmd.Scope{}, err
 	}
 	return a.cacheScope(cmd.Context(), cfg)
+}
+
+// refreshControllers publishes the same attempt that updated the mutable
+// cache. Default queries replay these immutable members, including failures.
+func (a *app) refreshControllers(ctx context.Context, cfg *bootstrap.Config) error {
+	var count int
+	var resultErr error
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		captures, err := a.selectedCaptures(ctx, cfg, nil)
+		if err != nil {
+			return err
+		}
+		count = len(captures)
+	} else {
+		policy := cfg.Cache.Cache()
+		ctx, cancel := context.WithTimeout(ctx, cfg.Cache.Timeout)
+		defer cancel()
+		res, err := a.collectWithPolicy(ctx, nil, 0, a.json, 0, ops.Notify{}, "", &policy)
+		if err != nil && len(res.Receipts) == 0 {
+			return err
+		}
+		for _, r := range res.Receipts {
+			if r.Source != cache.SourceUnavailable {
+				count++
+			}
+		}
+		a.fresh = &workflow.Freshness{Mode: cfg.Cache.Mode, Controllers: res.Freshness}
+		a.checkReceipts(res.Receipts)
+		if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
+			resultErr = errIncomplete
+		}
+	}
+	if a.json {
+		if err := a.emitJSON(struct {
+			Devices int `json:"devices"`
+		}{count}); err != nil {
+			return err
+		}
+	}
+	return resultErr
 }

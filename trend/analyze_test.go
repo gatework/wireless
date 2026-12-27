@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -224,5 +224,31 @@ func TestReportContextHonorsCancellationAndTop(t *testing.T) {
 	if err != nil || r.Total != 2 || len(r.Groups) != 1 || r.Groups[0].Name != "visible" ||
 		len(r.Groups[0].Hourly) != 2 || !r.Incomplete {
 		t.Fatalf("top omitted incomplete history: %+v, err %v", r, err)
+	}
+}
+
+func TestReplacedAPDoesNotInheritLoad(t *testing.T) {
+	t.Parallel()
+	a := analyzer(t, trend.ByAP)
+	s := sample(end.Add(-time.Minute), "ac1", "ap", 30, 90)
+	s.Snapshot.AccessPoints.Facts[0].ID = 42
+	for i := range s.Snapshot.Clients.Facts {
+		s.Snapshot.Clients.Facts[i].APID = 41
+	}
+	ix := wireless.NewIndex(s.Snapshot)
+	for v := range ix.Clients() {
+		if !v.APConflict || v.AP != nil || v.Radio != nil || v.RadioLoad.Clients != 0 {
+			t.Fatalf("incorrect AP binding: %+v", v)
+		}
+	}
+	for ap := range ix.AccessPoints() {
+		if !ap.APConflict || ap.Clients != 0 {
+			t.Fatalf("incorrect count: %+v", ap)
+		}
+	}
+	add(t, a, s)
+	r := a.Report([]string{"ac1"})
+	if len(r.Groups) != 1 || r.Groups[0].Current.Stations != 0 || r.Groups[0].Current.LoadSamples != 0 || r.Groups[0].Current.Measured != 1 || !slices.Contains(r.Current.Reasons, "ambiguous_ap") {
+		t.Fatalf("cross-AP metrics: %+v", r)
 	}
 }

@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/environment"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -71,5 +71,36 @@ func TestPublishedHandoffIncludesFailedControllerAndSanitizesAddresses(t *testin
 	})
 	if err != nil || count != 1 || subject != "02:00:00:00:00:10" {
 		t.Fatalf("locations %d %q %v", count, subject, err)
+	}
+}
+
+func TestStoredControllersRejectAmbiguousAddresses(t *testing.T) {
+	t.Parallel()
+	layout := nbootstrap.Env{Home: t.TempDir(), App: "wireless"}
+	a := app{env: Env{Home: layout.Home, Now: time.Now}}
+	cfg := bootstrap.Config{Cache: workflow.DefaultPolicy()}
+	at := time.Now().UTC()
+	var selected device.Device
+	for i, id := range []string{"original", "replacement"} {
+		d := device.Device{ID: id, Platform: h3c.Platform, Mgmt: netip.MustParseAddr("192.0.2.1")}
+		c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{
+			Command: h3c.CommandClients, RecordedAt: at, Raw: "Total number of clients: 0",
+		}}}
+		r := ops.Receipt(d, cfg.Vendor(), []evidence.Dimension{wireless.DimensionClients}, c, cache.SourceCollected, nil)
+		r.LastAttempt = at
+		finished := at.Add(time.Duration(i+1) * time.Minute)
+		col := environment.Collection{ID: id, Module: "wireless", Started: at, Finished: finished, Devices: []environment.Member{{Device: d, Capture: c, Receipt: r}}}
+		if err := environment.Publish(t.Context(), layout.DataRoot(), layout.EnvironmentName(nil), col); err != nil {
+			t.Fatal(err)
+		}
+		selected = d
+	}
+	if cs, _, known, err := a.storedControllers(t.Context(), &cfg, nil, nil); !known || len(cs) != 0 || failure.Reason(err) != "ambiguous_controller" {
+		t.Fatalf("ambiguous standalone replay returned %d controllers: %v", len(cs), err)
+	}
+	cs, f, _, err := a.storedControllers(t.Context(), &cfg, []device.Device{selected}, nil)
+	if err != nil || len(cs) != 1 || len(f.Controllers) != 1 || f.Controllers[0].Device.ID != selected.ID ||
+		!f.Controllers[0].LastAttempt.Equal(at) || !f.Controllers[0].PublishedAt.Equal(at.Add(2*time.Minute)) {
+		t.Fatalf("selected identity lost: %+v, %v", f, err)
 	}
 }

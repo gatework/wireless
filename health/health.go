@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -18,6 +18,7 @@ import (
 // Controller is the model one rule run sees: one controller's snapshot and
 // the fleet index for cross-controller checks.
 type Controller struct {
+	fleet    map[string]participant
 	hardware map[string]assess.SubjectPart
 	observed observations
 	Snapshot *wireless.Snapshot
@@ -126,23 +127,25 @@ func (r Report) Findings() []assess.Finding {
 // its own rules, so one partial controller does not silence the others.
 // tracks is the analyzed sighting history; nil skips the roaming rules.
 func (in *Inspector) Run(ctx context.Context, ix *wireless.Index, tracks []roam.Track) (Report, error) {
-	return in.run(ctx, ix, tracks, false)
+	return in.run(ctx, ix, tracks, false, nil)
 }
 
 // RunCollected assesses one immutable controller sweep. It retains the subjects
 // that the rules actually evaluated and does not merge unrelated roaming history.
 func (in *Inspector) RunCollected(ctx context.Context, ix *wireless.Index) (Report, error) {
-	return in.run(ctx, ix, nil, true)
+	return in.run(ctx, ix, nil, true, nil)
 }
 
-func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.Track, collect bool) (Report, error) {
+func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.Track, collect bool, witnesses map[string]ClientWitness) (Report, error) {
 	var r Report
-	for _, s := range ix.Snapshots() {
-		cov := s.Coverage().With(DimensionRoaming, evidence.StatusNotRequested)
+	snapshots := ix.Snapshots()
+	fleet, fleetStatus := fleetClients(snapshots, witnesses)
+	for _, s := range snapshots {
+		cov := s.Coverage().With(DimensionFleetClients, fleetStatus).With(DimensionRoaming, evidence.StatusNotRequested)
 		if slices.ContainsFunc(tracks, func(t roam.Track) bool { return t.Host == s.Controller.Host && t.Sightings >= 2 && !t.Insufficient }) {
 			cov = cov.With(DimensionRoaming, evidence.StatusComplete)
 		}
-		model := Controller{Snapshot: s, Index: ix, Quality: in.quality, Roaming: in.roaming, Tracks: tracks}
+		model := Controller{fleet: fleet, Snapshot: s, Index: ix, Quality: in.quality, Roaming: in.roaming, Tracks: tracks}
 		if collect {
 			model.observed = in.observations()
 			model.hardware = apHardware(s)

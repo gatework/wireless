@@ -5,27 +5,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/user"
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/lease"
-	operation "github.com/gatework/netops/operator"
-	filelease "github.com/gatework/netops/store/lease"
-
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/store/environment"
-
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/change"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/apply"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/change"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/lease"
+	operation "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/store/journal"
+	filelease "github.com/gatework/netops/v2/store/lease"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -65,14 +65,16 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 			// Discovery can span additional controllers. The approved step
 			// envelopes retain every target, baseline and command to be delivered.
 			return operation.ReviewChange(ctx, ref, ds, "deploy", struct {
-				Environment string                   `json:"environment"`
-				Snapshot    string                   `json:"snapshot,omitempty"`
-				Save        bool                     `json:"save"`
-				Steps       []change.Envelope        `json:"steps"`
-				Impact      []workflow.StationImpact `json:"impact,omitempty"`
-			}{review.Selection.Environment, review.Selection.Snapshot, review.Save, review.Steps, review.Selection.Impact})
+				Environment    string                     `json:"environment"`
+				Snapshot       string                     `json:"snapshot,omitempty"`
+				Save           bool                       `json:"save"`
+				SavePolicy     int                        `json:"save_policy,omitempty"`
+				SaveProcedures map[string]evidence.Digest `json:"save_procedures,omitempty"`
+				Steps          []change.Envelope          `json:"steps"`
+				Impact         []workflow.StationImpact   `json:"impact,omitempty"`
+			}{review.Selection.Environment, review.Selection.Snapshot, review.Save, review.SavePolicy, review.SaveProcedures, review.Steps, review.Selection.Impact})
 		}
-		return a.renderPlans("show", ref, review.Plans, review.Save, review.Selection)
+		return a.renderPlans("show", ref, review)
 	}
 	at, err := journal.OpenAttempt(ctx, root, ref)
 	if err != nil {
@@ -91,10 +93,20 @@ func (a *app) showStationChange(ctx context.Context, ledger, ref string) error {
 	if err != nil {
 		return err
 	}
-	return a.renderAttempt("show", rep)
+	err = a.renderAttempt("show", rep)
+	for _, f := range rep.Facts {
+		if f.SaveAcknowledged && !f.StartupVerified {
+			return term.WithIssue(errors.Join(errChangeUndecided, err), term.Issue{Code: "startup_unverified"})
+		}
+	}
+	return err
 }
 
 func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
+	actor := stationAuthor()
+	if actor == "" || a.env.linked || a.env.OperatorEnvironment != "" || operation.ManagedActor(ctx) != "" {
+		return ops.ErrUnauthorized
+	}
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return err
@@ -116,6 +128,7 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if err != nil {
 		return err
 	}
+	ctx = stationGrant(ctx, cfg, review, actor)
 	layout := layoutFor(a.env)
 	locks, err := filelease.Open(layout.SharedDir(nboot.LeaseArea))
 	if err != nil {
@@ -129,26 +142,19 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	index := func(ctx context.Context, status string) error {
 		return environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, at.ID, status)
 	}
-	if _, err := fmt.Fprintln(a.env.Stderr, "执行 ID", at.ID); err != nil {
-		return err
+	failPreflight := func(stage string, cause error) error {
+		rep, reportErr := bootstrap.FailStationPreflight(ctx, st, at, review, actor, stage)
+		result := a.finishStationChange(ctx, rep, errors.Join(cause, reportErr), index)
+		return term.WithIssue(errors.Join(result, a.renderAttempt("apply", rep)), term.Issue{Code: "preflight_failed", Reason: stage})
+	}
+	if err := term.Printf(a.env.Stderr, "执行 ID %s\n", at.ID); err != nil {
+		return failPreflight("output", err)
 	}
 	if err := index(ctx, "started"); err != nil {
-		return err
+		return failPreflight("index", err)
 	}
-	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now, lease.NewManager(locks, nil), operation.ManagedActor(ctx))
-	if errors.Is(runErr, bootstrap.ErrStationAuthorization) {
-		_ = term.Printf(a.env.Stderr, msgStationNoClaim)
-	}
-	if rep.Previous != "" {
-		msg := msgStationReadOnly
-		switch {
-		case errors.Is(runErr, bootstrap.ErrStationPending):
-			msg = msgStationPending
-		case errors.Is(runErr, bootstrap.ErrStationSpent):
-			msg = msgStationSpent
-		}
-		_ = term.Printf(a.env.Stderr, msg, rep.Previous)
-	}
+	rep, runErr := bootstrap.ExecuteStations(ctx, st, at, review, cfg.Vendor(), d, a.env.Now, lease.NewManager(locks, nil), actor, cfg.StationPolicy)
+	a.reportStationClaim(rep.Previous, runErr)
 	for _, outcome := range rep.Outcomes {
 		if outcome.Record.Sent() {
 			a.delivery.Sent(at.ID)
@@ -156,6 +162,22 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	}
 	result := a.finishStationChange(ctx, rep, runErr, index)
 	return errors.Join(result, a.renderAttempt("apply", rep))
+}
+
+func (a *app) reportStationClaim(previous string, runErr error) {
+	if errors.Is(runErr, bootstrap.ErrStationAuthorization) {
+		_ = term.Printf(a.env.Stderr, msgStationNoClaim)
+	}
+	if previous != "" {
+		msg := msgStationReadOnly
+		switch {
+		case errors.Is(runErr, bootstrap.ErrStationPending):
+			msg = msgStationPending
+		case errors.Is(runErr, bootstrap.ErrStationSpent):
+			msg = msgStationSpent
+		}
+		_ = term.Printf(a.env.Stderr, msg, previous)
+	}
 }
 
 func layoutFor(env Env) nboot.Env {
@@ -175,8 +197,10 @@ func (a *app) finishStationChange(
 	defer cancel()
 	if err := index(persist, state); err != nil {
 		_ = term.Printf(a.env.Stderr, msgStationIndexFailure, rep.Execution)
-		_, result = stationOutcome(rep, errors.Join(runErr, err))
+		state, result = stationOutcome(rep, errors.Join(runErr, err))
 	}
+	ncli.OperationLogger(ctx).InfoContext(ctx, "change", "module", "wireless", "operation", "wireless.change.apply",
+		"stage", "execution", "execution_id", rep.Execution, "status", state)
 	return result
 }
 
@@ -190,6 +214,10 @@ func stationOutcome(rep bootstrap.AttemptReport, runErr error) (string, error) {
 	incomplete := !rep.Finished || len(rep.Outcomes) == 0
 	for _, o := range rep.Outcomes {
 		if o.Record.Unconfirmed || o.Record.Sent() && (!rep.Finished || runErr != nil || !o.Succeeded()) {
+			f := rep.Facts[o.Plan]
+			if f.SaveAcknowledged && !f.StartupVerified {
+				return "unconfirmed", term.WithIssue(errors.Join(errChangeUndecided, runErr), term.Issue{Code: "startup_unverified"})
+			}
 			return "unconfirmed", errors.Join(errChangeUndecided, runErr)
 		}
 		incomplete = incomplete || !o.Succeeded()
@@ -230,25 +258,13 @@ func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error 
 		return err
 	}
 	proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
-	if err != nil {
-		return err
-	}
-	if a.json {
-		if err := a.writeChangeResult("verify", map[string]any{"execution_id": at.ID, "plan_id": at.Plan, "steps": proofs}); err != nil {
-			return err
-		}
-	} else {
-		for _, proof := range proofs {
-			a.printf("%s  %s\n", proof.Step, proof.Status)
-		}
-	}
-	if !ok {
-		return errChangeUndecided
-	}
-	return nil
+	return a.renderVerification(stationVerification{
+		Execution: at.ID, Plan: at.Plan, Steps: proofs, SavePolicy: review.SavePolicy,
+		NotChecked: len(review.Plans) - len(proofs),
+	}, ok, err)
 }
 
-func (a *app) planAction(ctx context.Context, root string, kind action.Kind, args []string, all bool, file string, save bool) error {
+func (a *app) planAction(ctx context.Context, root string, kind action.Kind, args []string, all bool, file string, save bool, ticket string) error {
 	inputs, err := a.actionInputs(args, file)
 	if err != nil {
 		return err
@@ -258,6 +274,9 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		return err
 	}
 	scope, err := a.stationScope(ctx, cfg)
+	if errors.Is(err, bootstrap.ErrNoTargets) && a.json {
+		return a.rejectPlan([]stationPlanIssue{{Code: "no_controllers", Next: "review_controller_scope"}}, 0)
+	}
 	if err != nil {
 		return err
 	}
@@ -269,30 +288,37 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 		return err
 	}
 	if len(issues) > 0 {
-		for _, issue := range issues {
-			a.stationIssue(issue)
-		}
-		return errIncomplete
+		return a.rejectStationInputs(issues)
 	}
 	if a.partialRead != nil || cfg.Cache.Mode == workflow.ModeLive && len(scope.Incomplete) != 0 {
+		if a.json {
+			detail := planIssue(workflow.StationIssue{Missing: scope.Incomplete})
+			detail.Code, detail.Next = "incomplete_collection", "review_collection"
+			return a.rejectPlan([]stationPlanIssue{detail}, 0)
+		}
 		a.actionDiagnostic(msgStationLiveIncomplete)
 		return errors.Join(errIncomplete, a.partialRead)
 	}
 	if kind == action.KindKick {
 		for _, t := range targets {
 			if len(t.Online) == 0 {
+				if a.json {
+					detail := planIssue(workflow.StationIssue{Missing: scope.UnknownOnline})
+					detail.Code, detail.Next = "no_online_association", "review_association"
+					return a.rejectPlan([]stationPlanIssue{detail}, 0)
+				}
 				a.actionDiagnostic(msgNotOnline, t.MAC.H3C())
 				return errNotFound
 			}
 		}
 	}
-	plans, err := scope.StationPlans(kind, targets, cfg.Vendor(), a.env.Now().UTC(), stationAuthor(a.env))
+	plans, err := scope.StationPlans(kind, targets, cfg.Vendor(), a.env.Now().UTC(), stationAuthor(), ticket)
 	if err != nil {
 		return err
 	}
 	selection := cfg.StationSelection(scope, inputs, targets)
 	selection.Impact = scope.Impacts(plans, targets)
-	id, err := bootstrap.SavePlans(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection)
+	id, review, err := bootstrap.IssueStationReview(ctx, cmp.Or(bootstrap.DataPath(root), cfg.JournalDir), plans, save, selection)
 	if err != nil {
 		return err
 	}
@@ -300,17 +326,16 @@ func (a *app) planAction(ctx context.Context, root string, kind action.Kind, arg
 	if err := environment.IndexChange(ctx, layout.DataRoot(), layout.EnvironmentName(cfg.Environment), "wireless", id, "", ""); err != nil {
 		return err
 	}
-	return a.renderPlans("plan."+string(kind), id, plans, save, selection)
+	return a.renderPlans("plan", id, review)
 }
 
 // stationAuthor names who runs the action, for the audit trail.
-func stationAuthor(env Env) string {
-	for _, kv := range env.Environ {
-		if u, ok := strings.CutPrefix(kv, "USER="); ok {
-			return u
-		}
+func stationAuthor() string {
+	current, err := user.Current()
+	if err != nil {
+		return ""
 	}
-	return ""
+	return current.Username
 }
 
 // actionInputs gathers targets from arguments and the --file list.
@@ -382,6 +407,7 @@ func (a *app) stationIssue(issue workflow.StationIssue) {
 }
 
 type planRow struct {
+	Ticket     string   `json:"ticket,omitempty"`
 	Step       string   `json:"step"`
 	Requires   string   `json:"requires,omitempty"`
 	Rollback   []string `json:"rollback,omitempty"`
@@ -392,30 +418,34 @@ type planRow struct {
 	Readback   string   `json:"readback"`
 }
 
-// Keep the published per-action schemas when the selected operation shares
-// the same Cobra command. Planning also reports the evidence it used.
+// All plan kinds share the same operation schema and resolution evidence.
 func (a *app) writeChangeResult(operation string, result any) error {
 	var freshness any
 	if a.fresh != nil {
 		freshness = a.fresh
 	}
-	return ncli.WriteResult(a.env.Stdout, "wireless.change."+operation+".v1", result, freshness)
+	return ncli.WriteResult(a.env.Stdout, resultSchema("change."+operation), result, freshness)
 }
 
-func (a *app) renderPlans(schemaAction, id string, plans []*change.Plan[action.State], save bool, selection bootstrap.StationSelection) error {
+func (a *app) renderPlans(schemaAction, id string, review *bootstrap.StationReview) error {
+	plans, save, selection := review.Plans, review.Save, review.Selection
 	rows := make([]planRow, 0, len(plans))
 	for _, p := range plans {
 		c, _ := action.Of(p)
-		row := planRow{Step: p.Meta().ID, Requires: c.Requires, Rollback: c.Script.Rollback, Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
+		row := planRow{Ticket: p.Meta().Ticket, Step: p.Meta().ID, Requires: c.Requires, Rollback: c.Script.Rollback, Controller: p.Target().Label(), MAC: c.MAC.H3C(), Action: string(c.Action), Readback: c.Script.Readback}
 		for _, cmd := range p.Commands() {
 			row.Commands = append(row.Commands, cmd.Display())
 		}
 		rows = append(rows, row)
 	}
 	if a.json {
-		return a.writeChangeResult(schemaAction, stationPlan{ID: id, Steps: rows, Save: save, Selection: selection})
+		return a.writeChangeResult(schemaAction, stationPlan{ID: id, Steps: rows, Save: save, Selection: selection, SavePolicy: review.SavePolicy, SaveProcedures: review.SaveProcedures})
 	}
 	a.printf("计划 ID %s  保存启动配置 %t\n", id, save)
+	a.renderSaveProcedures(review.SavePolicy, review.SaveProcedures)
+	if len(rows) > 0 && rows[0].Ticket != "" {
+		a.printf("工单 %s\n", term.SingleLine(rows[0].Ticket))
+	}
 	if len(selection.UnknownOnline) != 0 {
 		a.printf(msgStationUnknown, strings.Join(selection.UnknownOnline, ", "))
 	}
@@ -442,6 +472,11 @@ func (a *app) renderAttempt(schemaAction string, rep bootstrap.AttemptReport) er
 		return a.writeChangeResult(schemaAction, rep)
 	}
 	a.printf("执行 %s  计划 %s\n", rep.Execution, rep.Plan)
+	if rep.Preflight != nil {
+		a.printf("预检失败 %s  未发送设备命令\n", rep.Preflight.Stage)
+		return nil
+	}
+	a.renderSaveProcedures(rep.SavePolicy, rep.SaveProcedures)
 	if rep.Previous != "" {
 		a.printf(msgStationOriginal, rep.Previous)
 	}
@@ -450,7 +485,10 @@ func (a *app) renderAttempt(schemaAction string, rep bootstrap.AttemptReport) er
 		if o.Record.Unconfirmed || o.Record.Sent() && (!rep.Finished || !o.Succeeded()) {
 			state = msgStationUnconfirmed
 		}
-		a.printf("%s  %s  %s  saved=%t  %v\n", o.Device.Label(), o.Plan, state, o.Saved, o.Codes)
+		a.printf("%s  %s  %s  %v\n", o.Device.Label(), o.Plan, state, o.Codes)
+		if f, ok := rep.Facts[o.Plan]; ok {
+			a.renderStationFacts(f)
+		}
 	}
 	return nil
 }
@@ -496,4 +534,13 @@ func statusText(s string) string {
 		return w
 	}
 	return dash(s)
+}
+
+func stationGrant(ctx context.Context, cfg *bootstrap.Config, review *bootstrap.StationReview, actor string) context.Context {
+	// Only the CLI reaches this point after confirming the entire review digest.
+	// A caller-supplied restriction is always additional to current inventory.
+	allow := operation.DeviceAuthorization(ctx)
+	return (operation.Operation{}).WithDeviceAuthorization(ctx, func(module string, target device.Device) bool {
+		return module == "wireless" && stationAuthor() == actor && (allow == nil || allow(module, target)) && cfg.StationAllowed(ctx, review, target)
+	})
 }

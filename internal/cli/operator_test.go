@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/wireless/operator"
 )
 
@@ -29,7 +29,7 @@ func TestOperatorOfflineChangeWithStationFile(t *testing.T) {
 	}
 	run := func(name string, args map[string]any) map[string]any {
 		t.Helper()
-		got, err := items[name].Invoke(t.Context(), args)
+		got, err := items[name].Invoke(operator.WithSensitiveRead(t.Context()), args)
 		if err != nil || got["status"] != "ok" {
 			t.Fatalf("%s: %v, %v", name, got, err)
 		}
@@ -43,7 +43,7 @@ func TestOperatorOfflineChangeWithStationFile(t *testing.T) {
 		}
 		return data
 	}
-	plan := run("wireless.change.plan", map[string]any{"action": "block", "file": "stations.txt", "snapshot": id, "targets": []any{"192.0.2.10"}, "save": true})
+	plan := run("wireless.change.plan", map[string]any{"action": "block", "include_sensitive": true, "file": "stations.txt", "snapshot": id, "targets": []any{"192.0.2.10"}, "save": true})
 	digest, _ := plan["plan_id"].(string)
 	if len(digest) != 64 || plan["save"] != true {
 		t.Fatal(plan)

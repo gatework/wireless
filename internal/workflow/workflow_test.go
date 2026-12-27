@@ -9,23 +9,31 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store"
-	njournal "github.com/gatework/netops/store/journal"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/net-connector/vendors"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/lease"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
+	njournal "github.com/gatework/netops/v2/store/journal"
+	leasefile "github.com/gatework/netops/v2/store/lease"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -40,6 +48,7 @@ var t0 = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 // controller is a fake H3C controller: fixture answers and a static
 // blacklist.
 type controller struct {
+	key                 string
 	mu                  sync.Mutex
 	answers             map[string]string
 	blacklist           []string
@@ -67,7 +76,7 @@ type dialer struct {
 	opens int
 }
 
-func (f *dialer) CanConnect(context.Context, device.Device) bool { return true }
+func (f *dialer) CheckCredentials(context.Context, device.Device) error { return nil }
 
 func (f *dialer) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
 	f.mu.Lock()
@@ -82,10 +91,10 @@ func (f *dialer) Open(ctx context.Context, d device.Device, fn func(context.Cont
 
 type session struct{ c *controller }
 
-func (s session) Collect(_ context.Context, commands []string) (capture.Capture, error) {
+func (s session) Collect(_ context.Context, commands []string, _ *budget.Budget) (capture.Capture, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	out := capture.Capture{Prompt: "<AC-1>"}
+	out := capture.Capture{Prompt: "<AC-1>", DeviceKey: s.c.key}
 	for _, cmd := range commands {
 		o := capture.Output{Command: cmd, RecordedAt: t0, Prompt: "<AC-1>"}
 		switch body, ok := s.c.answers[cmd]; {
@@ -118,8 +127,42 @@ func (s session) Write(_ context.Context, cmd change.Command) error {
 	return nil
 }
 
-func (s session) Save(context.Context) error { s.c.saves++; return nil }
-func (session) CanCheckpoint() bool          { return false }
+func stationLeases(t *testing.T) *lease.Manager {
+	t.Helper()
+	st, err := leasefile.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lease.NewManager(st, nil)
+}
+func stationProcedure() (evidence.Digest, error) {
+	drv, err := vendors.Builtin().Lookup(h3c.Platform)
+	if err != nil {
+		return "", err
+	}
+	return connector.SaveDigest(drv)
+}
+func (s session) CheckSave(ctx context.Context, approved evidence.Digest) error {
+	actual, err := stationProcedure()
+	if err != nil || actual != approved {
+		return failure.New(failure.CodeDrifted, "save")
+	}
+	return ctx.Err()
+}
+func (s session) SaveReviewed(ctx context.Context, approved evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
+	if err := s.CheckSave(ctx, approved); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	if err := beforeSend(ctx); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	return s.Save(ctx)
+}
+func (s session) Save(context.Context) (ops.SaveReceipt, error) {
+	s.c.saves++
+	return ops.SaveReceipt{Attempted: true, Sent: true, Confirmed: true}, nil
+}
+func (session) CanCheckpoint() bool { return false }
 func (session) Checkpoint(context.Context, string) error {
 	return failure.New(failure.CodeUnsupported, "fake")
 }
@@ -227,6 +270,12 @@ func TestRefreshForwardsNetOpsEvidence(t *testing.T) {
 			caps, f, err := workflow.Refresh(t.Context(), workflow.RefreshRequest{
 				Targets: targets, Dimensions: dims, Vendor: v, Dialer: dial, Cache: store(t), Policy: p, Now: now,
 			})
+			actual := make([]cache.Freshness, len(f.Controllers))
+			for i, c := range f.Controllers {
+				actual[i] = c.Freshness
+			}
+			canonicalizeCollections(caps, actual)
+			canonicalizeCollections(want.Captures, want.Freshness)
 			if (err == nil) != (wantErr == nil) || !reflect.DeepEqual(caps, want.Captures) || len(f.Controllers) != len(targets) {
 				t.Fatalf("mode %s: captures %d/%d, controllers %d, error %v", mode, len(caps), len(want.Captures), len(f.Controllers), err)
 			}
@@ -239,6 +288,37 @@ func TestRefreshForwardsNetOpsEvidence(t *testing.T) {
 				t.Fatal("live query lost its partial result or used historical evidence")
 			}
 		})
+	}
+}
+
+// Two independent reads have random collection IDs. Preserve the full
+// one-to-one binding across outputs and both receipts when comparing them.
+func canonicalizeCollections(caps []capture.Capture, fresh []cache.Freshness) {
+	ids := map[string]string{"": ""}
+	normalize := func(id string) string {
+		if _, ok := ids[id]; !ok {
+			ids[id] = strconv.Itoa(len(ids))
+		}
+		return ids[id]
+	}
+	for _, c := range caps {
+		for i, o := range c.Outputs {
+			c.Outputs[i].CollectionID = normalize(o.CollectionID)
+		}
+	}
+	seen := map[*cache.Receipt]bool{}
+	for _, f := range fresh {
+		for _, r := range []*cache.Receipt{f.Receipt, f.Attempt} {
+			if r == nil || seen[r] {
+				continue
+			}
+			seen[r] = true
+			for _, d := range r.Dimensions {
+				for i, c := range d.Commands {
+					d.Commands[i].CollectionID = normalize(c.CollectionID)
+				}
+			}
+		}
 	}
 }
 
@@ -261,6 +341,13 @@ func TestApply_roundsPerController(t *testing.T) {
 	j := &journal{}
 	outcomes, err := workflow.Apply(t.Context(), workflow.ApplyRequest{
 		Plans: plans, Renderer: h3c.New(h3c.Options{}), Dialer: f,
+		Leases: stationLeases(t), Holder: lease.Holder{Tool: "wireless", Actor: "ops"},
+		Authorize: func(d device.Device) error {
+			if d.ID != targets[0].ID {
+				return ops.ErrUnauthorized
+			}
+			return nil
+		},
 		Journal: func(*change.Plan[action.State]) apply.Journal { return j },
 		Now:     func() time.Time { return t0 },
 	})
@@ -341,7 +428,8 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := bootstrap.ExecuteStations(ctx, st, a, review, v, f, nil, nil, "")
+			ctx = operator.Operation{}.WithDeviceAuthorization(ctx, func(string, device.Device) bool { return true })
+			out, err := bootstrap.ExecuteStations(ctx, st, a, review, v, f, nil, stationLeases(t), "ops", governance.Policy{})
 			if err != nil || !out.Finished || len(out.Outcomes) != 3 {
 				t.Fatal(out, err)
 			}
@@ -356,7 +444,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 			}
 			rec := shown.Outcomes[1].Record
 			kicked := slices.Contains(ctrl.writes, "reset wlan client mac-address "+m.H3C())
-			if kicked != (tc != "block rejected") || !shown.Outcomes[2].Succeeded() || other.saves != 1 || tc == "already listed" && (ctrl.saves != 0 || len(ctrl.writes) != 1) {
+			if kicked != (tc != "block rejected") || shown.Outcomes[2].Succeeded() || !shown.Facts[shown.Outcomes[2].Plan].SaveAcknowledged || other.saves != 1 || tc == "already listed" && (ctrl.saves != 0 || len(ctrl.writes) != 1) {
 				t.Fatal(tc, ctrl.writes, shown.Outcomes)
 			}
 			success := tc == "gone" || tc == "already listed" || tc == "reassociated"
@@ -371,7 +459,7 @@ func TestStationChangeAttemptAndEffectProof(t *testing.T) {
 				ctrl.kickRead = "" // a later departure cannot prove the earlier kick
 			}
 			proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, v, f)
-			if err != nil || ok != success || len(proofs) != 3 || len(ctrl.writes) != beforeWrites || len(other.writes) != otherWrites {
+			if err != nil || ok || len(proofs) != 3 || proofs[2].Status != "startup_unverified" || proofs[1].RuntimeVerified != success || len(ctrl.writes) != beforeWrites || len(other.writes) != otherWrites {
 				t.Fatal(proofs, ok, err)
 			}
 			second, err := njournal.StartAttempt(ctx, root, id)
@@ -490,4 +578,59 @@ func TestPartialReceiptKeepsItsDimension(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBoundedCollectionRejectsAnotherView(t *testing.T) {
+	t.Parallel()
+	d := acs(1)[0]
+	ac := newController(t)
+	ac.key = cache.DeviceKey(d, "another-view")
+	st, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := h3c.New(h3c.Options{})
+	original := capture.Capture{Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, ""), Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: ac.answers[h3c.CommandClients], RecordedAt: t0.Add(-time.Hour)}}}
+	if err := st.Save(t.Context(), original); err != nil {
+		t.Fatal(err)
+	}
+	req := workflow.CollectRequest{Targets: []device.Device{d}, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: v, Dialer: &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}, Store: st, Now: func() time.Time { return t0 }, MaxAge: time.Minute}
+	got, err := workflow.Collect(t.Context(), req)
+	if err != nil || got.Summary.Counts[batch.StateFailed] != 1 || len(got.Receipts) != 1 || got.Receipts[0].Failure == "" || got.Dimensions[d.ID][wireless.DimensionClients].Facts != 0 {
+		t.Fatalf("foreign reply accepted: %+v, %v", got, err)
+	}
+	prior, ok, err := st.Load(t.Context(), d.Mgmt)
+	if err != nil || !ok || prior.DeviceKey != original.DeviceKey || !prior.RecordedAt().Equal(original.RecordedAt()) {
+		t.Fatalf("prior evidence changed: %v %v", ok, err)
+	}
+}
+
+func TestStationPolicyBeforeDial(t *testing.T) {
+	t.Parallel()
+	v := h3c.New(h3c.Options{})
+	plans, err := action.Batch(change.Meta{ID: "gate", Created: t0}, action.KindBlock, wireless.MAC{2, 0, 0, 0, 0, 1}, acs(workflow.DefaultControllerLimit+1), nil, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &dialer{}
+	req := workflow.ApplyRequest{Plans: plans[:1], Renderer: v, Dialer: port, Holder: lease.Holder{Actor: "ops"}}
+	assertDenied := func(want error) {
+		t.Helper()
+		if _, err := workflow.Apply(t.Context(), req); !errors.Is(err, want) || port.opens != 0 {
+			t.Fatalf("before dial: %v, opens %d", err, port.opens)
+		}
+	}
+	assertDenied(ops.ErrUnauthorized)
+	req.Authorize = func(device.Device) error { return nil }
+	req.Holder.Actor = " "
+	assertDenied(ops.ErrUnauthorized)
+	req.Holder.Actor = "ops"
+	req.Policy.RequireTicket = true
+	assertDenied(ops.ErrDenied)
+	req.Policy = governance.Policy{}
+	req.Plans = plans
+	assertDenied(ops.ErrDenied)
+	req.Plans = plans[:2]
+	req.Policy.MaxDevices = map[governance.Class]int{governance.ClassNormal: 1}
+	assertDenied(ops.ErrDenied)
 }

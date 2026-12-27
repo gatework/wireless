@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/assess"
-	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/v2/assess"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 func (a *app) healthCommand() *cobra.Command {
@@ -51,7 +51,7 @@ func (a *app) healthCommand() *cobra.Command {
 				}
 				report, err = in.Run(cmd.Context(), ix, tracks)
 			} else {
-				report, err = in.RunCollected(cmd.Context(), ix)
+				report, err = in.RunWitnessed(cmd.Context(), ix, source.clientWitnesses())
 			}
 			if err != nil {
 				return err
@@ -87,6 +87,9 @@ func (a *app) finishHealth(report health.Report, threshold assess.Severity, noHi
 	if len(skipped) > 0 || partial {
 		return errIncomplete
 	}
+	// The CLI threshold and optional history policy apply equally to text
+	// and JSON. The generic Report.ResultStatus lacks this invocation context.
+	a.delivery.Output.ReportStatus("ok")
 	return nil
 }
 

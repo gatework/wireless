@@ -3,6 +3,8 @@ package wireless
 import (
 	"iter"
 	"net/netip"
+	"strings"
+	"time"
 )
 
 // snapshotJoins stores row numbers rather than copies of the potentially
@@ -128,7 +130,7 @@ func (ix *Index) ClientsOn(host string) iter.Seq[ClientView] {
 // in snapshot order. A shared address does not establish a shared routing domain.
 func (ix *Index) IPv4Owners(addr netip.Addr) iter.Seq2[Controller, *Client] {
 	return func(yield func(Controller, *Client) bool) {
-		for _, a := range ix.byIP[addr] {
+		for _, a := range ix.byIP[AssociationAddress(addr, 32)] {
 			if !yield(ix.snapshots[a.snapshot].Controller, a.client) {
 				return
 			}
@@ -175,18 +177,85 @@ func (v *ClientView) MatchingSessions() []*AuthSession {
 	return matches
 }
 
+// SessionStatus records the result of joining same-MAC evidence.
+type SessionStatus string
+
+// Outcomes of matching authentication records to an association.
+const (
+	SessionAbsent     SessionStatus = "absent"
+	SessionUnique     SessionStatus = "unique"
+	SessionConflict   SessionStatus = "conflict"
+	SessionAmbiguous  SessionStatus = "ambiguous"
+	SessionUnverified SessionStatus = "unverified"
+)
+
+// SessionTimeVerified requires independent, reasonably close table times.
+func SessionTimeVerified(client, session time.Time) bool {
+	return !client.IsZero() && !session.IsZero() && client.Sub(session).Abs() <= 30*time.Minute
+}
+
+// Authorization returns a session only for one compatible identity. A conflicting
+// candidate is evidence of uncertainty, never proof that a session is absent.
+func (v *ClientView) Authorization() (*AuthSession, SessionStatus) {
+	if v.SessionStatus != "" && v.SessionStatus != SessionUnique {
+		return nil, v.SessionStatus
+	}
+	matches := v.MatchingSessions()
+	switch len(matches) {
+	case 0:
+		if len(v.Sessions) != 0 {
+			return nil, SessionConflict
+		}
+		return nil, SessionAbsent
+	case 1:
+		return matches[0], SessionUnique
+	default:
+		return nil, SessionAmbiguous
+	}
+}
+
 // Session returns the session for this association only if unambiguous.
 func (v *ClientView) Session() (*AuthSession, bool) {
-	matches := v.MatchingSessions()
-	if len(matches) != 1 {
-		return nil, false
+	a, status := v.Authorization()
+	return a, status == SessionUnique
+}
+
+func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
+	a, status := v.Authorization()
+	kind, required := v.Access.Authenticator()
+	if a != nil {
+		kind = a.Kind
+	} else if !required {
+		return status
 	}
-	return matches[0], true
+	table := s.Dot1X
+	if kind == AuthMAC {
+		table = s.MAC
+	}
+	if !table.Status.Complete() || !s.Clients.Status.Complete() {
+		return SessionUnverified
+	}
+	if (!table.ObservedAt.IsZero() || !s.Clients.ObservedAt.IsZero()) && !SessionTimeVerified(s.Clients.ObservedAt, table.ObservedAt) {
+		return SessionUnverified
+	}
+	if status == SessionConflict && required {
+		for _, candidate := range v.Sessions {
+			if candidate != nil && candidate.Kind == kind {
+				return SessionConflict
+			}
+		}
+		return SessionAbsent
+	}
+	return status
 }
 
 func sameAssociation(c *Client, a *AuthSession) bool {
 	return c.MAC == a.MAC && !different(c.SSID, a.SSID) && !different(c.APName, a.APName) &&
-		!different(c.BSSID, a.BSSID) && !different(c.RadioID, a.RadioID)
+		!different(c.BSSID, a.BSSID) && !different(c.RadioID, a.RadioID) &&
+		(c.Username == "" || a.Username == "" || strings.EqualFold(c.Username, a.Username)) &&
+		c.IPv4State != AddressInvalid && c.IPv6State != AddressInvalid &&
+		a.IPv4State != AddressInvalid && a.IPv6State != AddressInvalid &&
+		!different(c.IPv4.Unmap(), a.IPv4.Unmap()) && !different(c.IPv6, a.IPv6)
 }
 
 // different reports a contradiction only when both records supplied a value.

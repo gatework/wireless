@@ -11,17 +11,17 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/batch"
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/environment"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/batch"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -67,6 +67,7 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 	if err != nil && len(res.Summary.Devices) == 0 {
 		return err
 	}
+	a.checkReceipts(res.Receipts)
 	if slices.Contains(failure.Classify(err), failure.CodeStorage) {
 		_ = term.Printf(a.env.Stderr, msgCollectionStorage)
 	}
@@ -94,6 +95,11 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 	return nil
 }
 
+type collectPreview struct {
+	Targets        []device.Device `json:"targets"`
+	DynamicPending bool            `json:"dynamic_pending,omitempty"`
+}
+
 func (a *app) previewCollect(ctx context.Context) error {
 	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true, Current: true})
 	if err != nil {
@@ -105,11 +111,21 @@ func (a *app) previewCollect(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
+	pending := cfg.DynamicInventory()
 	if a.json {
-		return a.emitJSON(map[string]any{"targets": targets})
+		if err := a.emitJSON(collectPreview{Targets: targets, DynamicPending: pending}); err != nil {
+			return err
+		}
+	} else {
+		for _, d := range targets {
+			a.printf("%s\n", d.Label())
+		}
+		if pending {
+			_ = term.Printf(a.env.Stderr, msgPreviewPending)
+		}
 	}
-	for _, d := range targets {
-		a.printf("%s\n", d.Label())
+	if pending {
+		return term.WithIssue(errIncomplete, term.Issue{Code: "inventory_incomplete", Reason: "dynamic_pending"})
 	}
 	return nil
 }
@@ -120,7 +136,11 @@ func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, para
 }
 
 func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string) (res workflow.Collected, err error) {
-	cfg, err := a.config(ctx)
+	return a.collectWithPolicy(ctx, dims, parallel, quiet, maxAge, n, output, nil)
+}
+
+func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string, refresh *cache.Policy) (res workflow.Collected, err error) {
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Reuse: maxAge > 0})
 	if err != nil {
 		return workflow.Collected{}, err
 	}
@@ -132,7 +152,7 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 		return workflow.Collected{}, err
 	}
 	dialer, err := cfg.Dialer(ctx)
-	if err != nil && !(maxAge > 0 && errors.Is(err, bootstrap.ErrCredentials)) {
+	if err != nil {
 		return workflow.Collected{}, err
 	}
 	st, err := cfg.RuntimeStore(targets)
@@ -147,12 +167,13 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 	}
 	req := workflow.CollectRequest{
 		Targets: targets, Dimensions: dims, Vendor: cfg.Vendor(), Dialer: dialer,
-		MaxAge: maxAge, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Now: a.env.Now, Notify: n,
+		MaxAge: maxAge, Refresh: refresh, Store: st, Sightings: cfg.Sightings(), Workers: parallel, Now: a.env.Now, Notify: n,
 	}
+	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	var export *bootstrap.CollectionExport
 	var exportErr error
 	if output != "" {
-		export, err = bootstrap.NewCollectionExport(output, a.env.Now)
+		export, err = bootstrap.NewCollectionExport(output, layout.EnvironmentName(cfg.Environment), a.env.Now)
 		if err != nil {
 			return workflow.Collected{}, err
 		}
@@ -161,8 +182,11 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 			return exportErr
 		}
 	}
-	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	collection := environment.NewCollection("wireless", a.env.Now())
+	started := time.Now()
+	defer func() {
+		logCollection(ctx, ncli.OperationLogger(ctx), layout.EnvironmentName(cfg.Environment), started, res, err)
+	}()
 	var spool environment.CaptureSpool
 	defer func() {
 		if closeErr := spool.Close(); closeErr != nil {
