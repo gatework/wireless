@@ -234,8 +234,9 @@ func validateCounts(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("%w: --since 必须大于 0", ncli.ErrUsage)
 		}
 	}
-	for _, name := range []string{"limit", "parallel", "rounds", "days", "top"} {
-		if flags.Changed(name) {
+	for _, name := range []string{"limit", "parallel", "rounds", "days", "top", "weak"} {
+		// inspect client list uses a boolean --weak, while ap uses an integer threshold.
+		if f := flags.Lookup(name); f != nil && f.Changed && f.Value.Type() == "int" {
 			value, err := flags.GetInt(name)
 			if err != nil {
 				return err

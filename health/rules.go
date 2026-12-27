@@ -3,6 +3,7 @@ package health
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,7 @@ func apNotRunning(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
 		if !ap.State.Known() || ap.Name == "" {
+			in.Model.missing(RuleAPNotRunning, wireless.DimensionAccessPoints)
 			continue
 		}
 		in.Model.evaluated(RuleAPNotRunning, in.Model.ap(ap.Name))
@@ -137,12 +139,16 @@ func apEchoLoss(in assess.Input[Controller]) []assess.Finding {
 	minRequests := in.Params.Integer("min_requests")
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if ap.Name == "" || ap.EchoLossUnknown || ap.EchoRequests < max(minRequests, 1) || ap.LostEchoes < 0 || ap.LostEchoes > ap.EchoRequests {
+		loss, measured := ap.EchoSample()
+		if ap.Name == "" || !measured || ap.EchoRequests < minRequests {
+			if ap.Running() {
+				in.Model.missing(RuleAPEchoLoss, wireless.DimensionAccessPoints)
+			}
 			continue
 		}
 		in.Model.evaluated(RuleAPEchoLoss, in.Model.ap(ap.Name))
-		if ap.EchoLoss() > limit {
-			out = append(out, assess.Finding{Subject: in.Model.ap(ap.Name), Actual: fmt.Sprintf("%.2f%%", ap.EchoLoss()*100),
+		if loss > limit {
+			out = append(out, assess.Finding{Subject: in.Model.ap(ap.Name), Actual: fmt.Sprintf("%.2f%%", loss*100),
 				Detail: fmt.Sprintf(detailEchoLoss, ap.EchoRequests, ap.LostEchoes)})
 		}
 	}
@@ -158,8 +164,15 @@ func radioDown(in assess.Input[Controller]) []assess.Finding {
 		if !ap.Running() {
 			continue
 		}
+		if len(ap.Radios) == 0 {
+			in.Model.missing(RuleRadioDown, wireless.DimensionAccessPoints)
+		}
 		for _, r := range ap.Radios {
-			if !r.StateUnknown && !r.Up {
+			if r.StateUnknown {
+				in.Model.missing(RuleRadioDown, wireless.DimensionAccessPoints)
+				continue
+			}
+			if !r.Up {
 				if in.Model.observed != nil {
 					in.Model.downRadio(r.Band(), ap.Name, r.ID)
 				}
@@ -180,8 +193,14 @@ func radioBusy(in assess.Input[Controller]) []assess.Finding {
 	busy := in.Params.Integer("busy_percent")
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
+		if len(ap.Radios) == 0 && ap.Running() {
+			in.Model.missing(RuleRadioBusy, wireless.DimensionAccessPoints)
+		}
 		for _, r := range ap.Radios {
 			if !r.Measured() {
+				if r.Up || r.StateUnknown {
+					in.Model.missing(RuleRadioBusy, wireless.DimensionAccessPoints)
+				}
 				continue
 			}
 			in.Model.evaluated(RuleRadioBusy, in.Model.ap(ap.Name).Child("radio", strconv.Itoa(r.ID)))
@@ -251,6 +270,7 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 func licenseLow(in assess.Input[Controller]) []assess.Finding {
 	c := in.Model.Snapshot.Capacity
 	if c.LicensesRemainingUnknown || c.Licenses <= 0 || c.LicensesRemaining < 0 || c.LicensesRemaining > c.Licenses {
+		in.Model.missing(RuleLicenseLow, wireless.DimensionAccessPoints)
 		return nil
 	}
 	in.Model.evaluated(RuleLicenseLow, in.Model.subject())
@@ -305,6 +325,9 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, c := range in.Model.Snapshot.Clients.Facts {
 		state := c.IPv4Status()
+		if state != wireless.AddressPresent && state != wireless.AddressAbsent {
+			in.Model.missing(RuleClientNoIPv4, wireless.DimensionClients)
+		}
 		if state == wireless.AddressPresent && !c.MAC.IsZero() {
 			in.Model.evaluated(RuleClientNoIPv4, in.Model.client(c.MAC))
 		}
@@ -320,25 +343,39 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 // recently and which conflicted most.
 func recentConflicts(in assess.Input[Controller]) []assess.Finding {
 	s := in.Model.Snapshot
-	in.Model.evaluated(RuleRecentConflicts, in.Model.subject())
-	since := s.ConflictTime().AddDate(0, 0, -in.Params.Integer("days"))
-	count := map[string]int{}
+	asOf := s.ConflictTime()
+	since := asOf.AddDate(0, 0, -in.Params.Integer("days"))
+	count := map[netip.Addr]int{}
+	complete := !asOf.IsZero()
 	for _, c := range s.Conflicts.Facts {
-		if !c.At.Before(since) {
-			count[c.IP.String()]++
+		if c.At.IsZero() || c.At.After(asOf) || !c.IP.IsValid() {
+			complete = false
+			continue
 		}
+		if !c.At.Before(since) {
+			count[c.IP]++
+		}
+	}
+	if complete {
+		in.Model.evaluated(RuleRecentConflicts, in.Model.subject())
+	} else {
+		in.Model.missing(RuleRecentConflicts, wireless.DimensionConflicts)
 	}
 	if len(count) == 0 {
 		return nil
 	}
-	ips := make([]string, 0, len(count))
-	for ip := range count {
-		ips = append(ips, ip)
+	type addressCount struct {
+		ip string
+		n  int
 	}
-	slices.SortFunc(ips, func(a, b string) int { return cmp.Or(cmp.Compare(count[b], count[a]), cmp.Compare(a, b)) })
-	top := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		top = append(top, fmt.Sprintf("%s×%d", ip, count[ip]))
+	ips := make([]addressCount, 0, len(count))
+	for ip, n := range count {
+		ips = append(ips, addressCount{ip.String(), n})
+	}
+	slices.SortFunc(ips, func(a, b addressCount) int { return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.ip, b.ip)) })
+	top := make([]string, len(ips))
+	for i, c := range ips[:min(len(ips), sampleSize)] {
+		top[i] = fmt.Sprintf("%s×%d", c.ip, c.n)
 	}
 	in.Model.measured(RuleRecentConflicts, in.Model.subject(), len(ips), 0)
 	return []assess.Finding{{Subject: in.Model.subject(), Actual: strconv.Itoa(len(ips)), Detail: sample(top)}}
@@ -359,7 +396,7 @@ func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 			out = append(out, assess.Finding{Subject: in.Model.client(v.Client.MAC), Actual: v.Access.String(),
 				Detail: fmt.Sprintf(detailNoSession, v.Client.SSID, v.Client.APName)})
 		case wireless.SessionConflict, wireless.SessionAmbiguous, wireless.SessionUnverified:
-			continue
+			in.Model.missing(RuleClientNoSession, wireless.DimensionClients)
 		}
 	}
 	return out

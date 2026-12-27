@@ -18,7 +18,7 @@ import (
 // not modify them. An Index is immutable and safe for concurrent reads.
 type Index struct {
 	snapshots []*Snapshot
-	sessions  map[stationKey][]*AuthSession
+	stations  map[stationKey]stationRows
 	blocked   map[stationKey][]BlockedMAC
 	serving   []*ServingRadios
 	byMAC     map[MAC][]int
@@ -39,13 +39,27 @@ type stationKey struct {
 	mac      MAC
 }
 
+// Keep the original rows in capture order. A MAC may be repeated even on
+// one controller. Never pick an arbitrary association as the session owner.
+type stationRows struct {
+	client     *Client
+	duplicates []*Client
+	sessions   []*AuthSession
+}
+
 // NewIndex indexes snapshots in the given order, which is also the order
 // of every result. Nil snapshots are skipped.
 func NewIndex(snapshots ...*Snapshot) *Index {
+	clients := 0
+	for _, s := range snapshots {
+		if s != nil {
+			clients += len(s.Clients.Facts)
+		}
+	}
 	ix := &Index{
-		sessions: map[stationKey][]*AuthSession{},
+		stations: make(map[stationKey]stationRows, clients),
 		blocked:  map[stationKey][]BlockedMAC{},
-		byMAC:    map[MAC][]int{},
+		byMAC:    make(map[MAC][]int, clients),
 		byIP:     map[netip.Addr][]association{},
 	}
 	for _, s := range snapshots {
@@ -62,12 +76,18 @@ func (ix *Index) Snapshots() []*Snapshot { return slices.Clone(ix.snapshots) }
 // Find returns everything the query matches on every controller.
 func (ix *Index) Find(q Query) Result {
 	r := Result{Clients: []ClientView{}, Sessions: []SessionView{}, APs: []APView{}, Conflicts: []ConflictView{}, Blocked: []BlockedView{}}
+	if m, ok := q.MAC(); ok {
+		if !m.IsZero() {
+			ix.findMAC(q, &r)
+		}
+		return r
+	}
 	for i, s := range ix.snapshots {
 		seen := map[*AuthSession]bool{}
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
 			direct := q.MatchClient(*c)
-			if !direct && !slices.ContainsFunc(ix.sessions[stationKey{i, c.MAC}], q.MatchSession) {
+			if !direct && !slices.ContainsFunc(ix.stations[stationKey{i, c.MAC}].sessions, q.MatchSession) {
 				continue
 			}
 			v := ix.clientView(i, c)
@@ -93,15 +113,7 @@ func (ix *Index) Find(q Query) Result {
 
 // Clients iterates the view of every client on every controller.
 func (ix *Index) Clients() iter.Seq[ClientView] {
-	return func(yield func(ClientView) bool) {
-		for i, s := range ix.snapshots {
-			for j := range s.Clients.Facts {
-				if !yield(ix.clientView(i, &s.Clients.Facts[j])) {
-					return
-				}
-			}
-		}
-	}
+	return ix.viewsOn(nil, ix.clientView)
 }
 
 // AccessPoints iterates the view of every AP on every controller.
@@ -117,14 +129,33 @@ func (ix *Index) AccessPoints() iter.Seq[APView] {
 	}
 }
 
-// Snapshot returns the indexed snapshot of the controller at host.
-func (ix *Index) Snapshot(host string) (*Snapshot, bool) {
-	for _, s := range ix.snapshots {
-		if s.Controller.Host == host {
-			return s, true
+// ClientSnapshot locates the actual table that supplied a borrowed client,
+// including repeated station identities and controllers sharing an address.
+func (ix *Index) ClientSnapshot(client *Client) (*Snapshot, bool) {
+	if client == nil {
+		return nil, false
+	}
+	for _, i := range ix.byMAC[client.MAC] {
+		rows := ix.stations[stationKey{i, client.MAC}]
+		if rows.client == client || slices.Contains(rows.duplicates, client) {
+			return ix.snapshots[i], true
 		}
 	}
 	return nil, false
+}
+
+// Snapshot returns a snapshot only when host identifies one controller.
+func (ix *Index) Snapshot(host string) (*Snapshot, bool) {
+	var found *Snapshot
+	for _, s := range ix.snapshots {
+		if s.Controller.Host == host {
+			if found != nil {
+				return nil, false
+			}
+			found = s
+		}
+	}
+	return found, found != nil
 }
 
 // Controllers returns every controller that reports a client with MAC m,
@@ -178,11 +209,19 @@ func (ix *Index) add(s *Snapshot) {
 	ix.joins = append(ix.joins, buildJoins(s))
 	for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
 		for j := range list {
+			if list[j].MAC.IsZero() {
+				continue
+			}
 			k := stationKey{i, list[j].MAC}
-			ix.sessions[k] = append(ix.sessions[k], &list[j])
+			rows := ix.stations[k]
+			rows.sessions = append(rows.sessions, &list[j])
+			ix.stations[k] = rows
 		}
 	}
 	for _, b := range s.Blocked.Facts {
+		if b.MAC.IsZero() {
+			continue
+		}
 		k := stationKey{i, b.MAC}
 		ix.blocked[k] = append(ix.blocked[k], b)
 	}
@@ -195,21 +234,34 @@ func (ix *Index) add(s *Snapshot) {
 			ix.byIP[ip] = append(ix.byIP[ip], association{snapshot: i, client: c})
 		}
 		radios.Add(c)
-		if !slices.Contains(ix.byMAC[c.MAC], i) {
-			ix.byMAC[c.MAC] = append(ix.byMAC[c.MAC], i)
+		if c.MAC.IsZero() {
+			continue
 		}
+		k := stationKey{i, c.MAC}
+		rows := ix.stations[k]
+		if rows.client == nil {
+			rows.client = c
+			ix.byMAC[c.MAC] = append(ix.byMAC[c.MAC], i)
+		} else {
+			rows.duplicates = append(rows.duplicates, c)
+		}
+		ix.stations[k] = rows
 	}
+}
+
+func (ix *Index) associationView(i int, c *Client) ClientView {
+	s := ix.snapshots[i]
+	v := ClientView{Controller: s.Controller, Client: c}
+	ix.serving[i].Bind(&v, s.radioLoadKnown())
+	return v
 }
 
 func (ix *Index) clientLink(i int, c *Client) ClientView {
 	s := ix.snapshots[i]
-	v := ClientView{
-		Controller: s.Controller,
-		Client:     c,
-		Sessions:   slices.Clone(ix.sessions[stationKey{i, c.MAC}]),
-		Access:     c.Access(),
-	}
-	ix.serving[i].Bind(&v, s.radioLoadKnown())
+	rows := ix.stations[stationKey{i, c.MAC}]
+	v := ix.associationView(i, c)
+	v.Sessions = slices.Clone(rows.sessions)
+	v.Access = c.Access()
 	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
 		v.Config = cfg
 		if t, ok := ix.joins[i].template(cfg, c); ok {
@@ -221,7 +273,11 @@ func (ix *Index) clientLink(i int, c *Client) ClientView {
 			}
 		}
 	}
-	v.SessionStatus = v.sessionStatus(s)
+	if len(rows.duplicates) != 0 || c.MAC.IsZero() {
+		v.SessionStatus = SessionAmbiguous
+	} else {
+		v.SessionStatus = v.sessionStatus(s)
+	}
 	return v
 }
 

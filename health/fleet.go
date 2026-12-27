@@ -39,22 +39,27 @@ type participant struct {
 }
 
 func fleetClients(snapshots []*wireless.Snapshot, witnesses map[string]ClientWitness) (map[string]participant, evidence.Status) {
+	if witnesses != nil && len(witnesses) != len(snapshots) {
+		return nil, evidence.StatusPartial
+	}
 	var window observationWindow
 	seen := map[string]bool{}
 	fleet := make(map[string]participant, len(snapshots))
 	keys := make(map[string]bool, len(snapshots))
 	for _, s := range snapshots {
 		host := s.Controller.Host
-		w := ClientWitness{DeviceKey: host, ObservedAt: s.Clients.ObservedAt}
+		w := ClientWitness{DeviceKey: host, ObservedAt: s.ClientTime()}
 		if witnesses != nil {
 			w = witnesses[host]
+			w.ObservationID = strings.TrimSpace(w.ObservationID)
+			w.DeviceKey = strings.TrimSpace(w.DeviceKey)
 			if w.ObservationID == "" || seen[w.ObservationID] || w.ObservedAt.IsZero() || !w.ObservedAt.Equal(s.Clients.ObservedAt) {
 				return nil, evidence.StatusPartial
 			}
 			seen[w.ObservationID] = true
-			if !window.include(w.ObservedAt) {
-				return nil, evidence.StatusPartial
-			}
+		}
+		if len(snapshots) > 1 && !window.include(w.ObservedAt) {
+			return nil, evidence.StatusPartial
 		}
 		if host == "" || fleet[host].snapshot != nil || w.DeviceKey == "" || keys[w.DeviceKey] || !s.Clients.Status.Complete() || s.AmbiguousIdentity(wireless.DimensionClients) {
 			return nil, evidence.StatusPartial
@@ -78,7 +83,7 @@ func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
 		})
 		// Save a private object on each contributing AC with its own receipt.
 		// Only the stable first device emits the combined, user-facing finding.
-		if model.observed != nil {
+		if o := model.observed[RuleDuplicateMAC]; o != nil && o.subjects != nil {
 			model.observed[RuleDuplicateMAC].subjects[model.object(model.client(c.MAC))] = "fail"
 		}
 		if claims[0].Host != model.Snapshot.Controller.Host {

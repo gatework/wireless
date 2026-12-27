@@ -159,13 +159,16 @@ func (p *apParser) count(label string) int {
 func (p *apParser) capacity() wireless.APCapacity {
 	licenses, totalOK := parseCount(p.header["total ap licenses"])
 	remaining, remainingOK := parseCount(p.header["remaining local ap licenses"])
+	if !totalOK || remaining > licenses {
+		remaining, remainingOK = 0, false
+	}
 	return wireless.APCapacity{
 		Total:                    p.count("total number of aps"),
 		Connected:                p.count("total number of connected aps"),
 		Max:                      p.count("maximum supported aps"),
 		Licenses:                 licenses,
 		LicensesRemaining:        remaining,
-		LicensesRemainingUnknown: !totalOK || !remainingOK || remaining > licenses,
+		LicensesRemainingUnknown: !remainingOK,
 	}
 }
 
@@ -174,22 +177,24 @@ func (r *apRecord) accessPoint() wireless.AccessPoint {
 	echo, echoOK := parseCount(f.str("echo"))
 	lost, lostOK := parseCount(f.str("lost"))
 	ap := wireless.AccessPoint{
-		Name:            f.str("name"),
-		ID:              f.num("id"),
-		Group:           f.str("group"),
-		State:           wireless.APState(f.str("state")),
-		Model:           f.str("model"),
-		Serial:          f.str("serial"),
-		MAC:             f.mac("mac"),
-		IP:              addr(f.str("ip")),
-		Software:        f.str("software"),
-		RebootReason:    f.str("reboot"),
-		Power:           f.str("power"),
-		Description:     f.str("description"),
-		EchoRequests:    echo,
-		LostEchoes:      lost,
-		EchoLossUnknown: !echoOK || !lostOK || echo == 0 || lost > echo,
-		Extra:           f.extras(),
+		Name:                f.str("name"),
+		ID:                  f.num("id"),
+		Group:               f.str("group"),
+		State:               wireless.APState(f.str("state")),
+		Model:               f.str("model"),
+		Serial:              f.str("serial"),
+		MAC:                 f.mac("mac"),
+		IP:                  addr(f.str("ip")),
+		Software:            f.str("software"),
+		RebootReason:        f.str("reboot"),
+		Power:               f.str("power"),
+		Description:         f.str("description"),
+		EchoRequests:        echo,
+		EchoRequestsUnknown: !echoOK,
+		LostEchoesUnknown:   !lostOK || echoOK && lost > echo,
+		LostEchoes:          lost,
+		EchoLossUnknown:     !echoOK || !lostOK || echo == 0 || lost > echo,
+		Extra:               f.extras(),
 	}
 	ap.Online, _ = duration(f.str("online"))
 	ap.Uptime, _ = duration(f.str("uptime"))
@@ -202,6 +207,13 @@ func (r *apRecord) accessPoint() wireless.AccessPoint {
 func radio(r *record) wireless.Radio {
 	channel := r.str("channel")
 	state := r.lower("state")
+	// Some firmware only reports administrative state. Never promote
+	// a blank operational value or an explicit Down to a measured Up.
+	if _, reported := r.values["state"]; !reported {
+		state = r.lower("admin_state")
+	} else if state == "up" && r.lower("admin_state") == "down" {
+		state = ""
+	}
 	rd := wireless.NewRadio(r.num("id"))
 	rd.BSSID = r.mac("bssid")
 	if state == "up" || state == "down" {

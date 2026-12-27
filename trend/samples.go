@@ -44,23 +44,23 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 		key := servingRadio{c.APName, c.RadioID}
 		v := wireless.ClientView{Controller: snap.Controller, Client: c}
 		loads.Bind(&v, snap.Clients.Status == evidence.StatusComplete)
+		group := ""
+		if v.AP != nil {
+			group = v.AP.Group
+		}
+		k := a.group(s, c.APName, group, c.SSID)
+		// Even a rejected AP binding competes with a simultaneous claim
+		// on another controller. Register it before filtering by group.
+		p.observe(s.Controller, s.ClientsAt, k, &v)
 		if v.APConflict {
 			p.note("ambiguous_ap")
 			if a.opts.GroupBy == ByAP {
 				continue
 			}
 		}
-		group := ""
-		if v.AP != nil {
-			group = v.AP.Group
-		}
-		k := a.group(s, c.APName, group, c.SSID)
 		total, grade := a.opts.Quality.Rating(quality.InputOf(&v))
 		for _, count := range p.at(k, s.ClientsAt) {
 			count.client(s.Collection, c.RSSI, total, grade)
-		}
-		if !v.APConflict {
-			p.observe(s.Controller, s.ClientsAt, k, &v)
 		}
 		rk := sharedRadio{key, c.SSID}
 		if a.opts.GroupBy == BySSID && v.Radio != nil && v.Radio.Measured() && !radios[rk] {
@@ -74,11 +74,23 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 }
 
 func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioLoads) error {
+	inventory := loads
+	if inventory == nil {
+		inventory = wireless.NewServingRadios(s.Snapshot.AccessPoints.Facts)
+	}
 	for i := range s.Snapshot.AccessPoints.Facts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		ap := &s.Snapshot.AccessPoints.Facts[i]
+		if !inventory.HasAP(ap.Name) {
+			if ap.AmbiguousRadios() {
+				p.note("ambiguous_radio")
+			} else {
+				p.note("ambiguous_ap")
+			}
+			continue
+		}
 		k := a.group(s, ap.Name, ap.Group, "")
 		if loads != nil && !loads.Conflicting(ap.Name) {
 			for _, c := range p.at(k, s.ClientsAt) {

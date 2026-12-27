@@ -54,6 +54,7 @@ func policyIdentities(catalog *assess.Catalog[Controller], policy assess.Policy,
 type observations map[assess.RuleID]*ruleObservations
 
 type ruleObservations struct {
+	missing                 evidence.Dimension
 	details                 map[string]*findingDetail
 	subjects                map[string]string
 	witnessed, timeMismatch bool
@@ -83,22 +84,34 @@ func (c Controller) object(s assess.Subject) string {
 	return s.ObjectKey("controller")
 }
 
-func (in *Inspector) observations(witnessed bool) observations {
+func (in *Inspector) observations(collect, witnessed bool) observations {
 	out := make(observations, len(in.policies))
 	for id := range in.policies {
-		out[id] = &ruleObservations{subjects: make(map[string]string), witnessed: witnessed}
+		out[id] = &ruleObservations{witnessed: witnessed}
+		if collect {
+			out[id].subjects = make(map[string]string)
+		}
 	}
 	return out
+}
+
+// Each rule has its own slot. A partial row never erases supported
+// findings on other objects, or establishes a controller-wide pass.
+func (c Controller) missing(id assess.RuleID, dim evidence.Dimension) {
+	if o := c.observed[id]; o != nil {
+		o.missing = dim
+	}
 }
 
 // evaluated is called only after a rule's applicability and sampling checks.
 // If the controller repeated an identity, neither record proves a recovery.
 func (c Controller) evaluated(id assess.RuleID, subject assess.Subject) {
-	if c.observed == nil {
+	o := c.observed[id]
+	if o == nil || o.subjects == nil {
 		return
 	}
 	key := c.object(subject)
-	status := c.observed[id].subjects
+	status := o.subjects
 	if status[key] != "" {
 		status[key] = "ambiguous"
 		return
@@ -113,12 +126,24 @@ func (c Controller) complete(a *assess.Assessment) {
 	}
 	for i := range a.Rules {
 		r := &a.Rules[i]
-		if r.State == assess.RuleRan && c.observed[r.Rule].timeMismatch {
-			r.State, r.Reason = assess.RuleSkipped, assess.ReasonInsufficientEvidence
-			r.Missing = []evidence.Dimension{"observation_time_mismatch"}
+		o := c.observed[r.Rule]
+		if r.State != assess.RuleRan || o == nil {
+			continue
+		}
+		if o.timeMismatch {
+			o.missing = "observation_time_mismatch"
+		}
+		if o.missing != "" {
+			r.Missing = []evidence.Dimension{o.missing}
+			if r.Findings == 0 {
+				r.State, r.Reason = assess.RuleSkipped, assess.ReasonInsufficientEvidence
+			}
 		}
 	}
 	for _, f := range a.Findings {
+		if o := c.observed[f.Rule]; o == nil || o.subjects == nil {
+			continue
+		}
 		key := c.object(f.Subject)
 		if c.observed[f.Rule].subjects[key] != "ambiguous" {
 			c.observed[f.Rule].subjects[key] = "fail"
@@ -151,8 +176,8 @@ func (in *Inspector) Outcomes(r ControllerReport, base assess.Observation) []ass
 	return rows
 }
 
-// Unobserved reports that a rule which records passing objects ran but
-// found no eligible measurement. Failure-only aggregate rules cannot use
+// Unobserved reports an evaluated rule without an eligible object, including
+// skips caused by missing measurements. Failure-only aggregate rules cannot use
 // the absence of object records to tell whether the check ran.
 func (r ControllerReport) Unobserved(id assess.RuleID) bool {
 	o := r.observed[id]
@@ -164,7 +189,8 @@ func (r ControllerReport) Unobserved(id assess.RuleID) bool {
 		RuleLegacySecurity, RuleSharedKeyOnly, RuleClientNoIPv4, RuleRecentConflicts,
 		RuleClientNoSession, RulePoorQualityShare, RuleCochannel, RuleBandImbalance:
 		return slices.ContainsFunc(r.Assessment.Rules, func(v assess.RuleOutcome) bool {
-			return v.Rule == id && v.State == assess.RuleRan
+			return v.Rule == id && (v.State == assess.RuleRan ||
+				v.State == assess.RuleSkipped && o.missing != "" && !o.timeMismatch)
 		})
 	default:
 		return false

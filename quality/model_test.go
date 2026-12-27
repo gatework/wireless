@@ -40,3 +40,17 @@ func TestRejectInvalidProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidRateDoesNotInfluenceGrade(t *testing.T) {
+	t.Parallel()
+	p := quality.DefaultProfile()
+	for _, in := range []quality.Input{
+		{RSSI: 30, Rate: math.Inf(1), MaxRate: 100},
+		{RSSI: 30, Rate: 100, MaxRate: math.Inf(1)},
+		{RSSI: 30, Rate: math.MaxFloat64, MaxRate: math.SmallestNonzeroFloat64},
+	} {
+		if got := p.Assess(in); len(got.Factors) != 1 || got.Factors[quality.FactorSignal] == 0 {
+			t.Errorf("invalid efficiency classified as a measurement: %+v", got)
+		}
+	}
+}

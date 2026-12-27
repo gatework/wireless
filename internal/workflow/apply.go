@@ -289,6 +289,9 @@ func readback(rd action.Renderer, observed func(context.Context, *change.Plan[ac
 		if !ok || !o.OK() {
 			return action.State{}, failure.New(failure.CodeRejected, "workflow: readback")
 		}
+		if err := CheckStationAccess(ctx, p.Target(), authorize); err != nil {
+			return action.State{}, err
+		}
 		st, err := rd.Observe(c.Action, c.MAC, o.Raw)
 		if err != nil {
 			return action.State{}, failure.Wrap(failure.CodeRejected, "workflow: readback", err)

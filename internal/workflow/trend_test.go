@@ -40,7 +40,7 @@ func TestTrendReplayContinuity(t *testing.T) {
 	}{
 		{"reused", false}, {"other_table", false}, {"failed", true},
 		{"partial", true}, {"wrong_time", true}, {"fallback_command", true},
-		{"mismatched_dimension", true}, {"mismatched_probe", true}, {"other_command_batch", true},
+		{"drifted", true}, {"mismatched", true}, {"other_run", true}, {"mismatched_dimension", true}, {"mismatched_probe", true}, {"other_command_batch", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +58,12 @@ func TestTrendReplayContinuity(t *testing.T) {
 							r.Dimensions = []cache.DimensionReceipt{{Dimension: wireless.DimensionAccessPoints, Status: evidence.StatusFailed}}
 						case "failed":
 							r = cache.Receipt{Device: d, Failure: failure.Code("timeout")}
+						case "drifted":
+							r.Failure = failure.CodeDrifted
+						case "mismatched":
+							r.Identity = cache.IdentityMismatch
+						case "other_run":
+							c.Outputs[0].CollectionID = "different"
 						case "partial":
 							r.Dimensions[0].Status = evidence.StatusPartial
 						case "wrong_time":
@@ -80,6 +86,13 @@ func TestTrendReplayContinuity(t *testing.T) {
 				return nil
 			})
 			r, err := workflow.Trend(t.Context(), h, vendor, opts, nil)
+			if tc.name == "mismatched" {
+				// Reject an explicitly foreign member before considering any of its tables.
+				if err == nil || len(r.Groups) != 0 {
+					t.Fatalf("foreign controller supplied a trend: %+v, %v", r, err)
+				}
+				return
+			}
 			if err != nil || len(r.Groups) != 1 || !slices.Equal(r.Current.Collections, []string{"one", "two"}) {
 				t.Fatalf("evidence = %+v, err = %v", r.Current, err)
 			}

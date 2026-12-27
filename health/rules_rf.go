@@ -104,8 +104,8 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 		if v.AP == nil {
 			continue
 		}
-		s := in.Model.Quality.Assess(quality.InputOf(v))
-		if s.Grade == quality.GradeUnknown {
+		_, grade, cause := in.Model.Quality.Classify(quality.InputOf(v))
+		if grade == quality.GradeUnknown {
 			continue
 		}
 		t, ok := per[v.Client.APName]
@@ -115,9 +115,9 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 			order = append(order, v.Client.APName)
 		}
 		t.total++
-		if s.Grade == quality.GradeFair || s.Grade == quality.GradePoor {
+		if grade == quality.GradeFair || grade == quality.GradePoor {
 			t.poor++
-			t.causes[s.Cause]++
+			t.causes[cause]++
 		}
 	}
 	var out []assess.Finding
@@ -157,7 +157,7 @@ func runningRadios(s *wireless.Snapshot, f func(ap *wireless.AccessPoint, r *wir
 			continue
 		}
 		for j := range ap.Radios {
-			if r := &ap.Radios[j]; !r.StateUnknown && r.Up && r.Channel != 0 {
+			if r := &ap.Radios[j]; r.Up && !r.StateUnknown && r.Channel > 0 {
 				f(ap, r)
 			}
 		}
@@ -293,8 +293,11 @@ func policyConflict(in assess.Input[Controller]) []assess.Finding {
 	for i := range in.Model.Snapshot.AccessPoints.Facts {
 		ap := &in.Model.Snapshot.AccessPoints.Facts[i]
 		for _, issue := range roam.CheckPolicy(cfg, ap) {
-			if !slices.Contains(per[issue.Code], issue.AP) {
-				per[issue.Code] = append(per[issue.Code], issue.AP)
+			// AP identities are unique in a complete table. Multiple
+			// radios of one AP can trigger the same policy consecutively.
+			aps := per[issue.Code]
+			if len(aps) == 0 || aps[len(aps)-1] != issue.AP {
+				per[issue.Code] = append(aps, issue.AP)
 			}
 			examples[issue.Code] = issue
 		}

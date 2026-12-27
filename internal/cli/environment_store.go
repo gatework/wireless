@@ -16,9 +16,11 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store/environment"
+	wire "github.com/gatework/netparse/observation"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/observation"
@@ -54,36 +56,53 @@ func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg 
 func projectMember(ctx context.Context, id string, m *environment.Member) error {
 	c := m.Capture
 	c.Host = m.Device.Mgmt
+	// Preserve the failed receipt and raw replies for audit. They cannot
+	// supply endpoint bindings or AP facts for this controller.
+	if controller.ReceiptFailure(m.Receipt) != "" {
+		c.Outputs = nil
+	}
 	p, clients, err := observation.ProjectClients(ctx, c)
 	if err != nil {
 		return err
 	}
-	wirelessLocations(id, m, clients)
+	if err := wirelessLocations(ctx, id, m, clients, p.Snapshot.Bindings); err != nil {
+		return err
+	}
 	m.Projection, err = json.Marshal(p)
 	return err
 }
 
-func wirelessLocations(id string, m *environment.Member, clients evidence.Observation[wireless.Client]) {
-	if !clients.Status.Usable() {
-		return
+// Use the same AP identity and address checks as the endpoint projection.
+// A reused or incomplete table cannot publish a fresh location claim.
+func wirelessLocations(ctx context.Context, id string, m *environment.Member, clients evidence.Observation[wireless.Client], bindings []wire.Binding) error {
+	if !clients.Status.Complete() || len(bindings) == 0 {
+		return nil
 	}
-	ref := m.SourceObservation(id, clients.Sources)
-	for _, client := range clients.Facts {
-		if client.APName == "" {
+	ref := observations.DecodedSource(m, id, clients)
+	if ref == "" {
+		return nil
+	}
+	loc := environment.Location{DeviceKey: m.Receipt.DeviceKey(), ObservationID: ref, Kind: "wireless_association", ObservedAt: clients.ObservedAt}
+	var previousMAC string
+	for _, b := range bindings {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if b.AP == "" {
 			continue
 		}
-		loc := environment.Location{DeviceKey: m.Receipt.DeviceKey(), ObservationID: ref, Kind: "wireless_association", Location: client.APName, ObservedAt: clients.ObservedAt}
-		if !client.MAC.IsZero() {
-			loc.Subject = client.MAC.String()
+		// IPv4 and IPv6 bindings of one station share a MAC location.
+		if b.MAC != previousMAC || loc.Location != b.AP {
+			loc.Location, loc.Subject = b.AP, b.MAC
+			m.Locations = append(m.Locations, loc)
+			previousMAC = b.MAC
+		}
+		if b.IP.IsValid() {
+			loc.Subject = b.IP.String()
 			m.Locations = append(m.Locations, loc)
 		}
-		for _, ip := range []netip.Addr{wireless.AssociationAddress(client.IPv4, 32), wireless.AssociationAddress(client.IPv6, 128)} {
-			if ip.IsValid() {
-				loc.Subject = ip.Unmap().String()
-				m.Locations = append(m.Locations, loc)
-			}
-		}
 	}
+	return nil
 }
 
 func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targets []device.Device, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, bool, error) {
@@ -174,9 +193,13 @@ func projectSightings(ctx context.Context, cfg *bootstrap.Config, spool *environ
 	journal := cfg.Sightings()
 	vendor := cfg.Vendor()
 	for _, r := range res.Receipts {
-		if !slices.ContainsFunc(r.Dimensions, func(d cache.DimensionReceipt) bool {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		i := slices.IndexFunc(r.Dimensions, func(d cache.DimensionReceipt) bool {
 			return d.Dimension == wireless.DimensionClients && d.Source == cache.SourceCollected && d.Status.Usable()
-		}) {
+		})
+		if i < 0 || controller.ReceiptFailure(r) != "" {
 			continue
 		}
 		for m, err := range spool.Members(ctx, []cache.Receipt{r}, nil) {
@@ -191,10 +214,11 @@ func projectSightings(ctx context.Context, cfg *bootstrap.Config, spool *environ
 				return err
 			}
 			obs := roam.Observe(&snap)
-			key := r.DeviceKey()
-			for i := range obs {
-				obs[i].Collection = res.CollectionID
-				obs[i].DeviceKey = key
+			key, incomplete := r.DeviceKey(), !r.Dimensions[i].Status.Complete()
+			for j := range obs {
+				obs[j].Collection = res.CollectionID
+				obs[j].DeviceKey = key
+				obs[j].Incomplete = obs[j].Incomplete || incomplete
 			}
 			if err := journal.Append(ctx, obs); err != nil {
 				return err

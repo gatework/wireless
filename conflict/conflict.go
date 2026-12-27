@@ -75,7 +75,6 @@ type Batch struct {
 // Analyze groups the snapshot's conflicts at or after since by address
 // and classifies each group, most frequent first.
 func Analyze(s *wireless.Snapshot, since time.Time) []Group {
-	known := usualSubnets(s)
 	index := map[netip.Addr]*claimants{}
 	var out []Group
 	for _, c := range s.Conflicts.Facts {
@@ -90,10 +89,14 @@ func Analyze(s *wireless.Snapshot, since time.Time) []Group {
 		}
 		claims.add(&out[claims.group], c)
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	known := usualSubnets(s)
 	for i := range out {
 		g := &out[i]
 		g.Pattern = index[g.IP].pattern()
-		g.Foreign = g.IP.Is4() && len(known) > 0 && !slices.Contains(known, prefix16(g.IP))
+		g.Foreign = wireless.AssociationAddress(g.IP, 32).IsValid() && len(known) > 0 && known[prefix16(g.IP.Unmap())] == 0
 		g.Batches = batches(g.MACs)
 	}
 	slices.SortStableFunc(out, func(a, b Group) int { return cmp.Or(cmp.Compare(b.Count, a.Count), b.Latest.Compare(a.Latest)) })
@@ -137,25 +140,31 @@ func (a *claimants) pattern() Pattern {
 
 // usualSubnets returns the IPv4 /16 prefixes holding at least knownShare
 // of the controller's current clients.
-func usualSubnets(s *wireless.Snapshot) []netip.Prefix {
-	if !s.Clients.Status.Complete() {
+func usualSubnets(s *wireless.Snapshot) map[netip.Prefix]int {
+	if !s.Clients.Status.Complete() || s.AmbiguousIdentity(wireless.DimensionClients) {
 		return nil
 	}
 	counts := map[netip.Prefix]int{}
 	total := 0
-	for _, c := range s.Clients.Facts {
-		if c.IPv4.Is4() && !c.IPv4.IsUnspecified() {
-			counts[prefix16(c.IPv4)]++
+	for i := range s.Clients.Facts {
+		c := &s.Clients.Facts[i]
+		switch c.IPv4Status() {
+		case wireless.AddressPresent:
+			counts[prefix16(c.IPv4.Unmap())]++
 			total++
+		case wireless.AddressAbsent:
+			// Explicitly unassigned stations have no reference subnet.
+		case wireless.AddressUnknown, wireless.AddressScoped, wireless.AddressInvalid:
+			// A damaged field may hide evidence that this subnet is usual.
+			return nil
 		}
 	}
-	var out []netip.Prefix
 	for p, n := range counts {
-		if float64(n) >= knownShare*float64(total) {
-			out = append(out, p)
+		if float64(n) < knownShare*float64(total) {
+			delete(counts, p)
 		}
 	}
-	return out
+	return counts
 }
 
 // batches finds vendor prefixes shared by several MACs. Locally

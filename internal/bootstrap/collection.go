@@ -10,9 +10,11 @@ import (
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/store/snapshot"
 
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/internal/workflow"
 )
 
@@ -36,7 +38,10 @@ func NewCollectionExport(root, environment string, now func() time.Time) (*Colle
 
 // Write persists only the command bodies attested by this device's terminal receipt.
 func (e *CollectionExport) Write(ctx context.Context, c capture.Capture, r cache.Receipt) error {
-	if !c.Empty() && (c.Host != r.Device.Mgmt || c.DeviceKey != "" && c.DeviceKey != r.DeviceKey()) {
+	// Importing the exported snapshot cannot restore a controller-wide
+	// identity failure from the separate collection manifest.
+	if !c.Empty() && (controller.ReceiptFailure(r) == failure.CodeDrifted ||
+		c.Host != r.Device.Mgmt || c.DeviceKey != "" && c.DeviceKey != r.DeviceKey()) {
 		return errors.New("wireless: collection export device identity mismatch")
 	}
 	selected := capture.Capture{Host: r.Device.Mgmt, DeviceKey: r.DeviceKey(), Prompt: c.Prompt}

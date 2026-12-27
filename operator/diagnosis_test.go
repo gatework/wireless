@@ -1,8 +1,16 @@
 package operator
 
 import (
+	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/operator/replay/replaytest"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
@@ -49,6 +57,103 @@ func TestStationDiagnosisExcludesUncorroboratedTables(t *testing.T) {
 			c = verifiedCapture(m, profile, req.Ref.ID, at)
 			if _, ok := c.Output(h3c.CommandDot1X); ok || len(c.Outputs) != 3 {
 				t.Fatal("unverified table retained or unrelated evidence lost")
+			}
+		})
+	}
+}
+
+func TestDiagnosePartialFieldsAndIndependentWitnesses(t *testing.T) {
+	for _, tc := range []string{"unknown_radio", "unrelated_failure"} {
+		t.Run(tc, func(t *testing.T) {
+			req := fullRequest(t)
+			m := &req.Member
+			if tc == "unknown_radio" {
+				o := &m.Capture.Outputs[1]
+				o.Raw = strings.Replace(o.Raw, "State                     : Up", "State                     : Unknown", 1)
+				m.Receipt = ops.Receipt(m.Device, h3c.New(h3c.Options{}), wireless.Dimensions(), m.Capture, cache.SourceCollected, nil)
+			} else {
+				m.Receipt.Failure = failure.CodeTimeout
+				for i, d := range m.Receipt.Dimensions {
+					if d.Dimension == wireless.DimensionBlocked {
+						m.Receipt.Dimensions[i].Status = evidence.StatusFailed
+					}
+				}
+			}
+			const mac = "02:00:5e:10:00:01"
+			m.Locations = []environment.Location{{DeviceKey: req.DeviceKey, ObservationID: environment.ObservationID(req.Ref.ID, req.DeviceKey, 2), Subject: mac, Kind: "wireless_association", Location: "AP-1F-01", ObservedAt: m.Capture.Outputs[2].RecordedAt}}
+			root := replaytest.Publish(t, req)
+			path, err := environment.Path(root, req.Ref.Environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := DiagnoseStation(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: mac})
+			want := "evidence_partial"
+			if tc == "unrelated_failure" {
+				want = "member_incomplete"
+			}
+			if err != nil || doc.Complete || len(doc.Reports) != 1 || !slices.Contains(doc.Reasons, want) {
+				t.Fatalf("reports %d complete %t reasons %v: %v", len(doc.Reports), doc.Complete, doc.Reasons, err)
+			}
+		})
+	}
+}
+
+func TestStationLocationAndDiagnosticCoverage(t *testing.T) {
+	const mac = "02:00:5e:10:00:01"
+	for _, tc := range []string{"confirmed", "no_signal", "usage_unknown", "no_radio", "reused_peer", "peer_mismatch", "peer_stale", "drift"} {
+		t.Run(tc, func(t *testing.T) {
+			req := fullRequest(t)
+			r := &req.Member
+			aps, clients := &r.Capture.Outputs[1], &r.Capture.Outputs[2]
+			switch tc {
+			case "no_signal":
+				clients.Raw = strings.Replace(clients.Raw, "RSSI                              : 42", "RSSI                              : N/A", 1)
+			case "usage_unknown":
+				aps.Raw = strings.Replace(aps.Raw, "Channel usage(%)          : 82", "Channel usage(%)          : N/A", 1)
+			case "no_radio":
+				aps.Raw = strings.Replace(aps.Raw, "Radio 1:", "Radio 7:", 1)
+			case "drift":
+				clients.Raw = strings.Replace(clients.Raw, "clients: 2", "clients: 3", 1)
+			}
+			v := h3c.New(h3c.Options{})
+			r.Receipt = ops.Receipt(r.Device, v, wireless.Dimensions(), r.Capture, cache.SourceCollected, nil)
+			r.Locations = []environment.Location{{DeviceKey: req.DeviceKey, ObservationID: environment.ObservationID(req.Ref.ID, req.DeviceKey, 2), Subject: mac, Kind: "wireless_association", Location: "AP-1F-01", ObservedAt: clients.RecordedAt}}
+			root := replaytest.Publish(t, req)
+			if tc == "reused_peer" || tc == "peer_mismatch" || tc == "peer_stale" {
+				// The producer does not derive a new location from reused or rejected command evidence.
+				p := fullRequest(t).Member
+				p.Device.ID = "ac2"
+				p.Device.Mgmt = netip.MustParseAddr("192.0.2.2")
+				p.Capture.Host = p.Device.Mgmt
+				source := cache.SourceReused
+				if tc == "peer_mismatch" {
+					source = cache.SourceCollected
+					p.Capture.Outputs[2].Identity = cache.IdentityMismatch
+				}
+				if tc == "peer_stale" {
+					source = cache.SourceCollected
+					p.Capture.Outputs[2].RecordedAt = clients.RecordedAt.Add(-time.Hour)
+				}
+				p.Receipt = ops.Receipt(p.Device, v, wireless.Dimensions(), p.Capture, source, nil)
+				req.Ref.ID = "two-peers"
+				r.Locations[0].ObservationID = environment.ObservationID(req.Ref.ID, req.DeviceKey, 2)
+				batch := environment.Collection{ID: req.Ref.ID, Module: "wireless", Started: r.Capture.Outputs[0].RecordedAt, Finished: r.Capture.Outputs[7].RecordedAt, Devices: []environment.Member{*r, p}}
+				if err := environment.Publish(t.Context(), root, req.Ref.Environment, batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := environment.Path(root, req.Ref.Environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := DiagnoseStation(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: mac})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLocation := tc != "peer_mismatch" && tc != "reused_peer" && tc != "peer_stale" && tc != "drift"
+			if len(doc.Reports) != 1 || doc.Complete != (tc == "confirmed") || doc.AssociationVerified != wantLocation ||
+				(len(doc.Reasons) == 0) != doc.Complete {
+				t.Fatalf("reports=%d complete=%t location=%t reasons=%v", len(doc.Reports), doc.Complete, doc.AssociationVerified, doc.Reasons)
 			}
 		})
 	}

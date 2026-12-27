@@ -34,6 +34,14 @@ func (b *trackBuilder) missingPoll() {
 
 func (b *trackBuilder) add(p Params, o Observation) {
 	b.samples++
+	if o.Incomplete {
+		// End only this segment. Later complete observations can establish
+		// a new interval without bridging the gap.
+		b.missingPoll()
+	}
+	if o.At.IsZero() || o.MAC.IsZero() {
+		b.track.Insufficient = true
+	}
 	a := b.last
 	if b.track.Sightings > 0 && a == o {
 		return
@@ -48,7 +56,7 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	if b.ambiguous {
 		return
 	}
-	if a.MAC != o.MAC || a.At.Equal(o.At) && (a.Host != o.Host || a.AP != o.AP || a.SSID != o.SSID || a.APID != o.APID || a.DeviceKey != o.DeviceKey) {
+	if a.MAC != o.MAC || a.At.Equal(o.At) && !sameSighting(a, o) {
 		b.ambiguous = true
 		return
 	}
@@ -76,6 +84,13 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	if e, ok := event(a, o); ok {
 		b.track.Events = append(b.track.Events, e)
 	}
+}
+
+// Simultaneous samples cannot be ordered. Reject incompatible claims
+// even when they share an AP name, independently of arrival order.
+func sameSighting(a, b Observation) bool {
+	return a.position() == b.position() && a.SSID == b.SSID && a.Radio == b.Radio &&
+		a.BSSID == b.BSSID && a.Incomplete == b.Incomplete && a.Start == b.Start
 }
 
 // Never form a bounce or burst out of moves on opposite sides of a gap.

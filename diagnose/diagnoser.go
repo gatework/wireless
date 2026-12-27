@@ -26,6 +26,7 @@ type check func(d *Diagnoser, s *subject) []Finding
 
 // subject is everything a check may consult about one station.
 type subject struct {
+	coverage evidence.Coverage
 	index    *wireless.Index
 	view     *wireless.ClientView
 	snapshot *wireless.Snapshot
@@ -52,13 +53,12 @@ func New(o Options) (*Diagnoser, error) {
 		return nil, fmt.Errorf("diagnose: %w", err)
 	}
 	return &Diagnoser{t: o.Thresholds, quality: o.Quality.Clone(), roaming: o.Roaming, checks: []check{
-		checkEvidence,
 		checkAssociation, checkRoaming, checkTrack,
 		checkQuality, checkPHY,
 		checkAccess, checkVLAN,
 		checkAddress, checkConflicts,
 		checkBlocked,
-		checkAP, checkPolicy,
+		checkAP, checkPolicy, checkEvidence,
 	}}, nil
 }
 
@@ -72,13 +72,29 @@ func (d *Diagnoser) Roaming() roam.Params { return d.roaming }
 // history, or nil when none was collected. Findings are ordered by layer,
 // then by decreasing level.
 func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *roam.Track) Report {
+	// Tracks can span controllers, but a different station's history
+	// must never enter the report or influence sticky-client confidence.
+	mismatch := track != nil && (track.MAC.IsZero() || track.MAC != v.Client.MAC)
+	if mismatch {
+		track = nil
+	}
 	s := &subject{index: ix, view: v, track: track}
-	s.snapshot, _ = ix.Snapshot(v.Controller.Host)
+	s.snapshot, _ = ix.ClientSnapshot(v.Client)
+	if s.snapshot != nil {
+		s.coverage = s.snapshot.Coverage()
+	}
 	s.quality = d.quality.Assess(quality.InputOf(v))
-	s.sticky = d.roaming.StickyTrack(ix, v, track)
+	if track != nil && !track.Insufficient {
+		s.sticky = d.roaming.StickyTrack(ix, v, track)
+	} else {
+		s.sticky = d.roaming.Sticky(ix, v)
+	}
 	r := Report{
 		Controller: v.Controller, MAC: v.Client.MAC, Signal: d.signal(v),
 		Quality: s.quality, Sticky: s.sticky, Track: track, Findings: []Finding{},
+	}
+	if mismatch {
+		r.Findings = append(r.Findings, newFinding(LayerAssociation, LevelInfo, CodeTrackSparse))
 	}
 	for _, c := range d.checks {
 		r.Findings = append(r.Findings, c(d, s)...)
@@ -101,7 +117,9 @@ func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
 		switch {
-		case !v.Radio.Up && !v.Radio.StateUnknown:
+		case v.Radio.StateUnknown:
+			s.ChannelUsageStatus = "unknown"
+		case !v.Radio.Up:
 			s.ChannelUsageStatus = "down"
 		case v.Radio.Measured():
 			s.ChannelUsage = new(v.Radio.Usage)
@@ -139,6 +157,14 @@ type Signal struct {
 	ChannelUsageStatus string `json:"channel_usage_status"`
 }
 
+// A damaged field can make one aspect of the diagnosis incomplete even
+// when collection succeeded. Never change the original snapshot coverage.
+func (s *subject) missing(dim evidence.Dimension) {
+	if s.coverage.Status(dim) == evidence.StatusComplete {
+		s.coverage = s.coverage.With(dim, evidence.StatusPartial)
+	}
+}
+
 // checkEvidence reports dimensions whose evidence is incomplete, because
 // an absent record there does not mean "not present".
 func checkEvidence(_ *Diagnoser, s *subject) []Finding {
@@ -146,13 +172,12 @@ func checkEvidence(_ *Diagnoser, s *subject) []Finding {
 		return nil
 	}
 	var out []Finding
-	cov := s.snapshot.Coverage()
 	for _, dim := range []evidence.Dimension{
 		wireless.DimensionClients, wireless.DimensionAccessPoints,
 		wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConfiguration,
 		wireless.DimensionConflicts, wireless.DimensionBlocked, wireless.DimensionBSS,
 	} {
-		if st := cov.Status(dim); st != evidence.StatusComplete && st != evidence.StatusNotRequested {
+		if st := s.coverage.Status(dim); st != evidence.StatusComplete && st != evidence.StatusNotRequested {
 			out = append(out, newFinding(LayerControl, LevelInfo, CodeEvidencePartial, dim))
 		}
 	}

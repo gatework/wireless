@@ -29,19 +29,17 @@ func (a *app) apCommand() *cobra.Command {
 				return err
 			}
 			if len(args) == 0 {
-				return a.listAccessPoints(cmd, ix)
+				return a.listAccessPoints(cmd, ix, weak)
 			}
 			details := ix.FindAPs(q)
 			if len(details) == 0 {
 				return a.noMatches(q.String(), []apDetail{})
 			}
-			for i := range details {
-				d := &details[i]
-				if d.APConflict && a.partialRead == nil {
-					a.partialRead = errIncomplete
-				}
-				orderAPClients(d, weak)
+			if cmd.Flags().Changed("limit") && a.limit > 0 {
+				details = details[:min(len(details), a.limit)]
 			}
+			a.prepareAPDetails(details, weak)
+
 			if a.json {
 				return a.emitJSON(details)
 			}
@@ -60,11 +58,30 @@ func (a *app) apCommand() *cobra.Command {
 	return cmd
 }
 
-func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index) error {
-	var views []wireless.APView
+func (a *app) weakAPs(ix *wireless.Index, weak int) map[*wireless.AccessPoint]bool {
+	var matched map[*wireless.AccessPoint]bool
+	if weak > 0 {
+		matched = map[*wireless.AccessPoint]bool{}
+		for v := range ix.Associations() {
+			if v.Client.RSSI <= 0 || v.AP == nil && weakSignal(v.Client, weak) {
+				a.missingSignal()
+			} else if weakSignal(v.Client, weak) {
+				matched[v.AP] = true
+			}
+		}
+	}
+	return matched
+}
+
+func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index, weak int) error {
+	views := []wireless.APView{}
+	matched := a.weakAPs(ix, weak)
 	for v := range ix.AccessPoints() {
 		if v.APConflict && a.partialRead == nil {
 			a.partialRead = errIncomplete
+		}
+		if weak > 0 && !matched[v.AP] {
+			continue
 		}
 		views = append(views, v)
 	}
@@ -101,7 +118,7 @@ func (a *app) renderAP(d apDetail) error {
 	ap := d.AP
 	a.printf(msgAPTitle, ap.Name, d.Controller.Label())
 	echo := "-"
-	if !ap.EchoLossUnknown && ap.EchoRequests > 0 {
+	if _, ok := ap.EchoSample(); ok {
 		echo = fmt.Sprintf("%d/%d", ap.LostEchoes, ap.EchoRequests)
 	}
 	a.printf(msgAPInfo, dash(string(ap.State)), dash(ap.Model), dash(ap.Serial), addrCell(ap.IP), macCell(ap.MAC), dash(ap.Group),
@@ -159,4 +176,27 @@ func boolRank(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func (a *app) missingSignal() {
+	if a.partialRead == nil {
+		a.partialRead = fmt.Errorf("%w，部分终端缺少信号或无法核实所属 AP", errIncomplete)
+	}
+}
+
+func weakSignal(c *wireless.Client, threshold int) bool {
+	return c.RSSI > 0 && c.RSSI < threshold
+}
+
+func (a *app) prepareAPDetails(details []apDetail, weak int) {
+	for i := range details {
+		d := &details[i]
+		if d.APConflict && a.partialRead == nil {
+			a.partialRead = errIncomplete
+		}
+		if weak > 0 && slices.ContainsFunc(d.Clients, func(v wireless.ClientView) bool { return v.Client.RSSI <= 0 }) {
+			a.missingSignal()
+		}
+		orderAPClients(d, weak)
+	}
 }

@@ -78,3 +78,32 @@ func TestAnalyzeRequiresDistinctPeersAndCompleteCoverage(t *testing.T) {
 		t.Fatalf("bidirectional pair: %+v", g)
 	}
 }
+
+func TestForeignRequiresReliableReferencePopulation(t *testing.T) {
+	t.Parallel()
+	a, b := mac("0200-5e00-0001"), mac("0200-5e00-0002")
+	normal := wireless.Client{MAC: a, IPv4: netip.MustParseAddr("192.0.2.12")}
+	for _, tc := range []struct {
+		name    string
+		other   wireless.Client
+		foreign bool
+	}{
+		{"invalid address", wireless.Client{MAC: b, IPv4State: wireless.AddressInvalid}, false},
+		{"unknown address", wireless.Client{MAC: b, IPv4State: wireless.AddressUnknown}, false},
+		{"multicast", wireless.Client{MAC: b, IPv4: netip.MustParseAddr("224.0.0.1")}, false},
+		{"duplicate station", normal, false},
+		{"confirmed unassigned", wireless.Client{MAC: b, IPv4State: wireless.AddressAbsent}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := wireless.NewSnapshot(wireless.Controller{}, time.Time{})
+			s.Clients.Status = evidence.StatusComplete
+			s.Clients.Facts = []wireless.Client{normal, tc.other}
+			s.Conflicts.Facts = []wireless.IPConflict{{IP: netip.MustParseAddr("198.51.100.55"), OldMAC: a, NewMAC: b}}
+			groups := conflict.Analyze(s, time.Time{})
+			if len(groups) != 1 || groups[0].Foreign != tc.foreign {
+				t.Errorf("foreign=%t expected, got %+v", tc.foreign, groups)
+			}
+		})
+	}
+}

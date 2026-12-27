@@ -29,11 +29,12 @@ func NewServingRadios(aps []AccessPoint) *ServingRadios {
 		if ap.ID > 0 {
 			if name, seen := names[ap.ID]; seen {
 				r.conflict[name], r.conflict[ap.Name] = true, true
+				r.aps[name] = nil
 			} else {
 				names[ap.ID] = ap.Name
 			}
 		}
-		if _, found := r.aps[ap.Name]; found || ap.Name == "" || ambiguous(ap.Radios, func(r Radio) int { return r.ID }) {
+		if _, found := r.aps[ap.Name]; found || ap.Name == "" || r.conflict[ap.Name] || ap.AmbiguousRadios() {
 			r.aps[ap.Name] = nil
 			r.conflict[ap.Name] = true
 			continue
@@ -68,6 +69,13 @@ func (r *ServingRadios) Add(c *Client) {
 	load.RxKbps += c.RxKbps
 	load.TxKbps += c.TxKbps
 	r.loads[key] = load
+}
+
+// HasAP reports whether the inventory supplied exactly one AP with this
+// name. A client can conflict with that AP without invalidating the AP's
+// own measurements. Use Conflicting before binding a client or load.
+func (r *ServingRadios) HasAP(name string) bool {
+	return r != nil && r.aps[name] != nil
 }
 
 // Conflicting reports a non-unique AP, changed AP identifier or ambiguous radio inventory.

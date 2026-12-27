@@ -174,23 +174,21 @@ func (x *apScores) add(band wireless.Band, score quality.Score) {
 func apQuality(ix *wireless.Index, p quality.Profile) []apQualityRow {
 	per := map[*wireless.AccessPoint]*apScores{}
 	var order []*apScores
-	for _, snapshot := range ix.Snapshots() {
-		for _, v := range ix.ClientLinks(snapshot) {
-			if v.APConflict || v.AP == nil {
-				continue
-			}
-			s := p.Assess(quality.InputOf(&v))
-			if s.Grade == quality.GradeUnknown {
-				continue
-			}
-			x, ok := per[v.AP]
-			if !ok {
-				x = &apScores{row: apQualityRow{Controller: v.Controller, AP: v.Client.APName}, causes: map[quality.Cause]int{}}
-				per[v.AP] = x
-				order = append(order, x)
-			}
-			x.add(v.Band(), s)
+	for v := range ix.Associations() {
+		if v.APConflict || v.AP == nil {
+			continue
 		}
+		total, grade, cause := p.Classify(quality.InputOf(&v))
+		if grade == quality.GradeUnknown {
+			continue
+		}
+		x, ok := per[v.AP]
+		if !ok {
+			x = &apScores{row: apQualityRow{Controller: v.Controller, AP: v.Client.APName}, causes: map[quality.Cause]int{}}
+			per[v.AP] = x
+			order = append(order, x)
+		}
+		x.add(v.Band(), quality.Score{Total: total, Grade: grade, Cause: cause})
 	}
 	out := make([]apQualityRow, 0, len(order))
 	for _, x := range order {

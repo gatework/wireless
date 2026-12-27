@@ -18,8 +18,9 @@
 从验收通过的提交构建候选包。命令只读取指定 Git 提交，忽略工作区中未提交的文件。示例使用候选版本号。若提交已有对应正式标签，可传入标签名作为版本和 `--ref`。
 
 ```sh
-python3 scripts/package.py v0.22.0-rc.1 --ref HEAD
-(cd dist/v0.22.0-rc.1 && shasum -a 256 -c SHA256SUMS)
+version=v0.26.0-rc.1  # 示例，替换为本次候选版本
+python3 scripts/package.py "$version" --ref HEAD
+(cd "dist/$version" && shasum -a 256 -c SHA256SUMS)
 ```
 
 工具在 `dist/<版本>` 只生成 macOS arm64 和 Linux amd64 两个压缩包及校验清单。核对构建输出中的提交 ID。解压后以 `./wireless --version` 确认实际版本。构建不会自动推送、发布或安装。保留上一版二进制及校验清单。

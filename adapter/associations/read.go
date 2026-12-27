@@ -18,6 +18,7 @@ import (
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -96,6 +97,35 @@ func (r reader) readControllers(ctx context.Context, db *sql.DB, selector device
 	keys, err := r.controllerKeys(ctx, db, selector, identity, private)
 	if err != nil {
 		return err
+	}
+	// Check selected peers even when they contributed no candidate. An old
+	// or rejected table cannot prove absence. Do not read every command body.
+	for i := range r.Controllers {
+		c := &r.Controllers[i]
+		if !private {
+			c.ClientGap = "private_receipt_unavailable"
+			continue
+		}
+		if !c.Status.Complete() {
+			c.ClientGap = "incomplete_clients"
+			continue
+		}
+		receipt, err := environment.ReadReceipt(ctx, db, r.CollectionID, c.DeviceKey)
+		if err != nil {
+			return fmt.Errorf("wireless controller receipt: %w", err)
+		}
+		d, ok := observations.CollectedTable(receipt, wireless.DimensionClients)
+		switch {
+		case receipt.IdentityConflict():
+			c.ClientGap = "controller_unverified"
+		case c.Device.Platform != h3c.Platform || !ok || !d.MatchesCommand(h3c.CommandClients):
+			c.ClientGap = "client_source_unverified"
+		default:
+			c.ObservedAt = d.ObservedAt
+		}
+		if c.ClientGap != "" {
+			c.Status = evidence.StatusFailed
+		}
 	}
 	return r.readCandidates(ctx, db, keys)
 }
@@ -200,12 +230,17 @@ func (r reader) readCandidates(ctx context.Context, db *sql.DB, selected map[str
 }
 
 func (r reader) readStations(ctx context.Context, path string, batch environment.CollectionRef) error {
+	q, err := wireless.ParseQuery(r.Subject)
+	if err != nil {
+		return fmt.Errorf("wireless association subject: %w", err)
+	}
 	vendor := h3c.New(h3c.Options{})
 	var previous string
-	var snapshot *wireless.Snapshot
-	var ref string
-	var sessions map[wireless.MAC][]*wireless.AuthSession
+	var index stationIndex
 	for i := range r.Candidates {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wireless association replay: %w", err)
+		}
 		c := &r.Candidates[i]
 		if c.DeviceKey != previous {
 			m, err := environment.PinnedMember(ctx, path, batch, c.DeviceKey)
@@ -213,25 +248,59 @@ func (r reader) readStations(ctx context.Context, path string, batch environment
 				return err
 			}
 			previous = c.DeviceKey
-			snapshot = vendor.Stations(ctx, m.Capture)
+			index = r.stations(ctx, vendor, &m.Member, q)
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("wireless association replay: %w", err)
 			}
-			ref = m.SourceObservation(r.CollectionID, snapshot.Clients.Sources)
-			sessions = verifiedSessions(r.CollectionID, &m.Member, snapshot)
 		}
-		if c.ObservationID == "" || ref != c.ObservationID || !snapshot.Clients.ObservedAt.Equal(c.ObservedAt) {
-			continue
-		}
-		for _, s := range snapshot.Clients.Facts {
-			if s.APName != c.AP || (s.MAC.String() != r.Subject && s.IPv4.Unmap().String() != r.Subject && s.IPv6.Unmap().String() != r.Subject) {
-				continue
-			}
-			station := stationEvidence(s, sessions[s.MAC], c.ObservedAt)
-			c.Stations = append(c.Stations, station)
+		if index.ref != "" && index.ref == c.ObservationID && index.at.Equal(c.ObservedAt) {
+			c.Stations = index.byAP[c.AP]
 		}
 	}
 	return nil
+}
+
+type stationIndex struct {
+	ref  string
+	at   time.Time
+	byAP map[string][]Station
+}
+
+// The claims are sorted by controller. Scan the table once for this subject,
+// retaining only its stations and authorizations even for a shared address.
+func (r reader) stations(ctx context.Context, v *h3c.Vendor, m *environment.Member, q wireless.Query) stationIndex {
+	if m.Device.Platform != h3c.Platform || controller.ReceiptFailure(m.Receipt) != "" {
+		return stationIndex{}
+	}
+	s := v.Stations(ctx, m.Capture)
+	ref := observations.DecodedSource(m, r.CollectionID, s.Clients)
+	if ctx.Err() != nil || ref == "" {
+		return stationIndex{}
+	}
+	var matches []*wireless.Client
+	sessions := make(map[wireless.MAC][]*wireless.AuthSession)
+	for i := range s.Clients.Facts {
+		if ctx.Err() != nil {
+			return stationIndex{}
+		}
+		c := &s.Clients.Facts[i]
+		if q.MatchMAC(c.MAC) || q.MatchAddr(wireless.AssociationAddress(c.IPv4, 32)) || q.MatchAddr(wireless.AssociationAddress(c.IPv6, 128)) {
+			matches = append(matches, c)
+			sessions[c.MAC] = nil
+		}
+	}
+	if len(matches) == 0 {
+		return stationIndex{}
+	}
+	verifiedSessions(ctx, r.CollectionID, m, s, sessions)
+	index := stationIndex{ref: ref, at: s.Clients.ObservedAt, byAP: make(map[string][]Station)}
+	for _, c := range matches {
+		if ctx.Err() != nil {
+			return stationIndex{}
+		}
+		index.byAP[c.APName] = append(index.byAP[c.APName], stationEvidence(*c, sessions[c.MAC], index.at))
+	}
+	return index
 }
 
 func stationEvidence(c wireless.Client, sessions []*wireless.AuthSession, at time.Time) Station {
@@ -262,22 +331,24 @@ func stationEvidence(c wireless.Client, sessions []*wireless.AuthSession, at tim
 
 // Never use a client-table timestamp to date an authentication session.
 // An incomplete or reused table cannot corroborate a fresh association.
-func verifiedSessions(id string, m *environment.Member, s *wireless.Snapshot) map[wireless.MAC][]*wireless.AuthSession {
-	out := make(map[wireless.MAC][]*wireless.AuthSession)
+func verifiedSessions(ctx context.Context, id string, m *environment.Member, s *wireless.Snapshot, out map[wireless.MAC][]*wireless.AuthSession) {
 	for _, table := range []evidence.Observation[wireless.AuthSession]{s.Dot1X, s.MAC} {
 		if !table.Status.Complete() || len(table.Facts) == 0 {
 			continue
 		}
-		ref := observations.Source(m, id, table.Dimension)
-		if ref == "" || ref != m.SourceObservation(id, table.Sources) {
+		ref := observations.DecodedSource(m, id, table)
+		if ref == "" {
 			continue
 		}
-		for _, a := range table.Facts {
-			if !a.MAC.IsZero() {
+		for i := range table.Facts {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, ok := out[table.Facts[i].MAC]; ok {
+				a := table.Facts[i]
 				a.ObservedAt, a.ObservationID, a.Extra = table.ObservedAt, ref, nil
 				out[a.MAC] = append(out[a.MAC], &a)
 			}
 		}
 	}
-	return out
 }

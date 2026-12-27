@@ -94,9 +94,9 @@ func (s *Snapshot) Coverage() evidence.Coverage {
 	return evidence.Cover(s.Clients, s.AccessPoints, s.BSS, s.Dot1X, s.MAC, s.Conflicts, s.Blocked, s.Configuration)
 }
 
-// Config returns the parsed configuration, if it was observed.
+// Config returns the parsed configuration, if exactly one was observed.
 func (s *Snapshot) Config() (*Configuration, bool) {
-	if len(s.Configuration.Facts) == 0 {
+	if len(s.Configuration.Facts) != 1 {
 		return nil, false
 	}
 	return &s.Configuration.Facts[0], true
@@ -161,6 +161,15 @@ func summary[T any](o evidence.Observation[T]) (evidence.Status, int, []evidence
 	return o.Status, len(o.Facts), o.Issues
 }
 
+// ClientTime returns the time of the association table. Older snapshots may
+// only record the collection time. This fallback does not verify a table join.
+func (s *Snapshot) ClientTime() time.Time {
+	if !s.Clients.ObservedAt.IsZero() {
+		return s.Clients.ObservedAt
+	}
+	return s.CollectedAt
+}
+
 // ConflictTime is the conflict table's time basis. A newer unrelated
 // command in a merged snapshot must not age out a historical conflict.
 func (s *Snapshot) ConflictTime() time.Time {
@@ -196,7 +205,7 @@ func (s *Snapshot) AmbiguousIdentity(dim evidence.Dimension) bool {
 		return len(s.Configuration.Facts) != 1
 	case DimensionAccessPoints:
 		for _, ap := range s.AccessPoints.Facts {
-			if ambiguous(ap.Radios, func(r Radio) int { return r.ID }) {
+			if ap.AmbiguousRadios() {
 				return true
 			}
 		}

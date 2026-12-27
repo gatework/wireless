@@ -93,7 +93,11 @@ func (x *Subjects) Supports(id assess.RuleID, key, status string) bool {
 		return ap != nil && ap.State.Known() && ap.Running() != failed
 	case RuleAPEchoLoss:
 		ap := x.aps[key]
-		return ap != nil && !ap.EchoLossUnknown && ap.EchoRequests > 0 && ap.LostEchoes >= 0 && ap.LostEchoes <= ap.EchoRequests
+		if ap == nil {
+			return false
+		}
+		_, ok := ap.EchoSample()
+		return ok
 	case RuleCoverageHole:
 		return x.signals[key] && x.aps[key].Running()
 	case RuleStickyClients:

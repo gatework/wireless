@@ -19,6 +19,7 @@ import (
 	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/roam"
 )
 
@@ -163,6 +164,13 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 	}
 	// NetOps validates any asserted key before binding an untagged reply.
 	eligible := func(ctx context.Context, d device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
+		// A matching cache key identifies the intended controller. An
+		// explicit mismatch on the actual session overrides that key.
+		for _, o := range c.Outputs {
+			if o.Identity == cache.IdentityMismatch {
+				return map[evidence.Dimension]bool{}, ctx.Err()
+			}
+		}
 		decoded, err := r.Vendor.DecodeContext(ctx, c)
 		if err != nil {
 			return nil, err
@@ -226,7 +234,7 @@ func (r CollectRequest) observeFresh(ctx context.Context, d device.Device, fresh
 // An address alone cannot attest an untagged observation. Require the same
 // ID, platform and view, plus every command's digest and observation time.
 func proveCollectedDimensions(valid map[evidence.Dimension]bool, stored *cache.Receipt, raw cache.Receipt) {
-	if stored == nil || !stored.Stored || stored.DeviceKey() != raw.DeviceKey() {
+	if stored == nil || !stored.Stored || stored.DeviceKey() != raw.DeviceKey() || controller.ReceiptFailure(*stored) != "" {
 		clear(valid)
 		return
 	}

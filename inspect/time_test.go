@@ -92,3 +92,23 @@ func clockReader(t *testing.T, useConfig bool) *Reader {
 	}
 	return &Reader{Path: path, Environment: "lab", Location: loc, Inspector: in, Devices: []device.Device{d}}
 }
+
+func TestMixedRuleRetainsCoverageGap(t *testing.T) {
+	t.Parallel()
+	report := health.ControllerReport{Assessment: assess.Assessment{
+		Rules: []assess.RuleOutcome{
+			{Rule: health.RuleRadioBusy, State: assess.RuleRan, Findings: 1, Missing: []evidence.Dimension{wireless.DimensionAccessPoints}},
+			{Rule: health.RuleRecentConflicts, State: assess.RuleRan, Findings: 1},
+		},
+	}}
+	var page Page[Finding]
+	ruleGaps(&page, "", report, nil)
+	if !slices.Equal(page.Gaps, []string{"not_assessed_" + string(health.RuleRadioBusy)}) {
+		t.Fatalf("coverage with valid findings: %v", page.Gaps)
+	}
+	page = Page[Finding]{}
+	ruleGaps(&page, string(health.RuleRecentConflicts), report, nil)
+	if len(page.Gaps) != 0 {
+		t.Fatalf("unrelated rule inherited a gap: %v", page.Gaps)
+	}
+}

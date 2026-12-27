@@ -31,6 +31,8 @@ func TestCollectBoundedReuse(t *testing.T) {
 		{name: "exact age", age: time.Minute},
 		{name: "attested untagged", age: time.Second},
 		{name: "no identity", refresh: true},
+		{name: "untagged drift", refresh: true},
+		{name: "tagged mismatch", refresh: true},
 		{name: "other view", refresh: true},
 		{name: "other receipt", refresh: true},
 		{name: "different receipt bytes", refresh: true},
@@ -56,8 +58,10 @@ func TestCollectBoundedReuse(t *testing.T) {
 			dims := []evidence.Dimension{wireless.DimensionClients}
 			c := capture.Capture{Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, ""), Outputs: []capture.Output{{Command: h3c.CommandClients, Raw: ac.answers[h3c.CommandClients], RecordedAt: t0.Add(-tc.age)}}}
 			switch tc.name {
-			case "attested untagged", "no identity", "other receipt", "different receipt bytes", "different receipt time":
+			case "attested untagged", "untagged drift", "no identity", "other receipt", "different receipt bytes", "different receipt time":
 				c.DeviceKey = ""
+			case "tagged mismatch":
+				c.Outputs[0].Identity = cache.IdentityMismatch
 			case "other view":
 				c.DeviceKey = cache.DeviceKey(d, "other")
 			case "decoded count mismatch":
@@ -66,6 +70,8 @@ func TestCollectBoundedReuse(t *testing.T) {
 			proof := ops.Receipt(d, v, dims, c, cache.SourceCollected, nil)
 			proof.Stored = true
 			switch tc.name {
+			case "untagged drift":
+				proof.Failure = failure.CodeDrifted
 			case "other receipt":
 				proof.Device.ID = "another-controller"
 			case "different receipt bytes":
@@ -172,5 +178,39 @@ func TestCancelledBoundedCollection(t *testing.T) {
 	got, err := workflow.Collect(ctx, workflow.CollectRequest{Targets: acs(2), Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: h3c.New(h3c.Options{}), Store: st, Dialer: dial, MaxAge: time.Minute})
 	if !errors.Is(err, context.Canceled) || !got.Summary.Interrupted || got.Summary.Counts[batch.StateSkipped] != 2 || len(got.Receipts) != 2 || dial.opens != 0 {
 		t.Fatalf("cancelled collection: %+v, opens %d, error %v", got, dial.opens, err)
+	}
+}
+
+func TestRefreshRejectsMismatchedSessionOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []cache.Mode{cache.ModeOffline, cache.ModeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			st, err := snapshot.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := acs(2)
+			for i, d := range targets {
+				o := capture.Output{Command: h3c.CommandClients, RecordedAt: t0, Raw: "Total number of clients: 0", Identity: cache.IdentityMatched, CollectionID: "first"}
+				if i == 0 {
+					o.Identity = cache.IdentityMismatch
+				}
+				c := capture.Capture{Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, ""), Outputs: []capture.Output{o}}
+				if err := st.Save(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			policy := workflow.DefaultPolicy()
+			policy.Mode = mode
+			got, f, err := workflow.Refresh(t.Context(), workflow.RefreshRequest{
+				Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: h3c.New(h3c.Options{}),
+				Cache: st, Policy: policy, Now: func() time.Time { return t0.Add(time.Second) },
+			})
+			if err != nil || len(got) != 1 || got[0].Host != targets[1].Mgmt || len(f.Controllers) != 2 ||
+				f.Controllers[0].Failure != failure.CodeDrifted || f.Controllers[1].Failure != "" {
+				t.Fatalf("captures=%d controllers=%d err=%v", len(got), len(f.Controllers), err)
+			}
+		})
 	}
 }

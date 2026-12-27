@@ -548,10 +548,15 @@ func TestCollectionDescribesThisAttempt(t *testing.T) {
 		t.Fatalf("historical clients: %v, %v", ok, err)
 	}
 	ac.answers[h3c.CommandClients] = strings.Replace(original, "Total number of clients: 2", "Total number of clients: 40", 1)
+	rec := &recorder{}
+	req.Sightings = rec
 	res, err = workflow.Collect(t.Context(), req)
 	ds = res.Dimensions[d.ID][wireless.DimensionClients]
 	if err != nil || res.Summary.Counts[batch.StateFailed] != 1 || ds.Status != evidence.StatusPartial || ds.Facts != 2 || !slices.Contains(ds.Issues, "count_mismatch") {
 		t.Fatalf("partial: %+v, %v", res, err)
+	}
+	if len(rec.obs) != 2 || !rec.obs[0].Incomplete || !rec.obs[1].Incomplete {
+		t.Fatal("partial table lost its roaming gap")
 	}
 }
 

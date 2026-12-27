@@ -244,14 +244,14 @@ func TestReprojectAPStateDoesNotDiscloseControllerText(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, err := json.Marshal(doc)
-		if err != nil || strings.Contains(string(body), "PRIVATE_STATE") || !strings.Contains(string(body), `"`+tc.field+`":"unknown"`) || !strings.Contains(string(body), `"`+tc.field+`":"Idle"`) {
+		if err != nil || doc["status"] != "partial" || !strings.Contains(string(body), "ap_state_unknown") || strings.Contains(string(body), "PRIVATE_STATE") || !strings.Contains(string(body), `"`+tc.field+`":"unknown"`) || !strings.Contains(string(body), `"`+tc.field+`":"Idle"`) {
 			t.Fatalf("%s exposed an unverified state or dropped a valid AP", tc.id)
 		}
 	}
 }
 
-func TestExtendedTablesAreTypedAndPrivate(t *testing.T) {
-	t.Parallel()
+func fullRequest(t *testing.T) replay.Request {
+	t.Helper()
 	req := radioRequest(t)
 	v := h3c.New(h3c.Options{})
 	all := wireless.Dimensions()
@@ -260,9 +260,15 @@ func TestExtendedTablesAreTypedAndPrivate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Member.Capture.Outputs = append(req.Member.Capture.Outputs, capture.Output{Command: v.CollectCommands(all[4+i])[0], Raw: string(body), RecordedAt: time.Date(2025, 2, 1, 0, 0, i, 0, time.UTC)})
+		req.Member.Capture.Outputs = append(req.Member.Capture.Outputs, capture.Output{Command: v.CollectCommands(all[4+i])[0], Raw: string(body), RecordedAt: req.Member.Capture.Outputs[2].RecordedAt.Add(time.Duration(i+2) * time.Second)})
 	}
 	req.Member.Receipt = ops.Receipt(req.Member.Device, v, all, req.Member.Capture, cache.SourceCollected, nil)
+	return req
+}
+
+func TestExtendedTablesAreTypedAndPrivate(t *testing.T) {
+	t.Parallel()
+	req := fullRequest(t)
 	for _, table := range []string{"coverage", "bss", "ip_conflicts", "blocked_macs", "configuration"} {
 		req.Table = table
 		got, err := wirelessModel(t.Context(), req)

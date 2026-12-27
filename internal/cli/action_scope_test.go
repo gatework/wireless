@@ -58,7 +58,9 @@ func TestChangeRejectsConflictingControllerEvidence(t *testing.T) {
 		}
 	}
 	code, out, diag := run(t, "find", "alice", "--offline", "--cache-dir", cacheRoot(root), "--json")
-	if code != cli.ExitOK || !strings.Contains(out, "alice") || !strings.Contains(out, `"identity":"mismatch"`) {
+	// Preserve the receipt for investigation. The foreign controller's client
+	// table cannot establish a match, even in a read-only query.
+	if code != cli.ExitIncomplete || strings.Contains(out, "alice") || !strings.Contains(out, `"identity":"mismatch"`) || !strings.Contains(out, `"status":"partial"`) || !strings.Contains(out, `"clients":[]`) {
 		t.Fatalf("lost read-only diagnostics: exit=%d %s %s", code, out, diag)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/gatework/netops/v2/operator/replay"
 	wire "github.com/gatework/netparse/observation"
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/observation"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -28,11 +29,18 @@ func reprojectOperation(s scope) op.Operation {
 
 func reproject(ctx context.Context, req replay.Request) (replay.Page[projectedRow], error) {
 	var page replay.Page[projectedRow]
+	if err := ctx.Err(); err != nil {
+		return page, err
+	}
+	if controller.ReceiptFailure(req.Member.Receipt) != "" {
+		page.Gaps = []string{"controller_unverified"}
+		return page, nil
+	}
 	if req.Member.Device.Platform != h3c.Platform {
 		page.Gaps = []string{"unsupported_controller"}
 		return page, nil
 	}
-	p, err := observation.Project(ctx, req.Member.Capture)
+	p, snap, err := observation.ProjectSnapshot(ctx, req.Member.Capture)
 	if err != nil {
 		return page, err
 	}
@@ -52,12 +60,25 @@ func reproject(ctx context.Context, req replay.Request) (replay.Page[projectedRo
 	if !p.Complete {
 		page.Gaps = append(page.Gaps, "projection_incomplete")
 	}
+	dim := wireless.DimensionClients
 	if req.Table == "aps" {
+		dim = wireless.DimensionAccessPoints
+	}
+	if _, _, gap := tableEvidence(snap, dim); gap != "" {
+		page.Gaps = append(page.Gaps, gap)
+	}
+	if req.Table == "aps" {
+		var unknown bool
 		for _, a := range p.Snapshot.APs {
 			if err := ctx.Err(); err != nil {
 				return replay.Page[projectedRow]{}, err
 			}
-			page.Add(req, projectedRow{MAC: a.MAC, IP: a.IP, State: publicAPState(wireless.APState(a.State))})
+			state := publicAPState(wireless.APState(a.State))
+			unknown = unknown || state == "unknown"
+			page.Add(req, projectedRow{MAC: a.MAC, IP: a.IP, State: state})
+		}
+		if unknown {
+			page.Gaps = append(page.Gaps, "ap_state_unknown")
 		}
 	} else {
 		for _, v := range p.Snapshot.Bindings {

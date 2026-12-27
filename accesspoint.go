@@ -39,8 +39,10 @@ type AccessPoint struct {
 
 	// EchoRequests and LostEchoes count CAPWAP keepalives; losses point at
 	// an unstable path between the AP and the controller.
-	EchoRequests int `json:"echo_requests,omitempty"`
-	LostEchoes   int `json:"lost_echoes,omitempty"`
+	EchoRequests        int  `json:"echo_requests"`
+	LostEchoes          int  `json:"lost_echoes"`
+	EchoRequestsUnknown bool `json:"echo_requests_unknown,omitempty"`
+	LostEchoesUnknown   bool `json:"lost_echoes_unknown,omitempty"`
 	// EchoLossUnknown marks missing, malformed or contradictory counters.
 	EchoLossUnknown bool `json:"echo_loss_unknown,omitempty"`
 
@@ -51,13 +53,21 @@ type AccessPoint struct {
 // Running reports whether the AP is joined and serving.
 func (a *AccessPoint) Running() bool { return a.State == APRun }
 
-// EchoLoss returns the fraction of keepalives lost, or zero when the sample
-// is unavailable.
-func (a *AccessPoint) EchoLoss() float64 {
-	if a.EchoLossUnknown || a.EchoRequests <= 0 || a.LostEchoes < 0 || a.LostEchoes > a.EchoRequests {
-		return 0
+// EchoSample returns the observed loss fraction and whether both counters
+// describe a possible measurement. Apply sampling thresholds separately.
+func (a *AccessPoint) EchoSample() (float64, bool) {
+	if a.EchoLossUnknown || a.EchoRequestsUnknown || a.LostEchoesUnknown || a.EchoRequests <= 0 ||
+		a.LostEchoes < 0 || a.LostEchoes > a.EchoRequests {
+		return 0, false
 	}
-	return float64(a.LostEchoes) / float64(a.EchoRequests)
+	return float64(a.LostEchoes) / float64(a.EchoRequests), true
+}
+
+// EchoLoss returns the fraction lost, or zero if unmeasured.
+// Use EchoSample for decisions that require a measured zero.
+func (a *AccessPoint) EchoLoss() float64 {
+	loss, _ := a.EchoSample()
+	return loss
 }
 
 // Radio returns the radio with the given ID.
@@ -108,7 +118,7 @@ const (
 
 // Noise returns the noise floor when it is a plausible measurement.
 func (r *Radio) Noise() (int, bool) {
-	if r.NoiseFloor < minNoiseFloor || r.NoiseFloor > maxNoiseFloor {
+	if !r.Up || r.StateUnknown || r.NoiseFloor < minNoiseFloor || r.NoiseFloor > maxNoiseFloor {
 		return 0, false
 	}
 	return r.NoiseFloor, true
@@ -154,4 +164,9 @@ type APCapacity struct {
 	LicensesRemaining int `json:"licenses_remaining"`
 	// LicensesRemainingUnknown distinguishes a missing or invalid count from zero.
 	LicensesRemainingUnknown bool `json:"licenses_remaining_unknown,omitempty"`
+}
+
+// AmbiguousRadios reports repeated identifiers within one access point.
+func (a *AccessPoint) AmbiguousRadios() bool {
+	return ambiguous(a.Radios, func(r Radio) int { return r.ID })
 }

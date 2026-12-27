@@ -154,7 +154,19 @@ func (p Params) Sticky(ix *wireless.Index, v *wireless.ClientView) Sticky {
 func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track) Sticky {
 	var s *wireless.Snapshot
 	if ix != nil {
-		s, _ = ix.Snapshot(v.Controller.Host)
+		s, _ = ix.ClientSnapshot(v.Client)
+		if s == nil {
+			// Callers can provide a view assembled outside the index. Only use a
+			// host fallback when both controller identity and AP pointer agree.
+			if candidate, ok := ix.Snapshot(v.Controller.Host); ok && candidate.Controller == v.Controller {
+				for i := range candidate.AccessPoints.Facts {
+					if &candidate.AccessPoints.Facts[i] == v.AP {
+						s = candidate
+						break
+					}
+				}
+			}
+		}
 	}
 	return p.sticky(s, v, t, nil)
 }

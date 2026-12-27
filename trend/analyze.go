@@ -111,35 +111,7 @@ func (a *Analyzer) Add(ctx context.Context, s Sample) error {
 	if s.Snapshot == nil {
 		return errors.New("trend: missing sample identity")
 	}
-	// A long-running batch can contain both measurements in one report
-	// window without observing the radio and its clients close together.
-	paired := cp != nil && cp == rp && wireless.SessionTimeVerified(s.ClientsAt, s.APsAt)
-	if cp != nil && cp == rp && !paired {
-		cp.note("observation_time_mismatch")
-	}
-	var loads radioLoads
-	if cp != nil {
-		if err := cp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
-			return err
-		}
-		cp.record(s, s.ClientsAt, true)
-		cp.sampled[s.Controller] = true
-		var err error
-		loads, err = a.clients(ctx, cp, s, paired)
-		if err != nil {
-			return err
-		}
-	}
-	if rp != nil {
-		rp.record(s, s.APsAt, false)
-		if a.opts.GroupBy != BySSID {
-			if !paired {
-				loads = nil
-			}
-			return a.radios(ctx, rp, s, loads)
-		}
-	}
-	return ctx.Err()
+	return a.measure(ctx, s, cp, rp)
 }
 
 // Report finalizes both periods. Completeness is evaluated before top-N.
@@ -161,14 +133,20 @@ func (a *Analyzer) ReportContext(ctx context.Context, expected []string) (Report
 		}
 	}
 	r := Report{GroupBy: a.opts.GroupBy, Total: len(keys), Groups: make([]Group, 0, len(keys)), Current: a.current.coverage(expected), Previous: a.previous.coverage(expected)}
+	// A never-sampled controller could have held the same station anywhere
+	// in this window. Keep measured capacity and suppress inferred mobility.
+	infer := func(p *period) bool {
+		return !slices.ContainsFunc(expected, func(id string) bool { return !p.devices[id].clients })
+	}
+	previous, current := infer(a.previous), infer(a.current)
 	r.Incomplete = r.Total == 0 || len(r.Current.Reasons)+len(r.Previous.Reasons) > 0
 	for k := range keys {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
 		g := Group{Name: k.name, Controller: k.controller, Unknown: k.name == ""}
-		g.Previous = a.previous.read(k)
-		g.Current = a.current.read(k)
+		g.Previous = a.previous.read(k, previous)
+		g.Current = a.current.read(k, current)
 		g.Change = change(g.Current, g.Previous)
 		r.Incomplete = r.Incomplete || len(g.Previous.Reasons)+len(g.Current.Reasons) > 0
 		r.Groups = append(r.Groups, g)
@@ -179,16 +157,61 @@ func (a *Analyzer) ReportContext(ctx context.Context, expected []string) (Report
 	}
 	// Omitted groups still affect completeness but need no hourly report.
 	for i := range r.Groups {
-		for _, p := range []*period{a.previous, a.current} {
-			if err := p.hourly(ctx, &r.Groups[i]); err != nil {
-				return Report{}, err
-			}
+		if err := a.previous.hourly(ctx, &r.Groups[i], previous); err != nil {
+			return Report{}, err
+		}
+		if err := a.current.hourly(ctx, &r.Groups[i], current); err != nil {
+			return Report{}, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
 	return r, nil
+}
+
+// A table timestamp alone cannot establish complete coverage. Only pair
+// complete measurements in the same period, even for direct API callers.
+func (a *Analyzer) measure(ctx context.Context, s Sample, cp, rp *period) error {
+	if cp != nil {
+		if err := cp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
+			return err
+		}
+		if !s.Snapshot.Clients.Status.Complete() {
+			cp.note("incomplete_clients")
+			cp.gap = true
+			cp = nil
+		}
+	}
+	if rp != nil && !s.Snapshot.AccessPoints.Status.Complete() {
+		rp.note("incomplete_aps")
+		rp = nil
+	}
+	// Even within one period the two polls can be too far apart to join.
+	paired := cp != nil && cp == rp && wireless.SessionTimeVerified(s.ClientsAt, s.APsAt)
+	if cp != nil && cp == rp && !paired {
+		cp.note("observation_time_mismatch")
+	}
+	var loads radioLoads
+	if cp != nil {
+		cp.record(s, s.ClientsAt, true)
+		cp.sampled[s.Controller] = true
+		var err error
+		loads, err = a.clients(ctx, cp, s, paired)
+		if err != nil {
+			return err
+		}
+	}
+	if rp != nil {
+		rp.record(s, s.APsAt, false)
+		if a.opts.GroupBy != BySSID {
+			if !paired {
+				loads = nil
+			}
+			return a.radios(ctx, rp, s, loads)
+		}
+	}
+	return ctx.Err()
 }
 
 func (a *Analyzer) checkIdentity(s Sample) error {
@@ -278,6 +301,7 @@ func (p *period) at(k key, at time.Time) [2]*counters {
 
 func (p *period) coverage(expected []string) Coverage {
 	c := p.Coverage
+	c.Reasons = slices.Clone(c.Reasons)
 	c.Controllers = slices.AppendSeq([]string{}, maps.Keys(p.devices))
 	slices.Sort(c.Controllers)
 	c.Collections = slices.AppendSeq([]string{}, maps.Keys(p.batches))
@@ -313,15 +337,15 @@ func (p *period) coverage(expected []string) Coverage {
 	return c
 }
 
-func (p *period) read(k key) Metrics {
+func (p *period) read(k key, infer bool) Metrics {
 	s := p.data[k]
 	if s == nil {
 		return Metrics{Reasons: []string{"no_samples"}}
 	}
-	return s.totals.metrics()
+	return s.totals.metrics(infer)
 }
 
-func (p *period) hourly(ctx context.Context, g *Group) error {
+func (p *period) hourly(ctx context.Context, g *Group, infer bool) error {
 	s := p.data[key{g.Controller, g.Name}]
 	if s == nil {
 		return nil
@@ -335,7 +359,7 @@ func (p *period) hourly(ctx context.Context, g *Group) error {
 		if end.After(p.End) {
 			end = p.End
 		}
-		g.Hourly = append(g.Hourly, Bucket{Start: at, End: end, Metrics: s.hours[at].metrics()})
+		g.Hourly = append(g.Hourly, Bucket{Start: at, End: end, Metrics: s.hours[at].metrics(infer)})
 	}
 	return nil
 }

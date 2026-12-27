@@ -234,6 +234,12 @@ func TestCurrentPreservesControllerIntegrityFailure(t *testing.T) {
 	if got.FailureFor([]evidence.Dimension{wireless.DimensionDot1X}) != failure.CodeDrifted {
 		t.Fatal("unrelated refresh cleared an identity failure")
 	}
+	if _, ok := got.Capture.Answer(h3c.CommandDot1X); ok {
+		t.Fatal("current view included an unverified controller's reply")
+	}
+	if _, ok := got.Capture.Answer(h3c.CommandClients); !ok {
+		t.Fatal("independent client observation was lost")
+	}
 }
 
 func TestCurrentLateAttemptPreservesControllerFailure(t *testing.T) {
@@ -270,5 +276,21 @@ func TestCurrentLateAttemptScopesSiblingFailure(t *testing.T) {
 	got := current(t, path, d)
 	if got.FailureFor([]evidence.Dimension{wireless.DimensionConfiguration}) != failure.CodeIncomplete || got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != "" {
 		t.Fatal("late configuration failure crossed the dimension boundary")
+	}
+}
+
+func TestCurrentLateMismatchWithoutFailureCode(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	fresh := epoch.Add(time.Hour)
+	path := publish(t, root, "fresh", fresh, member(d, fresh, wireless.DimensionClients))
+	late := member(d, epoch, wireless.DimensionClients)
+	late.Capture.Outputs[0].Identity = cache.IdentityMismatch
+	late.Receipt = ops.Receipt(d, h3c.New(h3c.Options{}), []evidence.Dimension{wireless.DimensionClients}, late.Capture, cache.SourceCollected, nil)
+	publish(t, root, "late", fresh.Add(time.Hour), late)
+	got := current(t, path, d)
+	if !got.Capture.RecordedAt().Equal(fresh) || got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != failure.CodeDrifted {
+		t.Fatalf("late mismatch lost: failure=%s recorded=%v", got.Receipt.Failure, got.Capture.RecordedAt())
 	}
 }

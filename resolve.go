@@ -49,37 +49,52 @@ type Target struct {
 // Inferred targets reported by several controllers are ambiguous even
 // when their attributes match. Targets are ordered by MAC.
 func (ix *Index) Resolve(q Query) []Target {
-	r := resolver{byMAC: map[MAC]*Target{}}
 	if m, ok := q.MAC(); ok {
-		r.add(m, EvidenceTyped)
+		return ix.resolveMAC(m)
 	}
-	matches := func(mac MAC, v4, v6 netip.Addr, user string) bool {
-		return q.MatchMAC(mac) || q.matchAddresses(v4, v6) || q.Textual() && user != "" && strings.EqualFold(user, q.String())
-	}
+	r := resolver{byMAC: map[MAC]*Target{}}
 	for _, s := range ix.snapshots {
-		for _, c := range s.Clients.Facts {
-			if matches(c.MAC, c.IPv4, c.IPv6, c.Username) {
+		for j := range s.Clients.Facts {
+			c := &s.Clients.Facts[j]
+			if q.matchClientAddress(c) || q.exactUser(c.Username) {
 				r.add(c.MAC, EvidenceClient)
 			}
 		}
-		for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
-			for _, a := range list {
-				if matches(a.MAC, a.IPv4, a.IPv6, a.Username) {
-					r.add(a.MAC, EvidenceSession)
-				}
-			}
-		}
+		r.sessions(q, s.Dot1X.Facts)
+		r.sessions(q, s.MAC.Facts)
 		r.historical(s, q)
 	}
 	// A session-only match can still refer to a currently associated MAC.
 	// Resolve locations independently of which input supplied the identity.
-	if !q.hasMAC {
-		ix.checkIdentities(r)
-	}
+	ix.checkIdentities(r)
 	for _, t := range r.byMAC {
 		if !t.Hint && !t.Ambiguous {
 			t.Online = ix.Controllers(t.MAC)
 		}
+	}
+	return r.targets()
+}
+
+// A typed MAC is explicit even if it has no current client record.
+// Keep evidence in the same order as a full controller traversal.
+func (ix *Index) resolveMAC(m MAC) []Target {
+	r := resolver{byMAC: map[MAC]*Target{}}
+	r.add(m, EvidenceTyped)
+	for i := range ix.snapshots {
+		k := stationKey{i, m}
+		rows := ix.stations[k]
+		if rows.client != nil {
+			r.add(m, EvidenceClient)
+		}
+		if len(rows.sessions) != 0 {
+			r.add(m, EvidenceSession)
+		}
+		if len(ix.blocked[k]) != 0 {
+			r.add(m, EvidenceBlocked)
+		}
+	}
+	if t := r.byMAC[m]; t != nil {
+		t.Online = ix.Controllers(m)
 	}
 	return r.targets()
 }
@@ -114,6 +129,19 @@ func (r *resolver) add(m MAC, evidence string) {
 	t.Hint = evidence == EvidenceBlocked && (t.Hint || len(t.Evidence) == 0)
 	if !slices.Contains(t.Evidence, evidence) {
 		t.Evidence = append(t.Evidence, evidence)
+	}
+}
+
+func (q Query) exactUser(name string) bool {
+	return q.Textual() && name != "" && strings.EqualFold(name, q.String())
+}
+
+func (r *resolver) sessions(q Query, rows []AuthSession) {
+	for j := range rows {
+		a := &rows[j]
+		if q.matchSessionAddress(a) || q.exactUser(a.Username) {
+			r.add(a.MAC, EvidenceSession)
+		}
 	}
 }
 
@@ -220,7 +248,7 @@ func (r *resolver) checkSessions(s *Snapshot, ids map[MAC]*identity, kind AuthKi
 }
 
 func (ix *Index) conflictingSession(i int, c *Client) bool {
-	sessions := ix.sessions[stationKey{i, c.MAC}]
+	sessions := ix.stations[stationKey{i, c.MAC}].sessions
 	if len(sessions) == 0 {
 		return false
 	}

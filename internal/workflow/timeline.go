@@ -14,6 +14,7 @@ import (
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/roam"
 )
 
@@ -125,9 +126,10 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 		return stationMember{}, err
 	}
 	m := stationMember{base: StationEvent{host: d.Mgmt.String(), Collection: id, DeviceKey: key, Controller: d.ID, ObservedAt: at, Kind: "gap"}}
-	if receipt.Failure != "" && len(receipt.Dimensions) == 0 {
+	if controller.ReceiptFailure(receipt) != "" {
 		m.clients = true
 		m.gap(wireless.DimensionClients, "collection_failed")
+		return m, ctx.Err()
 	}
 	selected := capture.Capture{Host: d.Mgmt, DeviceKey: key}
 	for _, dim := range receipt.Dimensions {

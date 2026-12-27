@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless/internal/workflow"
 
@@ -19,7 +20,7 @@ func TestExportRequiresMatchingObservation(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.5"), Platform: "h3c_wireless", Labels: map[string]string{"view": "ac"}}
-	for _, tc := range []string{"digest", "time", "identity", "future", "stale live", "fallback", "collection id", "session"} {
+	for _, tc := range []string{"digest", "time", "identity", "future", "stale live", "fallback", "collection id", "session", "mismatch", "drifted"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			batch, err := bootstrap.NewCollectionExport(t.TempDir(), "lab", func() time.Time { return now })
@@ -46,11 +47,16 @@ func TestExportRequiresMatchingObservation(t *testing.T) {
 				cr.CollectionID = "other"
 			case "session":
 				cr.Identity = cache.IdentityMatched
+			case "mismatch":
+				cr.Identity, o.Identity = cache.IdentityMismatch, cache.IdentityMismatch
 			case "fallback":
 				cr.Source = cache.SourceFallback
 			}
 			c := capture.Capture{DeviceKey: key, Host: d.Mgmt, Outputs: []capture.Output{o}}
 			r := cache.Receipt{Device: d, Dimensions: []cache.DimensionReceipt{{Dimension: "table", Commands: []cache.CommandReceipt{cr}}}}
+			if tc == "drifted" {
+				r.Failure = failure.CodeDrifted
+			}
 			if err := batch.Write(t.Context(), c, r); err == nil {
 				t.Fatal("export accepted mismatched evidence")
 			}
