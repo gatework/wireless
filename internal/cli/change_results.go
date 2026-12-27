@@ -17,6 +17,7 @@ import (
 )
 
 type stationVerification struct {
+	bootstrap.StationEvidence
 	Execution  string                   `json:"execution_id"`
 	Plan       string                   `json:"plan_id"`
 	Steps      []bootstrap.StationProof `json:"steps"`

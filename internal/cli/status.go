@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/v2/batch"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/cli/cachecmd"
@@ -343,24 +342,25 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 
 func (a *app) cacheCommand() *cobra.Command {
 	cache := cachecmd.Command(a.resolveCacheScope)
-	var all bool
+	var flags collectionFlags
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true, Reuse: !all})
+			dims, err := flags.resolve(a, false)
 			if err != nil {
 				return err
 			}
-			if all {
-				if cfg.Cache.Mode == workflow.ModeOffline {
-					return bootstrap.ErrOffline
-				}
-				cfg.Cache.Mode = workflow.ModeLive
+			cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Current: true})
+			if err != nil {
+				return err
 			}
-			return a.refreshControllers(cmd.Context(), cfg)
+			if cfg.Cache.Mode == workflow.ModeOffline {
+				return bootstrap.ErrOffline
+			}
+			return a.refreshControllers(cmd.Context(), cfg, dims, flags.parallel)
 		},
 	}
-	refresh.Flags().BoolVar(&all, "all", false, flagRefreshAll)
+	flags.bind(refresh)
 	prune := &cobra.Command{
 		Use: "prune", Short: shortCachePrune, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -446,42 +446,14 @@ func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
 	return a.cacheScope(cmd.Context(), cfg)
 }
 
-// refreshControllers publishes the same attempt that updated the mutable
-// cache. Default queries replay these immutable members, including failures.
-func (a *app) refreshControllers(ctx context.Context, cfg *bootstrap.Config) error {
-	var count int
-	var resultErr error
-	if cfg.Cache.Mode == workflow.ModeOffline {
-		captures, err := a.selectedCaptures(ctx, cfg, nil)
-		if err != nil {
-			return err
-		}
-		count = len(captures)
-	} else {
-		policy := cfg.Cache.Cache()
-		ctx, cancel := context.WithTimeout(ctx, cfg.Cache.Timeout)
-		defer cancel()
-		res, err := a.collectWithPolicy(ctx, nil, 0, a.json, 0, ops.Notify{}, "", &policy)
-		if err != nil && len(res.Receipts) == 0 {
-			return err
-		}
-		for _, r := range res.Receipts {
-			if r.Source != cache.SourceUnavailable {
-				count++
-			}
-		}
-		a.fresh = &workflow.Freshness{Mode: cfg.Cache.Mode, Controllers: res.Freshness}
-		a.checkReceipts(res.Receipts)
-		if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
-			resultErr = errIncomplete
-		}
-	}
-	if a.json {
-		if err := a.emitJSON(struct {
-			Devices int `json:"devices"`
-		}{count}); err != nil {
-			return err
-		}
-	}
-	return resultErr
+// refreshControllers forces one scoped attempt. The caller can pin the exact
+// collection even if a later watch round updates the same controllers.
+func (a *app) refreshControllers(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension, parallel int) error {
+	policy := cfg.Cache.Cache()
+	policy.Mode = cache.ModeLive
+	ctx, cancel := context.WithTimeout(ctx, cfg.Cache.Timeout)
+	defer cancel()
+	res, err := a.collectWithPolicy(ctx, dims, parallel, a.json, 0, ops.Notify{}, "", &policy)
+	a.fresh = &workflow.Freshness{Mode: workflow.ModeLive, Controllers: res.Freshness}
+	return a.finishCollect(res, err, dims, false)
 }

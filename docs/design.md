@@ -256,7 +256,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | 导入 | `cache import DIR --environment NAME` 认领原始回显、发布快照并将更新的观测合并到环境缓存。`--dry-run` 只预览 |
 | 回放 | `snapshot list` 和 `snapshot show ID` 查看环境中的清单。查询传入 `--snapshot ID`，从这一批已绑定设备身份的运行回显读取 |
 | 有效期 | 按维度设置：终端和会话 5m、黑名单 10m、AP/BSS 30m、冲突 1h、配置 24h。每个命令只检查自己用到的维度 |
-| 刷新 | `wireless cache refresh` 在 `auto` 模式下补采过期维度。终端查询添加 `--live` 可立即刷新本次所需数据。`--offline` 仅读已有证据 |
+| 刷新 | `wireless cache refresh --select site=hq` 强刷已选择的维度。按有效期复用使用 `wireless collect --select site=hq --max-age 5m`。终端查询添加 `--live` 可立即刷新本次所需数据。`--offline` 仅读已有证据 |
 | 预算 | 一次查询的刷新最多 45s，超时的控制器视为本次刷新失败 |
 | 回退 | 刷新失败时，旧回显不会被删除（Merge 的规则是失败不覆盖已有回显）；失败码写入 `.status/<ip>.json` |
 | 退避 | 失败后 2m 内不再尝试该控制器，避免每次查询都等待，也避免反复认证失败导致账号被锁 |
@@ -264,7 +264,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | 可见性 | stderr 横幅显示数据时间、已过期的控制器数、刷新失败的原因与回退的缓存时间；`--json` 的输出形如 `{freshness, result}` |
 | 处置 | change --plan 可选固定快照或实时采集，实时证据不全时终止规划 |
 
-保持缓存常热：用 `wireless watch` 作为常驻服务（示例见 `examples/` 中的 systemd 和 launchd 配置）。这样交互查询几乎总能直接命中新鲜缓存。
+保持缓存常热：用 `wireless watch --all` 作为常驻服务（示例见 `examples/` 中的 systemd 和 launchd 配置）。这样交互查询几乎总能直接命中新鲜缓存。
 
 ## 7.2 冲突模式
 

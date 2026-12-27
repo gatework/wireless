@@ -1,13 +1,12 @@
 package observations
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
-	"slices"
+
 	"time"
 
 	"github.com/gatework/netops/v2/cache"
@@ -29,17 +28,18 @@ type batchMember struct {
 	at time.Time
 }
 
-// Include attempts crossing the start boundary. As in currentSQL, compare
-// UTC RFC3339Nano without the final Z to preserve exact fractional ordering.
-// A disjoint collection must never reach Accept: it can affect the scope
-// reported by the CLI even when all its command timestamps are out of range.
+// Use the same fixed-width nanosecond timestamps and expression as the
+// NetOps collections_newest index. Include a run crossing the start boundary.
+const historyTime = "2006-01-02T15:04:05.000000000Z"
+
 const historySQL = `
 SELECT collection_id,device_key,started_at
 FROM v1_collections JOIN v1_members USING(collection_id)
 WHERE module='wireless'
-AND rtrim(coalesce(nullif(finished_at,''),started_at),'Z')>=rtrim(?,'Z')
-AND rtrim(started_at,'Z')<rtrim(?,'Z')
-AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))`
+AND coalesce(nullif(finished_at,''),started_at)>=?
+AND started_at<?
+AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))
+ORDER BY started_at,collection_id,device_key`
 
 // Walk pins the reference list once and verifies one member at a time.
 func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error) error {
@@ -82,7 +82,7 @@ func (h History) references(ctx context.Context, start, end time.Time) ([]batchM
 		if err != nil {
 			return err
 		}
-		rows, err := db.QueryContext(ctx, historySQL, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano), encoded, encoded)
+		rows, err := db.QueryContext(ctx, historySQL, start.UTC().Format(historyTime), end.UTC().Format(historyTime), encoded, encoded)
 		if err != nil {
 			return fmt.Errorf("history: query: %w", err)
 		}
@@ -110,9 +110,5 @@ func (h History) references(ctx context.Context, start, end time.Time) ([]batchM
 	if err != nil {
 		return nil, fmt.Errorf("observations: select history: %w", err)
 	}
-	// Order only selected references, with all members of each batch adjacent.
-	slices.SortFunc(members, func(a, b batchMember) int {
-		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.id, b.id), cmp.Compare(a.key, b.key))
-	})
 	return members, nil
 }

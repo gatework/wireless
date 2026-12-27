@@ -27,7 +27,8 @@ type StationFacts struct {
 func newAttemptReport(a *journal.Attempt, review *StationReview, actor string) AttemptReport {
 	return AttemptReport{
 		Execution: a.ID, Plan: a.Plan, Actor: actor, Save: review.Save,
-		SavePolicy: review.SavePolicy, SaveProcedures: maps.Clone(review.SaveProcedures),
+		StationEvidence: review.Selection.StationEvidence,
+		SavePolicy:      review.SavePolicy, SaveProcedures: maps.Clone(review.SaveProcedures),
 	}
 }
 

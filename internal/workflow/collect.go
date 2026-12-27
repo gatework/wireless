@@ -69,8 +69,20 @@ type DimensionSummary struct {
 	Issues []string        `json:"issues,omitempty"`
 }
 
+// CollectionPlan describes the resolved scope. It contains no vendor commands.
+type CollectionPlan struct {
+	Requested []evidence.Dimension `json:"requested_dimensions"`
+	Parallel  int                  `json:"parallel"`
+	MaxAge    string               `json:"max_age"`
+	Scope     string               `json:"scope"`
+}
+
 // Collected is the outcome of a collection.
 type Collected struct {
+	SightingsStatus string         `json:"sightings_status,omitempty"`
+	Plan            CollectionPlan `json:"plan"`
+	Publication     string         `json:"publication"`
+	ExportStatus    string         `json:"export_status,omitempty"`
 	// Freshness feeds the CLI envelope. Keep the original skip decision and
 	// attempt separately from the projection of selected evidence.
 	Freshness    []ControllerFreshness `json:"-"`

@@ -177,7 +177,7 @@ func TestLive_collectThenReadStoredEvidence(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, false)
 	all := fullSweep(t)
-	collected := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{all}, "collect")).Result
+	collected := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{all}, "collect", "--all")).Result
 	if collected.Summary.Requested != 1 || collected.Dimensions["198.51.100.1"][wireless.DimensionClients].Facts != 2 {
 		t.Fatalf("collect: %+v", collected)
 	}
@@ -329,7 +329,7 @@ func TestLive_watchFeedsHistory(t *testing.T) {
 		Status         job.Status
 		Rounds, Failed int
 	}](t,
-		l.run(cli.ExitOK, [][]step{round}, "watch", "--rounds", "1")).Result
+		l.run(cli.ExitOK, [][]step{round}, "watch", "--all", "--rounds", "1")).Result
 	if result.Status != job.StatusSucceeded || result.Rounds != 1 || result.Failed != 0 {
 		t.Fatalf("watch: %+v", result)
 	}

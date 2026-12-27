@@ -16,16 +16,20 @@ func (a *app) apCommand() *cobra.Command {
 		Use: "ap [AP名|IP|MAC|序列号]", Short: shortAP, Args: cobra.MaximumNArgs(1),
 		Example: "  wireless ap                 # 全部 AP\n  wireless ap AP-1F-01          # 详情、射频、BSS 与终端\n  wireless ap AP-1F-01 --weak 20",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ix, err := a.index(cmd.Context(), wireless.DimensionAccessPoints, wireless.DimensionBSS, wireless.DimensionClients)
+			var q wireless.Query
+			if len(args) > 0 {
+				parsed, err := wireless.ParseQuery(args[0])
+				if err != nil {
+					return err
+				}
+				q = parsed
+			}
+			ix, err := a.index(cmd.Context(), wireless.APDimensions(len(args) > 0)...)
 			if err != nil {
 				return err
 			}
 			if len(args) == 0 {
 				return a.listAccessPoints(cmd, ix)
-			}
-			q, err := wireless.ParseQuery(args[0])
-			if err != nil {
-				return err
 			}
 			views := ix.Find(q).APs
 			if len(views) == 0 {

@@ -163,6 +163,26 @@ func (s *Snapshot) ConflictTime() time.Time {
 // Do not turn an ambiguous join key into a unique station or AP location.
 func (s *Snapshot) AmbiguousIdentity(dim evidence.Dimension) bool {
 	switch dim {
+	case DimensionBSS:
+		for _, b := range s.BSS.Facts {
+			if b.APName == "" || b.RadioID < 1 {
+				return true
+			}
+		}
+		return ambiguous(s.BSS.Facts, func(b BSS) MAC { return b.BSSID })
+	case DimensionBlocked:
+		return ambiguous(s.Blocked.Facts, func(b BlockedMAC) MAC { return b.MAC })
+	case DimensionConflicts:
+		// Repeated IPs are expected in a conflict history. Distinguish
+		// events from a table keyed by IP or by client.
+		for _, c := range s.Conflicts.Facts {
+			if !c.IP.IsValid() || c.NewMAC.IsZero() || c.OldMAC.IsZero() {
+				return true
+			}
+		}
+		return false
+	case DimensionConfiguration:
+		return len(s.Configuration.Facts) != 1
 	case DimensionAccessPoints:
 		for _, ap := range s.AccessPoints.Facts {
 			if ambiguous(ap.Radios, func(r Radio) int { return r.ID }) {

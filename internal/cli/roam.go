@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/v2/cache"
-	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
@@ -25,7 +24,7 @@ func (a *app) roamCommand() *cobra.Command {
 		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam 0200-5e10-0001 --since 2h\n  wireless roam 0200-5e10-0001 --live   # 读取 AC 自身的漫游记录",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a.trackWindow = cmd.Flags().Changed("since")
-			dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionConfiguration}
+			dims := wireless.RadioDimensions()
 			if len(args) == 1 {
 				q, err := wireless.ParseQuery(args[0])
 				if err != nil {

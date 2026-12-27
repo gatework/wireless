@@ -42,9 +42,9 @@ wireless status --environment lab --offline --json
 
 若同一个管理地址曾对应不同设备 ID 或视图，无清单回放会报告身份歧义。此时应提供匹配目标身份的清单。换机后检查新设备是否已重新采集，禁止按相同 IP 直接归并历史记录。
 
-- `collect --max-age 5m` 和 `health --collect --max-age 5m` 仅复用同一控制器和视图的完整新鲜证据。省略年龄会重新采集。`cache refresh` 使用各维度 TTL 与失败退避。`cache refresh --all` 强制采集。
+- `collect --all --max-age 5m` 和 `health --collect --all --max-age 5m` 仅复用同一控制器和视图的完整新鲜证据。省略年龄会重新采集。`cache refresh` 强制采集指定范围。原 `--all --select X` 应改成 `--select X`，切勿删去选择条件。参见[采集与证据契约](collection-lifecycle.md)。
 - 在 `cache refresh --json` 的 `freshness.controllers[]` 中核对 `attempt`、`refreshed`、`skipped` 和 `stale`。例如刚采集过的设备可以命中缓存，失败后在退避期内会显示 `skipped=backoff`。各命令的 `observed_at` 是观测时间，`last_attempt` 是最近已知采集尝试的开始时间，`published_at` 是环境批次的发布时间。缓存命中或退避不会推进 `last_attempt`，缺少记录时该字段省略。
-- 交互式常驻采样使用 `wireless watch --interval 2m`。机器输出必须指定正数轮次，例如 `wireless watch --interval 2m --rounds 3 --json`。客户端采样计入轮次，全量采集另计。独立 watch 的每次采样和全量采集各自获得新预算，共用连接限流器。单次作业的所有控制器和补充读取共享该次预算。受管调用继续受调用方的总预算约束。
+- 交互式常驻采样使用 `wireless watch --all --interval 2m`。机器输出必须指定正数轮次，例如 `wireless watch --all --interval 2m --rounds 3 --json`。客户端采样计入轮次，全量采集另计。独立 watch 的每次采样和全量采集各自获得新预算，共用连接限流器。单次作业的所有控制器和补充读取共享该次预算。受管调用继续受调用方的总预算约束。
 - JSON 调用方读取 `status`、`issues`、`result`、`freshness` 及 `request_id`。诊断文本走标准错误。完整证据下零匹配返回 `ok` 和退出码 0，列表为 `[]`，`find` 返回带空数组的对象。部分所需证据可用时返回 `partial`，无可用证据时返回 `failed`。两者均退出 1。旧的“退出 1 等于未找到”判断应删除。
 - `health` 只有显式 `--fail-on` 达到阈值才返回 3。未请求漫游历史导致的规则跳过不降低完整性。时间线的 `client_samples`、`missing_controllers` 和各条 `gap` 反映覆盖，控制器缺测时不推断跨控制器移动。
 - MCP 默认使用只读操作。采集、计划、只读复核分别授权。固定批次回放沿用 `collections` 的 `before` 和 `members`、`model`、`reproject` 的 `offset`、`limit`。详见[能力清单](mcp-readiness.md)。仅影响文本显示的 `verbose`、`detail` 和普通文本分页参数不再作为 MCP 参数。

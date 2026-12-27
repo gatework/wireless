@@ -12,7 +12,7 @@ StateDirectory=gatework
 StateDirectoryMode=0700
 Environment=GATEWORK_HOME=/var/lib/gatework
 Environment=GATEWORK_ENVIRONMENT=lab
-ExecStart=/usr/local/bin/wireless watch
+ExecStart=/usr/local/bin/wireless watch --all
 Restart=on-failure
 RestartSec=30s
 SuccessExitStatus=130

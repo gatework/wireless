@@ -138,7 +138,7 @@ func visibleString(key string, sensitive bool) bool {
 	switch key {
 	case "name", "ap_name", "ssid", "username", "domain", "ap", "group", "ap_group", "aps":
 		return sensitive
-	case "access", "access_method", "action", "address", "akm", "answered", "ap_key", "association", "association_at", "at", "attempt", "authenticator",
+	case "refresh_dimensions", "attempt_at", "attempt_id", "requested_dimensions", "max_age", "scope", "publication", "export_status", "sightings_status", "access", "access_method", "action", "address", "akm", "answered", "ap_key", "association", "association_at", "at", "attempt", "authenticator",
 		"band", "bandwidth", "basis", "before", "bssid", "cache_dir_source", "candidate_controllers",
 		"category", "cause", "channel_usage_status", "close_failure", "code", "codes", "collection_id",
 		"collections", "confidence", "configuration_at", "configuration_digest", "config_dir_source", "controller", "controllers", "created_at", "ctrl",

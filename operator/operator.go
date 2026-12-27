@@ -11,6 +11,7 @@ import (
 
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/operator/replay"
+	"github.com/gatework/wireless"
 	domain "github.com/gatework/wireless/internal/cli"
 )
 
@@ -30,14 +31,14 @@ type scope struct {
 
 func routes() []op.Route {
 	routes := []op.Route{
-		{Path: "collect", Effect: "collect", Flags: "dimension parallel max-age"},
-		{Path: "collect", Action: "preview", Effect: "read", Flags: "dimension parallel max-age", Fixed: []string{"--dry-run"}},
-		{Path: "health", Action: "collect", Effect: "collect", Flags: "fail-on max-age", Fixed: []string{"--collect"}},
+		{Path: "collect", Effect: "collect", Flags: "all dimension parallel max-age"},
+		{Path: "collect", Action: "preview", Effect: "read", Flags: "all dimension parallel max-age", Fixed: []string{"--dry-run"}},
+		{Path: "health", Action: "collect", Effect: "collect", Flags: "all fail-on max-age", Fixed: []string{"--collect"}},
 		{Path: "timeline", Operands: "target", Effect: "read", Flags: "since"},
 		{Path: "trend", Effect: "read", Flags: "group-by since top"},
 		{Path: "status", Effect: "read", Flags: "snapshot"},
-		{Path: "watch", Effect: "watch", Flags: "interval rounds"},
-		{Path: "cache.refresh", Effect: "collect", Flags: "all"},
+		{Path: "watch", Effect: "watch", Flags: "all dimension parallel interval rounds"},
+		{Path: "cache.refresh", Effect: "collect", Flags: "all dimension parallel"},
 		{Path: "cache.status", Effect: "read"},
 		{Path: "cache.import", Effect: "collect"},
 		{Path: "cache.import", Action: "preview", Effect: "read", Fixed: []string{"--dry-run"}},
@@ -166,6 +167,20 @@ func stationInputs(files bool) []any {
 }
 
 func declare(item *op.Operation, id string, fields map[string]any, s scope) {
+	if dim, ok := fields["dimension"].(map[string]any); ok {
+		var values []string
+		for _, d := range wireless.Dimensions() {
+			values = append(values, string(d))
+		}
+		dim["items"] = map[string]any{"type": "string", "enum": values}
+	}
+	switch id {
+	case "collect", "cache.refresh", "watch", "health.collect":
+		item.InputSchema["oneOf"] = []any{
+			map[string]any{"required": []string{"select"}},
+			map[string]any{"required": []string{"all"}, "properties": map[string]any{"all": map[string]any{"const": true}}},
+		}
+	}
 	switch id {
 	case "settings.validate", "settings.import.preview", "cache.import", "cache.import.preview", "change.plan":
 		fields["file"] = map[string]any{"type": "string", "minLength": 1, "description": "所选环境工件目录下的相对路径"}

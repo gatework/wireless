@@ -79,7 +79,7 @@ func TestStationSessionReads(t *testing.T) {
 			read := &stationRead{base: base, point: base.ForStation(mac), query: q, history: true, radioLoad: true, devices: make(map[netip.Addr]stationDevice)}
 			session := &recordingSession{reject: tc.reject, answers: map[string]string{point: tc.listing, radio: client + peer, track: "Total entries: 0"}}
 			scoped := stationSession{Session: session, read: read, dev: dev}
-			c, err := scoped.Collect(t.Context(), read.ProbeCommands(dev, clientDimensions), nil)
+			c, err := scoped.Collect(t.Context(), read.ProbeCommands(dev, wireless.StationDimensions()), nil)
 			if err != nil || !slices.Equal(session.commands, required) || len(c.Outputs) != len(required) {
 				t.Fatalf("first stage %q: %v", session.commands, err)
 			}
@@ -89,7 +89,7 @@ func TestStationSessionReads(t *testing.T) {
 			}
 			other := dev
 			other.ID = "different-controller"
-			if len(read.OptionalCommands(other)) != 0 || !slices.Equal(read.ProbeCommands(other, clientDimensions), required) {
+			if len(read.OptionalCommands(other)) != 0 || !slices.Equal(read.ProbeCommands(other, wireless.StationDimensions()), required) {
 				t.Fatal("follow-up commands leaked to another controller at the same address")
 			}
 			if len(pending) != 0 {

@@ -140,6 +140,9 @@ func TestCurrentDoesNotHideFailedAttempts(t *testing.T) {
 	if _, ok := got.Capture.Answer(h3c.CommandDot1X); ok || len(got.Receipt.Dimensions) != 1 {
 		t.Fatal("authentication from before controller failure resurfaced")
 	}
+	if got.FailureFor([]evidence.Dimension{wireless.DimensionDot1X}) != failure.CodeTimeout || got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != "" {
+		t.Fatal("partial recovery lost the per-dimension failure boundary")
+	}
 }
 
 func TestCurrentExplicitlyEmptyScope(t *testing.T) {
@@ -170,5 +173,102 @@ func TestCurrentOrdersSubmillisecondFailures(t *testing.T) {
 		if got.Receipt.Failure != failure.CodeTimeout || len(got.Capture.Outputs) != 0 {
 			t.Errorf("%v: earlier success hid a failure, code=%q outputs=%d", before, got.Receipt.Failure, len(got.Capture.Outputs))
 		}
+	}
+}
+
+func TestCurrentSeparatesRepublishedEvidenceFromAttempts(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	currentAt := epoch.Add(time.Hour)
+	path := publish(t, root, "fresh", currentAt, member(d, currentAt, wireless.DimensionClients))
+	publish(t, root, "late", currentAt.Add(time.Hour), member(d, epoch, wireless.DimensionClients))
+	got := current(t, path, d)
+	if len(got.States) != 1 || got.States[0].AttemptID != "late" || got.States[0].CollectionID != "fresh" || !got.Capture.RecordedAt().Equal(currentAt) {
+		t.Fatalf("late reply replaced newer observation: %+v", got)
+	}
+	failed := environment.Member{Device: d, Receipt: cache.Receipt{Device: d, Source: cache.SourceUnavailable, Failure: failure.CodeTimeout, Dimensions: []cache.DimensionReceipt{{Dimension: wireless.DimensionClients, Source: cache.SourceUnavailable, Status: evidence.StatusFailed}}}}
+	publish(t, root, "failed", currentAt.Add(2*time.Hour), failed)
+	got = current(t, path, d)
+	if len(got.States) != 1 || got.States[0].AttemptID != "failed" || !got.States[0].Fallback || got.States[0].CollectionID != "fresh" || !got.Capture.Empty() {
+		t.Fatalf("failed attempt hid the historical reference or reused old rows: %+v", got)
+	}
+}
+
+func TestCurrentScopesMixedFailure(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac-a", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	m := member(d, epoch, wireless.DimensionDot1X)
+	m.Receipt.Failure = failure.CodeIncomplete
+	m.Receipt.Dimensions = append(m.Receipt.Dimensions, cache.DimensionReceipt{
+		Dimension: wireless.DimensionConfiguration, Status: evidence.StatusFailed, Source: cache.SourceUnavailable,
+	})
+	path := publish(t, t.TempDir(), "mixed", epoch, m)
+	dims := []evidence.Dimension{wireless.DimensionDot1X}
+	selected, err := observations.Current(t.Context(), path, []device.Device{d}, dims)
+	if err != nil || len(selected) != 1 {
+		t.Fatalf("selected=%d err=%v", len(selected), err)
+	}
+	if selected[0].Receipt.Failure != "" {
+		t.Errorf("optional configuration failed the authentication query: %v", selected[0].Receipt.Failure)
+	}
+	all := current(t, path, d)
+	if all.FailureFor(dims) != "" || all.FailureFor([]evidence.Dimension{wireless.DimensionConfiguration}) != failure.CodeIncomplete {
+		t.Error("optional replay evidence contaminated the requested outcome")
+	}
+	if all.Receipt.Failure != failure.CodeIncomplete {
+		t.Errorf("all dimensions lost configuration failure: %v", all.Receipt.Failure)
+	}
+}
+
+func TestCurrentPreservesControllerIntegrityFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac-a", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	m := member(d, epoch, wireless.DimensionDot1X)
+	m.Receipt.Failure = failure.CodeDrifted
+	publish(t, root, "drift", epoch, m)
+	later := epoch.Add(time.Hour)
+	path := publish(t, root, "clients", later, member(d, later, wireless.DimensionClients))
+	got := current(t, path, d)
+	if got.FailureFor([]evidence.Dimension{wireless.DimensionDot1X}) != failure.CodeDrifted {
+		t.Fatal("unrelated refresh cleared an identity failure")
+	}
+}
+
+func TestCurrentLateAttemptPreservesControllerFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	fresh := epoch.Add(time.Hour)
+	path := publish(t, root, "fresh", fresh, member(d, fresh, wireless.DimensionClients))
+	late := member(d, epoch, wireless.DimensionClients)
+	late.Receipt.Failure = failure.CodeDrifted
+	publish(t, root, "late", fresh.Add(time.Hour), late)
+	publish(t, root, "auth", fresh.Add(2*time.Hour), member(d, fresh, wireless.DimensionDot1X))
+	got := current(t, path, d)
+	if !got.Capture.RecordedAt().Equal(fresh) || got.FailureFor([]evidence.Dimension{wireless.DimensionDot1X}) != "" {
+		t.Fatal("late publication replaced newer evidence or failed an unrelated query")
+	}
+	if got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != failure.CodeDrifted {
+		t.Fatalf("late attempt lost controller failure: %+v", got.States)
+	}
+}
+
+func TestCurrentLateAttemptScopesSiblingFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	fresh := epoch.Add(time.Hour)
+	path := publish(t, root, "fresh", fresh, member(d, fresh, wireless.DimensionClients))
+	late := member(d, epoch, wireless.DimensionClients)
+	late.Receipt.Failure = failure.CodeIncomplete
+	late.Receipt.Dimensions = append(late.Receipt.Dimensions, cache.DimensionReceipt{
+		Dimension: wireless.DimensionConfiguration, Status: evidence.StatusFailed, Source: cache.SourceUnavailable,
+	})
+	publish(t, root, "late", fresh.Add(time.Hour), late)
+	got := current(t, path, d)
+	if got.FailureFor([]evidence.Dimension{wireless.DimensionConfiguration}) != failure.CodeIncomplete || got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != "" {
+		t.Fatal("late configuration failure crossed the dimension boundary")
 	}
 }

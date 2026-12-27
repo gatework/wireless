@@ -81,7 +81,7 @@ func OperationSchema(id, effect string) map[string]any {
 
 func workflowSchema(id string) map[string]any {
 	switch id {
-	case "collect":
+	case "collect", "cache.refresh":
 		return op.ResultSchemaFor[workflow.Collected]()
 	case "collect.preview":
 		return op.ResultSchemaFor[collectPreview]()
@@ -106,10 +106,6 @@ func workflowSchema(id string) map[string]any {
 				Recorded map[string]time.Time `json:"recorded_at"`
 				Refresh  *cache.Status        `json:"refresh,omitempty"`
 			} `json:"controllers"`
-		}]()
-	case "cache.refresh":
-		return op.ResultSchemaFor[struct {
-			Devices int `json:"devices"`
 		}]()
 	case "change.plan":
 		return alternatives(op.ResultSchemaFor[stationPlan](), op.ResultSchemaFor[stationRejection]())

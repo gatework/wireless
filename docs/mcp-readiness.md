@@ -32,7 +32,7 @@
 
 - `collections` 按完成时间排序，缺失时使用开始时间。翻页将 `next_before` 传给 `before`。批次排序无法说明每条证据的新旧。
 - `members`、`model` 分页从 `offset=0` 起，三个查询均默认 `limit=50`，允许 1–100。批次 ID 与导入快照 ID 分属不同目录。
-- `refresh` 显式选定控制器，例如 `{"select":["id=ac1"]}`，可另传 `exclude`。它发起新采集并返回已发布的批次 ID。核对状态及失败成员后再读取。需要允许按年龄复用时使用 `collect`。
+- `refresh` 显式选定控制器，例如 `{"select":["id=ac1"]}`，可另传 `exclude` 和 `dimension` 数组。它发起新采集并返回已发布的批次 ID。核对状态及失败成员后再读取。需要允许按年龄复用时使用 `collect`。
 - `model` 必填字符串 `collection_id`、`device_key`。结果含 `observations`、`rows`、`total` 与分页信息。行内 `observation_id`、`observed_at`、`source` 归属该表原始命令。优先核对行来源和时间，成员总体来源可能不同。
 
 ## 模型覆盖
@@ -43,7 +43,11 @@
 | `aps` | AP 标识、编号、运行状态及可用地址，未识别状态为 `unknown` |
 | `radios` | 同一 AP 表的射频编号、状态、频段、信道和有效利用率。缺少利用率不能当成零 |
 | `dot1x_sessions`、`mac_sessions` | 按认证方式分表，返回 MAC、IP、AP 关联键、射频、初始与授权 VLAN |
-| `coverage` | 依次列出终端、AP、802.1X、MAC 四个采集维度的状态、可用计数及证据。射频与 AP 共用一次观测 |
+| `bss` | 仅含 AP 关联键、射频 ID、BSSID 和 VLAN |
+| `ip_conflicts` | IP 和前后两个终端的 MAC，时间为表的采样时间 |
+| `blocked_macs` | 客户端安全策略阻止的 MAC，静态黑名单需使用 `block.list` |
+| `configuration` | 仅含模板、认证域及 AP 数量 |
+| `coverage` | 依次列出终端、802.1X、MAC、AP、BSS、IP 冲突、阻止列表、配置八个维度的状态、可用计数和证据。射频与 AP 共用一次观测 |
 
 在同一控制器内用 `ap_key` 关联 AP，用 `ap_key` 与 `radio_id` 关联射频。按 MAC 匹配会话时还要核对时间和关联位置。模型仅支持 `h3c_wireless` 全表命令。终端定点查询、缺失或重复回执、时间或摘要异常、失败回退证据都不能证明全表完整。重复终端 MAC、重复 AP 名等导致 `ambiguous_identity`。控制器打印时有轻微计数漂移会保留可用行并报告 `decode_warning`。较大偏差停止返回该表。只在结果完整且 `total=0` 时认定采样表为空。
 
@@ -60,6 +64,10 @@
 | `radios` | 首个射频 ID 为 1 |
 | `dot1x_sessions` | 授权 VLAN 为 120，会话有单独的观测 ID 和时间 |
 | `mac_sessions` | 认证类型为 MAC |
+| `bss` | 仅含 AP 关联键、射频 ID、BSSID 和 VLAN |
+| `ip_conflicts` | IP 和前后两个终端的 MAC，时间为表的采样时间 |
+| `blocked_macs` | 客户端安全策略阻止的 MAC，静态黑名单需使用 `block.list` |
+| `configuration` | 仅含模板、认证域及 AP 数量 |
 | `coverage` | 正常终端表有完整覆盖。另用 `TestModelCoverageDoesNotInventAbsence` 验证不完整维度 |
 
 关联诊断按同一控制器、MAC、认证方式及双方都已知的 AP、SSID、BSSID、射频信息核实会话。候选不唯一、身份冲突或时间相差超过 30 分钟时，不能根据该会话判断 VLAN 冲突。重复 AP 名与射频 ID 也不能用于唯一定位。发布失败设备时保留失败码，公开位置和跨域投影剔除带区域标识的地址及未指定地址。

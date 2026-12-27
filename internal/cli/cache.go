@@ -12,6 +12,7 @@ import (
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
@@ -113,6 +114,11 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return nil, workflow.Freshness{}, err
 	}
+	if cfg.Cache.Mode != workflow.ModeOffline {
+		if err := collection.ValidateTargets(ctx, targets); err != nil {
+			return nil, workflow.Freshness{}, err
+		}
+	}
 	if cfg.Cache.Mode == workflow.ModeOffline && (len(targets) > 0 || a.selected == nil && a.selector.Empty()) {
 		captures, fr, known, readErr := a.storedControllers(ctx, cfg, targets, dims)
 		if known || readErr != nil {
@@ -125,7 +131,7 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 	}
 	req := workflow.RefreshRequest{
 		Targets: targets, Dimensions: dims, Vendor: a.readVendor(cfg), Cache: st,
-		Sightings: cfg.Sightings(), Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
+		Policy: cfg.Cache, Workers: cfg.Parallel, Now: a.env.Now,
 	}
 	req.CachedOnly, err = a.cacheOnly(ctx, cfg, st)
 	if err != nil {

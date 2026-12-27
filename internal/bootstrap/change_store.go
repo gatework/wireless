@@ -39,6 +39,12 @@ func SavePlans(ctx context.Context, root string, plans []*change.Plan[action.Sta
 // IssueStationReview returns the exact review that was durably issued. The
 // caller can present the frozen procedures without recomputing vendor data.
 func IssueStationReview(ctx context.Context, root string, plans []*change.Plan[action.State], save bool, selection StationSelection) (string, *StationReview, error) {
+	return IssueProtectedReview(ctx, root, plans, save, selection, nil)
+}
+
+// IssueProtectedReview freezes the evidence in the review digest. Reserve
+// immutable batches before exposing a durable reference outside SQLite.
+func IssueProtectedReview(ctx context.Context, root string, plans []*change.Plan[action.State], save bool, selection StationSelection, protect func(context.Context, string, []string) error) (string, *StationReview, error) {
 	envs := make([]change.Envelope, 0, len(plans))
 	for _, p := range plans {
 		env, err := p.Envelope()
@@ -83,14 +89,30 @@ func IssueStationReview(ctx context.Context, root string, plans []*change.Plan[a
 	if err != nil {
 		return "", nil, err
 	}
+	if len(selection.Collections) > 0 {
+		if protect == nil {
+			return "", nil, errors.New("wireless: missing collection protection")
+		}
+		if err := protect(ctx, id, selection.Collections); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := issueReview(ctx, st, id, review); err != nil {
 		return "", nil, err
 	}
 	return id, &review, nil
 }
 
+// StationEvidence links the reviewed observations and the minimal post-change
+// refresh. Refresh is separate from read-only verification of an execution.
+type StationEvidence struct {
+	Collections       []string             `json:"collections,omitempty"`
+	RefreshDimensions []evidence.Dimension `json:"refresh_dimensions,omitempty"`
+}
+
 // StationSelection preserves the exact lookup and the records that identified each station.
 type StationSelection struct {
+	StationEvidence
 	Environment   string                   `json:"environment,omitempty"`
 	Snapshot      string                   `json:"snapshot,omitempty"`
 	Static        bool                     `json:"static_inventory,omitempty"`
@@ -224,6 +246,7 @@ func LoadPlans(ctx context.Context, root, id string, rd action.Renderer) (*Stati
 
 // AttemptReport records the outcomes and observation pairs of one application.
 type AttemptReport struct {
+	StationEvidence
 	Preflight      *PreflightFailure          `json:"preflight_failure,omitempty"`
 	SavePolicy     int                        `json:"save_policy,omitempty"`
 	SaveProcedures map[string]evidence.Digest `json:"save_procedures,omitempty"`
@@ -339,6 +362,7 @@ func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, revie
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return rep, err
 	}
+	rep.StationEvidence = review.Selection.StationEvidence
 	if rep.Execution != a.ID || rep.Plan != a.Plan || rep.Save != review.Save {
 		return rep, action.ErrInvalid
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -21,6 +22,7 @@ import (
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/observation"
+	"github.com/gatework/wireless/roam"
 )
 
 func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg *bootstrap.Config, c environment.Collection, spool *environment.CaptureSpool, res *workflow.Collected) error {
@@ -93,10 +95,7 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 	if err != nil {
 		return nil, workflow.Freshness{}, false, err
 	}
-	requested := wireless.Dimensions()
-	if len(dims) > 0 {
-		requested = append(slices.Clone(dims), wireless.DimensionConfiguration, wireless.DimensionBSS)
-	}
+	requested := wireless.ReplayDimensions(dims)
 	members, err := observations.Current(ctx, path, targets, requested)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, workflow.Freshness{}, false, nil
@@ -140,17 +139,63 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 		devices = slices.DeleteFunc(slices.Clone(targets), func(d device.Device) bool { return excluded[d.Mgmt] })
 	}
 	f := workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, devices, captures, dims, a.env.Now())
+	addDimensionEvidence(&f, latest, dims)
+	return captures, f, true, nil
+}
+
+func addDimensionEvidence(f *workflow.Freshness, latest map[netip.Addr]*observations.Latest, dims []evidence.Dimension) {
 	for i := range f.Controllers {
 		row := &f.Controllers[i]
 		if m := latest[row.Device.Mgmt]; m != nil {
 			row.LastAttempt, row.PublishedAt = m.LastAttempt, m.PublishedAt
 			row.Receipt.LastAttempt = m.LastAttempt
-			if m.Receipt.Failure == "" {
-				continue
+			for _, state := range m.States {
+				if len(dims) > 0 && !slices.Contains(dims, state.Dimension) {
+					continue
+				}
+				row.Evidence = append(row.Evidence, workflow.DimensionEvidence{
+					Dimension: state.Dimension, AttemptID: state.AttemptID, AttemptAt: state.AttemptAt,
+					Status: state.Status, Source: state.Source, CollectionID: state.CollectionID, ObservedAt: state.ObservedAt,
+					Fallback: state.Fallback || state.Source == cache.SourceFallback,
+				})
 			}
-			row.Failure = m.Receipt.Failure
-			row.Receipt.Failure = m.Receipt.Failure
+			if code := m.FailureFor(dims); code != "" {
+				row.Failure = code
+				row.Receipt.Failure = code
+			}
 		}
 	}
-	return captures, f, true, nil
+
+}
+
+// projectSightings is only a compatibility projection. Mobility and trends
+// use immutable members, including empty tables and failed observations.
+func projectSightings(ctx context.Context, cfg *bootstrap.Config, spool *environment.CaptureSpool, res workflow.Collected) error {
+	journal := cfg.Sightings()
+	vendor := cfg.Vendor()
+	for _, r := range res.Receipts {
+		if !slices.ContainsFunc(r.Dimensions, func(d cache.DimensionReceipt) bool {
+			return d.Dimension == wireless.DimensionClients && d.Source == cache.SourceCollected && d.Status.Usable()
+		}) {
+			continue
+		}
+		for m, err := range spool.Members(ctx, []cache.Receipt{r}, nil) {
+			if err != nil {
+				return err
+			}
+			snap, err := vendor.DecodeContext(ctx, m.Capture)
+			if err != nil {
+				return err
+			}
+			obs := roam.Observe(snap)
+			for i := range obs {
+				obs[i].Collection = res.CollectionID
+				obs[i].DeviceKey = r.DeviceKey()
+			}
+			if err := journal.Append(ctx, obs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

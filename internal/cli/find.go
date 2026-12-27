@@ -25,7 +25,7 @@ func (a *app) findCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ix, err := a.index(cmd.Context(), clientDimensions...)
+			ix, err := a.index(cmd.Context(), wireless.StationDimensions()...)
 			if err != nil {
 				return err
 			}

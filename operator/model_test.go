@@ -174,7 +174,7 @@ func TestModelCoverageDoesNotInventAbsence(t *testing.T) {
 		}
 	}
 	got, err := wirelessModel(t.Context(), req)
-	if err != nil || len(got.Rows) != 4 || got.Rows[2].Status != evidence.StatusPartial || got.Rows[2].Facts != nil || len(got.Gaps) != 1 {
+	if err != nil || len(got.Rows) != 8 || got.Rows[1].Status != evidence.StatusPartial || got.Rows[1].Facts != nil || len(got.Gaps) != 5 {
 		t.Fatal(got, err)
 	}
 	req.Table = "clients"
@@ -246,6 +246,40 @@ func TestReprojectAPStateDoesNotDiscloseControllerText(t *testing.T) {
 		body, err := json.Marshal(doc)
 		if err != nil || strings.Contains(string(body), "PRIVATE_STATE") || !strings.Contains(string(body), `"`+tc.field+`":"unknown"`) || !strings.Contains(string(body), `"`+tc.field+`":"Idle"`) {
 			t.Fatalf("%s exposed an unverified state or dropped a valid AP", tc.id)
+		}
+	}
+}
+
+func TestExtendedTablesAreTypedAndPrivate(t *testing.T) {
+	t.Parallel()
+	req := radioRequest(t)
+	v := h3c.New(h3c.Options{})
+	all := wireless.Dimensions()
+	for i, file := range []string{"bss.txt", "conflicts.txt", "blocked.txt", "config.txt"} {
+		body, err := os.ReadFile(filepath.Join("..", "vendors", "h3c", "testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Member.Capture.Outputs = append(req.Member.Capture.Outputs, capture.Output{Command: v.CollectCommands(all[4+i])[0], Raw: string(body), RecordedAt: time.Date(2025, 2, 1, 0, 0, i, 0, time.UTC)})
+	}
+	req.Member.Receipt = ops.Receipt(req.Member.Device, v, all, req.Member.Capture, cache.SourceCollected, nil)
+	for _, table := range []string{"coverage", "bss", "ip_conflicts", "blocked_macs", "configuration"} {
+		req.Table = table
+		got, err := wirelessModel(t.Context(), req)
+		if err != nil || len(got.Gaps) > 0 || len(got.Evidence) == 0 {
+			t.Fatalf("%s: gaps %v, err %v", table, got.Gaps, err)
+		}
+		if table == "coverage" && len(got.Rows) != 8 || table == "configuration" && (len(got.Rows) != 1 || got.Rows[0].Templates == nil) {
+			t.Fatalf("%s: %+v", table, got.Rows)
+		}
+		body, err := json.Marshal(got.Rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, private := range []string{"display ", "Corp", "Staff", "AP-1F-01", "radius", "portal", "should-not-leak"} {
+			if strings.Contains(string(body), private) {
+				t.Fatalf("%s: private value %q", table, private)
+			}
 		}
 	}
 }
