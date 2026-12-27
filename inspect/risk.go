@@ -284,7 +284,7 @@ func ruleGaps(p *Page[Finding], rule string, report health.ControllerReport, ap 
 			}
 			continue
 		}
-		if state.State == assess.RuleSkipped || state.State == assess.RuleFailed || rule != "" && state.State == assess.RuleDisabled || state.State == assess.RuleRan && report.Unobserved(state.Rule) {
+		if state.State == assess.RuleSkipped || state.State == assess.RuleFailed || rule != "" && state.State == assess.RuleDisabled || state.State == assess.RuleRan && (len(state.Missing) != 0 || report.Unobserved(state.Rule)) {
 			p.gap("not_assessed_" + string(state.Rule))
 		}
 	}

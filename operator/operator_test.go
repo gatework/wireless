@@ -251,3 +251,37 @@ func TestLinkedChangeOnlyHandsOffToCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveAssistantRequiresControllerSelection(t *testing.T) {
+	t.Parallel()
+	for _, items := range [][]op.Operation{AssistantOperations(), OperationsForEnvironment("lab", t.TempDir())} {
+		var count int
+		for _, item := range items {
+			if !strings.HasSuffix(item.ID, ".live") {
+				continue
+			}
+			count++
+			args := map[string]any{}
+			required, _ := item.InputSchema["required"].([]string)
+			if slices.Contains(required, "target") {
+				args["target"] = "02:00:5e:10:00:01"
+			}
+			validate := op.InputValidator(item.InputSchema)
+			for _, sel := range [][]string{nil, {}, {" "}, {""}} {
+				if sel != nil {
+					args["select"] = sel
+				}
+				if validate(args) == nil {
+					t.Errorf("%s permits empty scope %v", item.ID, sel)
+				}
+			}
+			args["select"] = []string{"id=ac1"}
+			if err := validate(args); err != nil {
+				t.Fatalf("%s lost a bounded read: %v", item.ID, err)
+			}
+		}
+		if count != 11 {
+			t.Fatalf("review live operations count: %d", count)
+		}
+	}
+}

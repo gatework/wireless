@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/ops"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/workflow"
@@ -31,9 +33,11 @@ func TestTimelineContinuity(t *testing.T) {
 	}{
 		{"unchanged_ssid", 3, false, roam.EventRoam},
 		{"missing_controller", 3, true, ""},
-		{"missing_and_absent", 2, true, ""},
-		{"missing_and_ambiguous", 4, true, ""},
-		{"reassociation", 3, false, roam.EventReassoc},
+		{"reassociation", 3, false, roam.EventReassoc}, {"missing_absent", 2, true, ""},
+		{"missing_ambiguous", 4, true, ""},
+		{"drifted", 3, true, ""},
+		{"command_identity", 3, true, ""},
+		{"sibling_failed", 3, false, roam.EventRoam},
 		{"different_ssid", 3, false, ""},
 		{"reused", 2, false, roam.EventRoam},
 		{"absent", 2, false, ""},
@@ -49,7 +53,7 @@ func TestTimelineContinuity(t *testing.T) {
 					if i == 1 && tc.name == "different_ssid" {
 						ssid = "guest"
 					}
-					if i == 1 && (tc.name == "absent" || tc.name == "missing_and_absent") {
+					if i == 1 && strings.HasSuffix(tc.name, "absent") {
 						station = "0200-5e10-0002"
 					}
 					o := capture.Output{Command: h3c.CommandClients, RecordedAt: at, Raw: "Total number of clients: 1\nMAC address: " + station + "\nSSID: " + ssid + "\nAP name: " + ap + "\nRadio ID: 1\n"}
@@ -64,7 +68,14 @@ func TestTimelineContinuity(t *testing.T) {
 							r.Dimensions[0].Source = cache.SourceReused
 						case "fallback":
 							r.Dimensions[0].Commands[0].Source = cache.SourceFallback
-						case "ambiguous", "missing_and_ambiguous":
+						case "drifted":
+							r.Failure = failure.CodeDrifted
+						case "command_identity":
+							r.Dimensions[0].Commands[0].Identity = cache.IdentityMismatch
+						case "sibling_failed":
+							r.Failure = failure.CodeTimeout
+							r.Dimensions = append(r.Dimensions, cache.DimensionReceipt{Dimension: wireless.DimensionAccessPoints, Status: evidence.StatusFailed})
+						case "ambiguous", "missing_ambiguous":
 							other := d
 							other.ID = "ac2"
 							other.Mgmt = netip.MustParseAddr("192.0.2.2")
@@ -84,8 +95,7 @@ func TestTimelineContinuity(t *testing.T) {
 				return nil
 			})
 			expected := map[string]bool{"ac1": true}
-			missing := tc.name == "missing_controller" || tc.name == "missing_and_absent" || tc.name == "missing_and_ambiguous"
-			if missing {
+			if strings.HasPrefix(tc.name, "missing_") {
 				expected["ac3"] = true
 			}
 			r, err := workflow.Timeline(t.Context(), h, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams(), expected)
@@ -93,16 +103,19 @@ func TestTimelineContinuity(t *testing.T) {
 				t.Fatalf("timeline = %+v, err %v", r, err)
 			}
 			for _, e := range r.Events {
+				if e.Kind == "absent" || e.Ambiguous != (strings.HasSuffix(tc.name, "ambiguous") && e.Collection == "ap-b") {
+					t.Fatalf("invalid event %+v", e)
+				}
 				if e.Kind != "gap" && !e.SourceDigest.Valid() {
 					t.Fatalf("missing command evidence %+v", e)
 				}
 			}
 			// The same verified polls drive fleet and per-station reports.
 			// The timeline additionally knows which controllers were expected.
-			if tc.name == "missing_and_ambiguous" && (!r.Events[1].Ambiguous || !r.Events[2].Ambiguous) {
+			if tc.name == "missing_ambiguous" && (!r.Events[1].Ambiguous || !r.Events[2].Ambiguous) {
 				t.Fatal("missing coverage suppressed a competing association")
 			}
-			if missing {
+			if strings.HasPrefix(tc.name, "missing_") {
 				return
 			}
 			tracks, found, err := workflow.Mobility(t.Context(), h, v, t0.Add(-time.Hour), t0, roam.DefaultParams(), func(m wireless.MAC) bool { return m == mac })

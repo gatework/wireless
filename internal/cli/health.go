@@ -91,8 +91,8 @@ func (a *app) finishHealth(report health.Report, threshold assess.Severity, noHi
 	if threshold != assess.SeverityUnset && len(findings) > 0 && findings[0].Severity >= threshold {
 		return errFindings
 	}
-	_, skipped := ruleCounts(report.Controllers)
-	if len(skipped) > 0 || partial {
+	_, gaps := ruleCounts(report.Controllers)
+	if len(report.Controllers) == 0 || len(gaps) > 0 || partial {
 		return errIncomplete
 	}
 	// The CLI threshold and optional history policy apply equally to text
@@ -102,12 +102,12 @@ func (a *app) finishHealth(report health.Report, threshold assess.Severity, noHi
 }
 
 func (a *app) renderHealth(findings []assess.Finding, reports []healthReport, noHistory, detail bool) error {
-	ran, skipped := ruleCounts(reports)
+	ran, gaps := ruleCounts(reports)
 	if noHistory {
 		a.printf(msgNoHistory)
 	}
 	if len(findings) == 0 {
-		a.printf(msgHealthNone, ran, len(skipped))
+		a.printf(msgHealthNone, ran, len(gaps))
 	} else if detail {
 		t := newTable(headHealth...)
 		for _, f := range findings {
@@ -119,8 +119,8 @@ func (a *app) renderHealth(findings []assess.Finding, reports []healthReport, no
 	} else if err := a.healthSummary(findings); err != nil {
 		return err
 	}
-	if len(skipped) > 0 {
-		a.printf(msgHealthSkipped, strings.Join(skipped, ", "))
+	if len(gaps) > 0 {
+		a.printf(msgHealthSkipped, strings.Join(gaps, ", "))
 	}
 	return nil
 }

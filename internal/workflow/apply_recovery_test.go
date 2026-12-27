@@ -55,6 +55,21 @@ type stationFaultSession struct {
 	reads int
 }
 
+func (s *stationFaultSession) Identity() cache.IdentityStatus {
+	switch s.port.fault {
+	case "identity mismatch":
+		return cache.IdentityMismatch
+	case "identity changed":
+		if s.reads > 1 {
+			return cache.IdentityMismatch
+		}
+		return cache.IdentityMatched
+	case "identity unavailable":
+		return cache.IdentityUnavailable
+	}
+	return cache.IdentityMatched
+}
+
 func (s *stationFaultSession) Collect(ctx context.Context, commands []string, b *budget.Budget) (capture.Capture, error) {
 	s.port.reads.Add(1)
 	c, err := s.session.Collect(ctx, commands, b)
@@ -172,6 +187,8 @@ func TestStationRevocationDuringSession(t *testing.T) {
 		writes int
 	}{
 		{"vendor denied save", 0},
+		{"identity mismatch", 0},
+		{"identity changed", 3},
 		{"revoke after precheck", 0},
 		{"revoke after view", 1},
 		{"revoke before save", 3},
@@ -425,5 +442,27 @@ func TestStationPreflightDurability(t *testing.T) {
 	_, ok, err := bootstrap.VerifyAttempt(t.Context(), x.st, at, x.review, h3c.New(h3c.Options{}), x.port)
 	if ok || !errors.Is(err, bootstrap.ErrStationNotSent) || prior != x.port.opens {
 		t.Fatalf("unexpected device check: %v %v", ok, err)
+	}
+}
+
+func TestStationProofRequiresConsistentIdentity(t *testing.T) {
+	t.Parallel()
+	x := executeStationFault(t, "complete", false)
+	writes, saves := len(x.ac.writes), x.ac.saves
+	for _, fault := range []string{"complete", "identity unavailable", "identity mismatch", "complete"} {
+		x.port.fault = fault
+		proofs, all, err := bootstrap.VerifyAttempt(t.Context(), x.st, x.attempt, x.review, h3c.New(h3c.Options{}), x.port)
+		if err != nil || len(proofs) != 1 || len(x.ac.writes) != writes || x.ac.saves != saves {
+			t.Fatalf("%s: verification changed execution or failed: %v", fault, err)
+		}
+		p := proofs[0]
+		if fault == "identity mismatch" {
+			if all || p.Current != nil || p.RuntimeVerified || p.Status != "unconfirmed" || p.Before == nil || p.After == nil ||
+				len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != failure.CodeDrifted || p.Diagnostics[0].Stage != apply.StageVerify {
+				t.Fatalf("conflicting proof: %+v", p)
+			}
+		} else if !all || !p.RuntimeVerified || p.Status != "verified" {
+			t.Fatalf("%s: %+v", fault, p)
+		}
 	}
 }

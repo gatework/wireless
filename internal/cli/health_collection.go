@@ -16,6 +16,7 @@ import (
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/health"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
@@ -73,6 +74,11 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 			if dim.Status.Complete() {
 				id := observations.Source(&m, c.id, dim.Dimension)
 				member.dimensions[dim.Dimension] = witness{id, dim.ObservedAt}
+			} else if dim.Status == evidence.StatusPartial {
+				if member.partial == nil {
+					member.partial = make(map[evidence.Dimension]witness)
+				}
+				member.partial[dim.Dimension] = witness{observations.PartialSource(&m, c.id, dim.Dimension), dim.ObservedAt}
 			}
 		}
 		c.members[host] = member
@@ -95,6 +101,7 @@ type witness struct {
 type inspectedMember struct {
 	key        string
 	dimensions map[evidence.Dimension]witness
+	partial    map[evidence.Dimension]witness
 }
 
 func (c *inspectedCollection) clientWitnesses() map[string]health.ClientWitness {
@@ -174,7 +181,13 @@ func (c *inspectedCollection) record(ctx context.Context, report health.Report, 
 			if severity == assess.SeverityUnset {
 				severity = metas[outcome.Rule].Severity
 			}
-			src := m.source(metas[outcome.Rule])
+			meta := metas[outcome.Rule]
+			src := m.source(meta)
+			// Preserve a trace of the failed measurement without ever promoting it
+			// to a valid observation, a fleet witness, or a positive decision.
+			if outcome.State == assess.RuleSkipped && src.id == "" && len(meta.Requires) == 1 {
+				src = m.partial[meta.Requires[0]]
+			}
 			status := c.ruleStatus(r, outcome, src)
 			base := assess.Observation{DeviceKey: key, Rule: string(outcome.Rule), Status: status, Severity: severity.String(), ObservationID: src.id, ObservedAt: src.at}
 			rows := in.Outcomes(r, base)
@@ -194,7 +207,7 @@ func (c *inspectedCollection) record(ctx context.Context, report health.Report, 
 // can change how the controller's authentication policy is interpreted.
 func assessmentCapture(m *environment.VerifiedMember) capture.Capture {
 	c := capture.Capture{Host: m.Device.Mgmt, DeviceKey: m.Receipt.DeviceKey()}
-	if m.Receipt.Identity == cache.IdentityMismatch {
+	if controller.ReceiptFailure(m.Receipt) != "" {
 		return c
 	}
 	rejected := map[string]bool{}

@@ -1,6 +1,7 @@
 package roam
 
 import (
+	"bytes"
 	"cmp"
 	"net/netip"
 	"slices"
@@ -47,10 +48,7 @@ func Observe(s *wireless.Snapshot) []Observation {
 // ObserveClient projects one row of s.Clients without materializing the full table.
 // Like the snapshot, the returned sighting may reference the original reply.
 func ObserveClient(s *wireless.Snapshot, c *wireless.Client) Observation {
-	at := s.CollectedAt
-	if !s.Clients.ObservedAt.IsZero() {
-		at = s.Clients.ObservedAt
-	}
+	at := s.ClientTime()
 	return Observation{
 		At: at, Host: s.Controller.Host, MAC: c.MAC, AP: c.APName, Radio: c.RadioID,
 		SSID: c.SSID, APID: c.APID, BSSID: c.BSSID, Incomplete: !s.Clients.Status.Complete(),
@@ -170,7 +168,7 @@ func (p Params) Tracks(obs []Observation) []Track {
 
 func sortTracks(out []Track) {
 	slices.SortFunc(out, func(a, b Track) int {
-		return cmp.Or(cmp.Compare(bounces(b), bounces(a)), cmp.Compare(len(b.Events), len(a.Events)), cmp.Compare(a.MAC.Hex(), b.MAC.Hex()))
+		return cmp.Or(cmp.Compare(bounces(b), bounces(a)), cmp.Compare(len(b.Events), len(a.Events)), bytes.Compare(a.MAC[:], b.MAC[:]))
 	})
 }
 
@@ -184,7 +182,10 @@ func bounces(t Track) int {
 // Continuous reports whether two sightings can describe one uninterrupted
 // association chain. Controller-reported starts have their own timeline.
 func (p Params) Continuous(a, b Observation) bool {
-	if a.Start != b.Start || a.MAC != b.MAC || a.Incomplete || b.Incomplete || !b.At.After(a.At) || a.Host == "" || b.Host == "" || a.AP == "" || b.AP == "" {
+	if a.MAC.IsZero() || a.MAC != b.MAC || a.At.IsZero() || b.At.IsZero() || !b.At.After(a.At) {
+		return false
+	}
+	if a.Start != b.Start || a.Incomplete || b.Incomplete || a.Host == "" || b.Host == "" || a.AP == "" || b.AP == "" {
 		return false
 	}
 	if !b.Start && (b.At.Sub(a.At) > p.Window || a.SSID != b.SSID) {
@@ -244,7 +245,7 @@ func (p Params) pingPong(events []Event) *PingPong {
 	var involved []Event
 	for i := 1; i < len(moves); i++ {
 		prev, cur := moves[i-1], moves[i]
-		if cur.To.AP != prev.From.AP || cur.To.Host != prev.From.Host {
+		if cur.To.position() != prev.From.position() {
 			continue
 		}
 		if trip := cur.At.Sub(prev.At); trip > 0 && trip <= p.Window {
@@ -269,6 +270,17 @@ func (p Params) pingPong(events []Event) *PingPong {
 
 type location struct{ host, ap string }
 
+// AP names can be reused after replacing an AP or a controller. A pair
+// of valid moves alone is not enough to prove a return to the same AP.
+type position struct {
+	host, device, ap string
+	id               int
+}
+
+func (o Observation) position() position {
+	return position{o.Host, o.DeviceKey, o.AP, o.APID}
+}
+
 // burst examines exactly Burst adjacent moves. A longer qualifying window
 // necessarily contains such a subwindow, and a later fourth AP must not
 // invalidate the preceding burst.
@@ -276,9 +288,9 @@ func (p Params) burst(moves []Event) []Event {
 	if p.Burst < 2 || len(moves) < p.Burst {
 		return nil
 	}
-	stations := map[location]int{}
+	stations := map[position]int{}
 	add := func(o Observation, delta int) {
-		k := location{o.Host, o.AP}
+		k := o.position()
 		stations[k] += delta
 		if stations[k] == 0 {
 			delete(stations, k)

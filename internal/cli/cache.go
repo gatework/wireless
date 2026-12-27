@@ -283,10 +283,29 @@ func (a *app) fixedCapture(ctx context.Context, set *snapshot.Set, v *h3c.Vendor
 	commands := v.CoveringCommands(v.CollectCommands(dims...))
 	commands = append(commands, h3c.CommandConfiguration)
 	c, err = set.ReadCommands(ctx, d.Mgmt, func(command string) bool { return slices.Contains(commands, command) })
-	if err == nil && a.station != nil {
+	// A supplementary configuration may belong to a different session.
+	// Discard it before decoding, but retain independently verified tables.
+	if err == nil && !slices.Contains(dims, wireless.DimensionConfiguration) {
+		c.Outputs = slices.DeleteFunc(c.Outputs, func(o capture.Output) bool {
+			return o.Command == h3c.CommandConfiguration && o.Identity == cache.IdentityMismatch
+		})
+	}
+	// Reject mismatches before deriving station-specific reads, and include
+	// any supplemental commands in the final identity check.
+	if err == nil && a.station != nil && !mismatchedSession(c.Outputs) {
 		c, err = a.station.supplementSnapshot(ctx, set, c)
 	}
-	return c, false, err
+	if err != nil {
+		return capture.Capture{}, false, err
+	}
+	if mismatchedSession(c.Outputs) {
+		return capture.Capture{}, false, failure.New(failure.CodeDrifted, "wireless: fixed snapshot").Because("capture_identity_mismatch")
+	}
+	return c, false, nil
+}
+
+func mismatchedSession(outputs []capture.Output) bool {
+	return slices.ContainsFunc(outputs, func(o capture.Output) bool { return o.Identity == cache.IdentityMismatch })
 }
 
 // banner prints one line on how current the data is, and one line per

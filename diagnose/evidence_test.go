@@ -109,3 +109,37 @@ func TestChannelUsageJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownRadioStateDoesNotImplyDownOrMeasurement(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1, RSSI: 24}
+	ix, v := station(c, func(s *wireless.Snapshot) {
+		r := &s.AccessPoints.Facts[0].Radios[0]
+		r.Up = false
+		r.StateUnknown = true
+	})
+	rep := d.Client(ix, &v, nil)
+	if rep.Signal.ChannelUsageStatus != "unknown" || rep.Signal.ChannelUsage != nil || rep.Signal.Estimated || !slices.Contains(codes(rep), diagnose.CodeEvidencePartial) {
+		t.Errorf("missing radio state: %+v; findings: %v", rep.Signal, codes(rep))
+	}
+}
+
+func TestConflictTimeBoundedByObservation(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wireless.Client{MAC: mac("0200-5e10-0001"), IPv4: netip.MustParseAddr("192.0.2.21")}
+	ix, v := station(c, func(s *wireless.Snapshot) {
+		s.Conflicts = complete(wireless.DimensionConflicts, wireless.IPConflict{NewMAC: c.MAC, IP: c.IPv4, At: s.CollectedAt}, wireless.IPConflict{NewMAC: c.MAC, IP: c.IPv4})
+		s.Conflicts.ObservedAt = s.CollectedAt.Add(-time.Hour)
+	})
+	if got := codes(d.Client(ix, &v, nil)); slices.Contains(got, diagnose.CodeConflicts) || !slices.Contains(got, diagnose.CodeEvidencePartial) {
+		t.Errorf("future or undated conflict: %v", got)
+	}
+}

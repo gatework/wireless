@@ -81,13 +81,14 @@ var (
 	}.MustCompile()
 
 	radioLabels = parse.Labels{
-		"bssid":     {"BSSID", "Basic BSSID"},
-		"state":     {"State", "Admin state"},
-		"type":      {"Type", "Radio type"},
-		"channel":   {"Channel"},
-		"bandwidth": {"Channel bandwidth"},
-		"usage":     {"Channel usage(%)"},
-		"power":     {"Max power"},
-		"noise":     {"Noise floor"},
+		"bssid":       {"BSSID", "Basic BSSID"},
+		"state":       {"State"},
+		"admin_state": {"Admin state"},
+		"type":        {"Type", "Radio type"},
+		"channel":     {"Channel"},
+		"bandwidth":   {"Channel bandwidth"},
+		"usage":       {"Channel usage(%)"},
+		"power":       {"Max power"},
+		"noise":       {"Noise floor"},
 	}.MustCompile()
 )

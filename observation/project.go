@@ -29,9 +29,18 @@ func Project(ctx context.Context, c capture.Capture) (observation.Projection, er
 // ProjectClients additionally returns the decoded client table for the
 // producer's location index, without decoding the same capture twice.
 func ProjectClients(ctx context.Context, c capture.Capture) (observation.Projection, evidence.Observation[wireless.Client], error) {
-	var empty evidence.Observation[wireless.Client]
+	p, snap, err := ProjectSnapshot(ctx, c)
+	if err != nil {
+		return observation.Projection{}, evidence.Observation[wireless.Client]{}, err
+	}
+	return p, snap.Clients, nil
+}
+
+// ProjectSnapshot returns the AP and client tables used for projection.
+// Consumers can report decoder gaps without parsing the capture a second time.
+func ProjectSnapshot(ctx context.Context, c capture.Capture) (observation.Projection, *wireless.Snapshot, error) {
 	if !c.Host.IsValid() {
-		return observation.Projection{}, empty, fmt.Errorf("wireless: missing projection identity")
+		return observation.Projection{}, nil, fmt.Errorf("wireless: missing projection identity")
 	}
 	selected := capture.Capture{Host: c.Host}
 	for _, command := range []string{h3c.CommandClients, h3c.CommandAccessPoints} {
@@ -41,7 +50,7 @@ func ProjectClients(ctx context.Context, c capture.Capture) (observation.Project
 	}
 	snap, err := h3c.New(h3c.Options{}).DecodeContext(ctx, selected)
 	if err != nil {
-		return observation.Projection{}, empty, err
+		return observation.Projection{}, nil, err
 	}
 	s := observation.Snapshot{Kind: observation.Wireless}
 	addWireless(&s, c.Host, snap)
@@ -60,9 +69,9 @@ func ProjectClients(ctx context.Context, c capture.Capture) (observation.Project
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return observation.Projection{}, empty, err
+		return observation.Projection{}, nil, err
 	}
-	return observation.NewProjection(s, steps, nil), snap.Clients, nil
+	return observation.NewProjection(s, steps, nil), snap, nil
 }
 
 func addWireless(s *observation.Snapshot, host netip.Addr, snap *wireless.Snapshot) {

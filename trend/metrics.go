@@ -67,8 +67,12 @@ func ratio(n, d int) *float64 {
 	return &v
 }
 
-func (c *counters) metrics() Metrics {
+func (c *counters) metrics(infer bool) Metrics {
 	m := c.Metrics
+	if !infer {
+		m.Roams, m.InterAC, m.Reassociations, m.PingPong = 0, 0, 0, 0
+		m.StationHours = 0
+	}
 	m.Samples = len(c.counts)
 	if n := m.Samples; n > 0 {
 		values := slices.Clone(c.counts)

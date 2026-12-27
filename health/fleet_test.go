@@ -14,34 +14,38 @@ import (
 func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                             string
-		partial, reused, skew, duplicate bool
+		name                            string
+		partial, missing, reused, extra bool
+		lag                             time.Duration
 	}{
-		{name: "complete"}, {name: "clock skew", skew: true}, {name: "same receipt", duplicate: true}, {name: "partial", partial: true}, {name: "missing witness", reused: true},
+		{name: "complete"}, {name: "partial", partial: true}, {name: "missing witness", missing: true},
+		{name: "reused observation", reused: true}, {name: "extra witness", extra: true},
+		{name: "within same sweep", lag: 30 * time.Minute}, {name: "unrelated sweeps", lag: 30*time.Minute + time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			a, b := snapshot(), snapshot()
 			b.Controller.Host = "198.51.100.2"
+			b.CollectedAt = b.CollectedAt.Add(tc.lag)
 			witnesses := map[string]health.ClientWitness{}
 			for i, s := range []*wireless.Snapshot{a, b} {
 				s.Clients.ObservedAt = s.CollectedAt
-				if tc.skew && i == 1 {
-					s.Clients.ObservedAt = s.CollectedAt.Add(time.Hour)
-				}
 				s.Clients.Sources = []evidence.SourceRef{{Command: "clients", Digest: evidence.DigestString(s.Controller.Host)}}
 				key := []string{"key-b", "key-a"}[i]
 				witnesses[s.Controller.Host] = health.ClientWitness{DeviceKey: key, ObservationID: "id-" + key, ObservedAt: s.Clients.ObservedAt}
-			}
-			if tc.duplicate {
-				w := witnesses[b.Controller.Host]
-				w.ObservationID = witnesses[a.Controller.Host].ObservationID
-				witnesses[b.Controller.Host] = w
 			}
 			if tc.partial {
 				b.Clients.Status = evidence.StatusPartial
 			}
 			if tc.reused {
+				w := witnesses[b.Controller.Host]
+				w.ObservationID = witnesses[a.Controller.Host].ObservationID
+				witnesses[b.Controller.Host] = w
+			}
+			if tc.extra {
+				witnesses["198.51.100.3"] = health.ClientWitness{DeviceKey: "key-c", ObservationID: "id-key-c", ObservedAt: a.CollectedAt}
+			}
+			if tc.missing {
 				delete(witnesses, b.Controller.Host)
 			}
 			in, err := health.New(assess.Policy{}, nil, options())
@@ -59,7 +63,7 @@ func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 						got = append(got, f)
 					}
 				}
-				if tc.partial || tc.reused || tc.skew || tc.duplicate {
+				if tc.partial || tc.reused || tc.missing || tc.extra || tc.lag > 30*time.Minute {
 					if len(got) != 0 {
 						t.Fatal("unsupported confirmation", got)
 					}

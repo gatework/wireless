@@ -53,6 +53,9 @@ func restrictAssistant(item *op.Operation, id string, bound bool) {
 			projectSchema(decl, bound, false)
 		}
 	}
+	if strings.HasSuffix(id, ".live") {
+		requireLiveScope(item, props)
+	}
 	invoke := item.Invoke
 	item.Invoke = func(ctx context.Context, in map[string]any) (map[string]any, error) {
 		args := maps.Clone(in)
@@ -73,6 +76,24 @@ func restrictAssistant(item *op.Operation, id string, bound bool) {
 		}
 		exported := base == "collect" && in["export"] == true && doc["artifacts"] != nil
 		return projectResponse(doc, sensitive, exported)
+	}
+}
+
+// A station identifier narrows the query, not the set of controllers.
+// Require a nonempty inventory selection before any assistant live read.
+func requireLiveScope(item *op.Operation, props map[string]any) {
+	required, _ := item.InputSchema["required"].([]string)
+	item.InputSchema["required"] = append(slices.Clone(required), "select")
+	selection, _ := props["select"].(map[string]any)
+	selection["minItems"] = 1
+	selection["items"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "pattern": `\S`}
+	validate := op.InputValidator(item.InputSchema)
+	invoke := item.Invoke
+	item.Invoke = func(ctx context.Context, args map[string]any) (map[string]any, error) {
+		if err := validate(args); err != nil {
+			return nil, err
+		}
+		return invoke(ctx, args)
 	}
 }
 

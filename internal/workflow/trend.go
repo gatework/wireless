@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/trend"
 )
 
@@ -92,6 +93,11 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 
 func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[observationKey]bool) capture.Capture {
 	selected := capture.Capture{Host: c.Host, Prompt: c.Prompt, DeviceKey: s.DeviceKey}
+	if controller.ReceiptFailure(r) != "" {
+		s.Failure = "collection_failed"
+		s.ClientGap = true
+		return selected
+	}
 	for _, dim := range r.Dimensions {
 		if dim.Dimension != wireless.DimensionClients && dim.Dimension != wireless.DimensionAccessPoints {
 			continue
@@ -105,9 +111,6 @@ func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[
 	}
 	if len(selected.Outputs) == 0 && r.Failure != "" {
 		s.Failure = "collection_failed"
-		if len(r.Dimensions) == 0 {
-			s.ClientGap = true
-		}
 	}
 	return selected
 }

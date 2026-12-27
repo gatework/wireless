@@ -41,11 +41,17 @@ func (p *period) observe(controller string, at time.Time, k key, v *wireless.Cli
 		p.arrivals[i].conflict = true
 		return
 	}
+	p.pending[c.MAC] = len(p.arrivals)
+	if v.APConflict {
+		// Retain the claim but no usable location. A second claim for
+		// this MAC will mark it as a conflict regardless of input order.
+		p.arrivals = append(p.arrivals, sighting{obs: roam.Observation{MAC: c.MAC}})
+		return
+	}
 	last := p.tracks[c.MAC].last
 	k.name = retainName(last.group.name, k.name)
 	o := roam.Observation{MAC: c.MAC, Host: v.Controller.Host, AP: retainName(last.obs.AP, c.APName), At: at,
 		SSID: retainName(last.obs.SSID, c.SSID), DeviceKey: controller, APID: c.APID, BSSID: c.BSSID, Radio: c.RadioID, Channel: c.Channel, RSSI: c.RSSI, Online: c.Online, OnlineKnown: c.OnlineKnown}
-	p.pending[c.MAC] = len(p.arrivals)
 	p.arrivals = append(p.arrivals, sighting{obs: o, controller: controller, group: k})
 }
 

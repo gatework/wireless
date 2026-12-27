@@ -135,6 +135,9 @@ func TestDiagnoser_pingPong(t *testing.T) {
 		{At: t0, Host: "h", AP: "A", Start: true}, {At: t0.Add(time.Minute), Host: "h", AP: "B", Start: true},
 		{At: t0.Add(2 * time.Minute), Host: "h", AP: "A", Start: true},
 	}
+	for i := range obs {
+		obs[i].MAC = v.Client.MAC
+	}
 	track := d.Roaming().Analyze(obs)
 	r := d.Client(ix, &v, &track)
 	if !slices.Contains(codes(r), diagnose.CodePingPong) || r.Level != diagnose.LevelWarn {
@@ -148,5 +151,57 @@ func TestNew_rejectsInvalidOptions(t *testing.T) {
 	o.Thresholds.EchoLoss = 2
 	if _, err := diagnose.New(o); err == nil {
 		t.Error("invalid thresholds accepted")
+	}
+}
+
+func TestDiagnosisIgnoresHistoryOfAnotherStation(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, v := station(wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1}, nil)
+	track := roam.Track{Host: v.Controller.Host, MAC: mac("0200-5e10-0002"), Sightings: 4, PingPong: &roam.PingPong{APs: []string{"A", "B"}, Bounces: 2}}
+	r := d.Client(ix, &v, &track)
+	if r.Track != nil || slices.Contains(codes(r), diagnose.CodePingPong) {
+		t.Fatalf("attached foreign history: %+v", r.Track)
+	}
+}
+
+func TestElsewhereNeedsComparableAssociations(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		lag           time.Duration
+		partial, want bool
+	}{
+		{name: "concurrent", lag: time.Minute, want: true},
+		{name: "outdated", lag: time.Hour},
+		{name: "partial", partial: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
+			c := wireless.Client{MAC: mac("0200-5e10-0001")}
+			a, b := wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.1"}, now), wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.2"}, now)
+			a.Clients, b.Clients = complete(wireless.DimensionClients, c), complete(wireless.DimensionClients, c)
+			a.Clients.ObservedAt, b.Clients.ObservedAt = now, now.Add(-tc.lag)
+			if tc.partial {
+				b.Clients.Status = evidence.StatusPartial
+			}
+			ix := wireless.NewIndex(a, b)
+			for v := range ix.ClientsOn(a.Controller.Host) {
+				r := d.Client(ix, &v, nil)
+				if slices.Contains(codes(r), diagnose.CodeElsewhere) != tc.want || !tc.want && !slices.Contains(codes(r), diagnose.CodeEvidencePartial) {
+					t.Errorf("unexpected association assessment: %v", codes(r))
+				}
+				return
+			}
+			t.Fatal("missing station")
+		})
 	}
 }

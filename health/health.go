@@ -126,15 +126,16 @@ func (r Report) ResultStatus() string {
 	if len(r.Controllers) == 0 {
 		return "unknown"
 	}
+	status := "ok"
 	for _, c := range r.Controllers {
-		if c.Assessment.Incomplete() {
+		if c.Assessment.Incomplete() || slices.ContainsFunc(c.Assessment.Rules, func(r assess.RuleOutcome) bool { return len(r.Missing) > 0 }) {
 			return "partial"
 		}
+		if len(c.Assessment.Findings) > 0 {
+			status = "findings"
+		}
 	}
-	if len(r.Findings()) > 0 {
-		return "findings"
-	}
-	return "ok"
+	return status
 }
 
 // Findings returns every finding across controllers, most severe first.
@@ -166,6 +167,14 @@ func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.
 	fleet, fleetStatus := fleetClients(snapshots, witnesses)
 	for _, s := range snapshots {
 		cov := s.Coverage().With(DimensionFleetClients, fleetStatus).With(DimensionRoaming, evidence.StatusNotRequested)
+		// A complete table with a repeated key cannot identify which
+		// object passed or failed. Keep unrelated dimensions usable.
+		if !fleetStatus.Complete() && s.Clients.Status.Complete() && s.AmbiguousIdentity(wireless.DimensionClients) {
+			cov = cov.With(wireless.DimensionClients, evidence.StatusPartial)
+		}
+		if s.AccessPoints.Status.Complete() && s.AmbiguousIdentity(wireless.DimensionAccessPoints) {
+			cov = cov.With(wireless.DimensionAccessPoints, evidence.StatusPartial)
+		}
 		if slices.ContainsFunc(tracks, func(t roam.Track) bool { return t.Host == s.Controller.Host && t.Sightings >= 2 && !t.Insufficient }) {
 			cov = cov.With(DimensionRoaming, evidence.StatusComplete)
 		}
@@ -174,8 +183,8 @@ func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.
 		// or skipped family of checks pays no materialization cost.
 		model.links = sync.OnceValue(func() []wireless.ClientView { return ix.ClientLinks(s) })
 		model.nearby = sync.OnceValue(func() *roam.Neighbourhood { return in.roaming.Neighbourhood(s) })
+		model.observed = in.observations(collect, witnesses != nil)
 		if collect {
-			model.observed = in.observations(witnesses != nil)
 			model.hardware = apHardware(s)
 		}
 		a, err := in.engine.Run(ctx, model, cov)

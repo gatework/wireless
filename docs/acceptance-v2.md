@@ -24,8 +24,8 @@
 
 | 兼容性变化 | 验收方法 |
 | --- | --- |
-| 查询与变体 | `wireless IP` 对应 `wireless.lookup`，显式在线对应 `.live` 后缀，`collect --dry-run` 对应 `wireless.collect.preview`，`health --collect` 对应 `wireless.health.collect`。这些操作的载荷版本为 2 |
-| 结果版本 | `internal/cli.ResultVersion` 管理载荷版本。常用查询、状态、采集、巡检、时间线、趋势与变更结果使用 2。固定批次模型、设置、快照、watch 及人工交接保持 1。CLI 的真实执行回执与 MCP 的人工交接按不同类型解析 |
+| 查询与变体 | `wireless IP` 对应 `wireless.lookup`，显式在线对应 `.live` 后缀，`collect --dry-run` 对应 `wireless.collect.preview`，`health --collect` 对应 `wireless.health.collect`。每个操作独立核对版本 |
+| 结果版本 | `collect` 和 `collect.preview` 用 3。常用查询及其实时变体、状态、健康检查、时间线、趋势、`cache.refresh`、`watch` 和原生变更回执用 2。固定批次模型、`inspect` 对象查询、`refresh`、设置、快照与 MCP 的 `change.apply` 人工交接用 1。以注册操作元数据与 `internal/cli.ResultVersion` 为准 |
 | 轮次与取消 | CLI 的 JSON watch 拒绝未设置或非正轮次。真实计时测试核对两次采样间隔、断开 HTTP 后停止和 stdio 后台任务结束。中断或超时仍保留已完成的状态 |
 | 查询授权 | 对同一 MAC 分别执行默认查询、已授权的显式名称查询、再次默认查询。核对两次默认响应均无姓名、账号、SSID、AP 名或原始命令。工具描述、参数校验与执行必须遵循同一授权。批次模型和重投影禁止扩展名称字段 |
 | 变更与交接 | `wireless.change.plan`、`show` 和 `verify` 使用版本 2。MCP 的 `change.apply` 仅返回 `requires_operator`。用 CLI 查看原始计划和确认摘要，模拟器中由 CLI 执行。复核不下发，保存应答不能证明启动配置生效 |

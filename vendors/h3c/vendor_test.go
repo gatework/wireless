@@ -295,3 +295,56 @@ func TestIncompletePortalDirectiveBlocksNegativeEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestRadioAndLicenseObservability(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state, remaining string
+		unknown          bool
+	}{
+		{"Down", "0", false}, {"", "", true}, {"Testing", "n/a", true}, {"--", "-1", true}, {"initializing", "65", true}, {"unknown", "9999999999999999999999", true},
+	} {
+		c := fixtures2(t, false)
+		for i, o := range c.Outputs {
+			if o.Command != h3c.CommandAccessPoints {
+				continue
+			}
+			body := strings.Replace(o.Raw, "State                     : Up", "State                     : "+tc.state, 1)
+			c.Outputs[i].Raw = strings.Replace(body, "Remaining local AP licenses: 3", "Remaining local AP licenses: "+tc.remaining, 1)
+		}
+		s := h3c.New(h3c.Options{}).Decode(c)
+		r := s.AccessPoints.Facts[0].Radios[0]
+		_, noise := r.Noise()
+		if r.Up || noise || r.Measured() || r.StateUnknown != tc.unknown || s.Capacity.LicensesRemainingUnknown != tc.unknown || s.Capacity.LicensesRemaining != 0 {
+			t.Errorf("state %q remaining %q: radio=%+v capacity=%+v", tc.state, tc.remaining, r, s.Capacity)
+		}
+	}
+}
+
+func TestOperationalRadioStatePrecedesAdmin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state string
+		up, unknown bool
+	}{
+		{"administrative only", "", true, false},
+		{"down", "State : Down", false, false},
+		{"unknown", "State : Unknown", false, true},
+		{"blank", "State :", false, true},
+		{"conflicting", "State : Down\n    State : Up", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := fixtures2(t, false)
+			for i, o := range c.Outputs {
+				if o.Command == h3c.CommandAccessPoints {
+					c.Outputs[i].Raw = strings.Replace(o.Raw, "State                     : Up", tc.state+"\n    Admin state : Up", 1)
+				}
+			}
+			s := h3c.New(h3c.Options{}).Decode(c)
+			if r := s.AccessPoints.Facts[0].Radios[0]; r.Up != tc.up || r.StateUnknown != tc.unknown || r.Measured() != tc.up {
+				t.Fatalf("operational state: %+v", r)
+			}
+		})
+	}
+}

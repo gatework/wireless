@@ -113,7 +113,23 @@ func TestRFAndConflictEvidence(t *testing.T) {
 	if text := runQuery("client", "0200-5e10-0001"); !strings.Contains(text, "RSSI -") || !strings.Contains(text, "利用率 -") || !strings.Contains(text, "6G") {
 		t.Fatalf("unmeasured client: %s", text)
 	}
-	if text := runQuery("ap", "LAB-1", "--weak", "20"); strings.Contains(text, "0200-5e10-0001") || !strings.Contains(text, "0200-5e10-0002") || strings.Contains(text, "0200-5e10-0003") {
+	for _, tc := range []struct {
+		weak string
+		want int
+	}{{"10", 0}, {"20", 1}} {
+		var doc struct {
+			Status string
+			Result []json.RawMessage
+		}
+		code, data, _ := labRun(t, home, "ap", "--weak", tc.weak, "--json", "--snapshot", id)
+		if err := json.Unmarshal([]byte(data), &doc); err != nil || code != cli.ExitIncomplete || doc.Status != "partial" || doc.Result == nil || len(doc.Result) != tc.want {
+			t.Fatalf("ap --weak %s: %s", tc.weak, data)
+		}
+	}
+	if code, _, _ := labRun(t, home, "ap", "--weak", "-1", "--snapshot", id); code != cli.ExitError {
+		t.Fatalf("negative RSSI threshold accepted: %d", code)
+	}
+	if code, text, _ := labRun(t, home, "ap", "LAB-1", "--weak", "20", "--snapshot", id); code != cli.ExitIncomplete || strings.Contains(text, "0200-5e10-0001") || !strings.Contains(text, "0200-5e10-0002") || strings.Contains(text, "0200-5e10-0003") {
 		t.Fatalf("weak filter: %s", text)
 	}
 	if text := runQuery("conflicts", "--days", "7"); !strings.Contains(text, "192.0.2.11") {

@@ -94,3 +94,78 @@ func TestRecoveryAfterMissingPoll(t *testing.T) {
 		})
 	}
 }
+
+func TestReturnRequiresOriginalControllerAndAP(t *testing.T) {
+	t.Parallel()
+	start := sight(0, "ac1", "lobby", 1, 30, time.Hour)
+	middle := sight(1, "ac2", "lobby", 1, 30, time.Hour)
+	start.DeviceKey, start.SSID, start.APID = "key1", "staff", 1
+	middle.DeviceKey, middle.SSID, middle.APID = "key2", "staff", 1
+	for _, tc := range []struct {
+		name   string
+		device string
+		apID   int
+		bounce bool
+	}{
+		{"same", "key1", 1, true},
+		{"new AP", "key1", 2, false},
+		{"new controller", "new", 1, false},
+	} {
+		last := start
+		last.At, last.DeviceKey, last.APID = start.At.Add(2*time.Minute), tc.device, tc.apID
+		p := roam.DefaultParams()
+		p.Burst, p.BurstAPs = 2, 2
+		got := p.Analyze([]roam.Observation{start, middle, last})
+		if len(got.Events) != 2 || (got.PingPong != nil) != tc.bounce {
+			t.Errorf("%s: moves=%d ping-pong=%+v", tc.name, len(got.Events), got.PingPong)
+		}
+	}
+}
+
+func TestUnknownStationOrTimeCannotEstablishMoves(t *testing.T) {
+	t.Parallel()
+	p := roam.DefaultParams()
+	first, next := sight(0, "ac1", "A", 1, 30, 0), sight(1, "ac1", "B", 1, 30, 0)
+	for _, tc := range []struct {
+		name   string
+		change func(*roam.Observation)
+	}{
+		{"missing MAC", func(o *roam.Observation) { o.MAC = [6]byte{} }},
+		{"missing time", func(o *roam.Observation) {
+			if o.AP == "A" {
+				o.At = time.Time{}
+			}
+			o.Start = true
+		}},
+	} {
+		a, b := first, next
+		tc.change(&a)
+		tc.change(&b)
+		if tr := p.Analyze([]roam.Observation{a, b}); len(tr.Events) > 0 || !tr.Insufficient {
+			t.Errorf("%s: %+v", tc.name, tr)
+		}
+	}
+}
+
+func TestSimultaneousConflictingSamplesBreakContinuity(t *testing.T) {
+	t.Parallel()
+	p := roam.DefaultParams()
+	a, b := sight(0, "ac1", "A", 1, 30, time.Hour), sight(1, "ac1", "B", 1, 30, time.Hour)
+	b.Radio = 1
+	for _, tc := range []struct {
+		name   string
+		change func(*roam.Observation)
+	}{
+		{"radio", func(o *roam.Observation) { o.Radio = 2 }},
+		{"partial", func(o *roam.Observation) { o.Incomplete = true }},
+		{"time basis", func(o *roam.Observation) { o.Start = true }},
+	} {
+		c := b
+		tc.change(&c)
+		for _, obs := range [][]roam.Observation{{a, b, c}, {a, c, b}} {
+			if tr := p.Analyze(obs); !tr.Insufficient || len(tr.Events) > 0 {
+				t.Errorf("%s: %+v", tc.name, tr)
+			}
+		}
+	}
+}

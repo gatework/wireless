@@ -38,6 +38,9 @@ func ParseQuery(text string) (Query, error) {
 		return q, nil
 	}
 	if prefix, err := netip.ParsePrefix(text); err == nil {
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
 		q.prefix = prefix.Masked()
 		return q, nil
 	}
@@ -79,7 +82,7 @@ func (q Query) MatchMAC(m MAC) bool {
 
 // MatchClient reports whether the query identifies an associated station.
 func (q Query) MatchClient(c Client) bool {
-	return q.MatchMAC(c.MAC) || q.matchAddresses(c.IPv4, c.IPv6) || q.MatchName(c.Username)
+	return q.matchClientAddress(&c) || q.MatchName(c.Username)
 }
 
 // MatchAddr reports whether a is the queried address or inside the subnet.
@@ -87,6 +90,7 @@ func (q Query) MatchAddr(a netip.Addr) bool {
 	if !a.IsValid() {
 		return false
 	}
+	a = a.Unmap()
 	if q.addr.IsValid() {
 		return a == q.addr
 	}
@@ -105,9 +109,20 @@ func (q Query) MatchName(name string) bool {
 
 // MatchSession reports whether the query identifies an authentication record.
 func (q Query) MatchSession(a *AuthSession) bool {
-	return q.MatchMAC(a.MAC) || q.matchAddresses(a.IPv4, a.IPv6) || q.MatchName(a.Username)
+	return q.matchSessionAddress(a) || q.MatchName(a.Username)
 }
 
-func (q Query) matchAddresses(v4, v6 netip.Addr) bool {
-	return q.MatchAddr(AssociationAddress(v4, 32)) || q.MatchAddr(AssociationAddress(v6, 128))
+func (q Query) matchClientAddress(c *Client) bool {
+	return q.MatchMAC(c.MAC) || q.matchIP(c.IPv4, c.IPv4State, 32) || q.matchIP(c.IPv6, c.IPv6State, 128)
+}
+
+func (q Query) matchSessionAddress(a *AuthSession) bool {
+	return q.MatchMAC(a.MAC) || q.matchIP(a.IPv4, a.IPv4State, 32) || q.matchIP(a.IPv6, a.IPv6State, 128)
+}
+
+func (q Query) matchIP(addr netip.Addr, state AddressState, bits int) bool {
+	if !q.addr.IsValid() && !q.prefix.IsValid() {
+		return false
+	}
+	return (state == "" || state == AddressPresent) && q.MatchAddr(AssociationAddress(addr, bits))
 }

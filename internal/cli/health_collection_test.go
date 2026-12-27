@@ -101,3 +101,68 @@ func TestCollectedHealthInspectionRoundTrip(t *testing.T) {
 		t.Fatalf("reassessment lost the object or its witness: %+v", actual)
 	}
 }
+
+func TestCollectedEchoRecoveryRequiresMeasuredCounters(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	path, err := environment.Path((bootstrap.Env{Home: l.home}).DataRoot(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const requests = "Echo requests                 : 10000"
+	const losses = "Lost echo responses           : 300"
+	collect := func(req, lost string, exit int) []assess.Observation {
+		t.Helper()
+		steps := fullSweep(t)
+		repl := strings.NewReplacer(requests, req, losses, lost)
+		for i := range steps {
+			steps[i].Send = repl.Replace(steps[i].Send)
+		}
+		doc := decode[health.Report](t, l.run(exit, [][]step{steps}, "health", "--collect", "--all"))
+		ref := environment.CollectionRef{Environment: "lab", Module: "wireless", ID: doc.Result.CollectionID}
+		rows, err := environment.Outcomes(t.Context(), path, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = slices.DeleteFunc(rows, func(row assess.Observation) bool { return row.Rule != string(health.RuleAPEchoLoss) })
+		if len(rows) != 1 || rows[0].ObservationID == "" || rows[0].ObservedAt.IsZero() || rows[0].Policy == "" {
+			t.Fatalf("missing echo witness: %+v", rows)
+		}
+		return rows
+	}
+	before := collect(requests, losses, cli.ExitOK)
+	if before[0].Status != "fail" {
+		t.Fatal("missing initial echo failure")
+	}
+	const zero = "Lost echo responses : 0"
+	for _, tc := range []struct{ name, req, lost string }{
+		{"zero", requests, zero},
+		{"lost missing", requests, ""},
+		{"requests missing", "", zero},
+		{"unknown", requests, "Lost echo responses : N/A"},
+		{"negative", requests, "Lost echo responses : -1"},
+		{"impossible", requests, "Lost echo responses : 10001"},
+		{"short sample", "Echo requests : 10", zero},
+		{"conflict", requests, losses + "\n" + zero},
+		{"malformed", requests, "Lost echo responses : 0oops"},
+	} {
+		exit, want := cli.ExitIncomplete, "incomparable"
+		if tc.name == "zero" {
+			exit, want = cli.ExitOK, "resolved"
+		}
+		after := collect(tc.req, tc.lost, exit)
+		if !after[0].ObservedAt.After(before[0].ObservedAt) || after[0].ObservationID == before[0].ObservationID ||
+			after[0].Policy != before[0].Policy {
+			t.Fatalf("%s did not preserve comparable receipt metadata", tc.name)
+		}
+		changes := assess.Compare(before, after)
+		if len(changes) == 0 {
+			t.Fatalf("%s: missing comparison", tc.name)
+		}
+		for _, change := range changes {
+			if change.State != want {
+				t.Errorf("%s: got %s want %s", tc.name, change.State, want)
+			}
+		}
+	}
+}

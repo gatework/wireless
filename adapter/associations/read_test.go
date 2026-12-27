@@ -144,3 +144,49 @@ func TestReplayPinsAssociationAndInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPrivateStationRequiresFreshClientReceipt(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	at := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"drifted", 0},
+		{"partial", 0},
+		{"unrelated_failure", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := observed(t, "one", d, "west", at)
+			switch tc.name {
+			case "drifted":
+				m.Receipt.Failure = failure.CodeDrifted
+			case "partial":
+				m.Receipt.Dimensions[0].Status = evidence.StatusPartial
+			case "unrelated_failure":
+				m.Receipt.Failure = failure.CodeTimeout
+				m.Receipt.Dimensions = append(m.Receipt.Dimensions, cache.DimensionReceipt{
+					Dimension: wireless.DimensionConfiguration, Status: evidence.StatusFailed, Source: cache.SourceUnavailable,
+				})
+			}
+			root := t.TempDir()
+			run := environment.Collection{ID: "one", Module: "wireless", Started: at, Finished: at, Devices: []environment.Member{m}}
+			if err := environment.Publish(t.Context(), root, "test", run); err != nil {
+				t.Fatal(err)
+			}
+			path, err := environment.Path(root, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := associations.Read(t.Context(), path, run.ID, "192.0.2.10", device.Selector{})
+			if err != nil || len(r.Candidates) != 1 {
+				t.Fatalf("candidates=%d err=%v", len(r.Candidates), err)
+			}
+			if got := len(r.Candidates[0].Stations); got != tc.want {
+				t.Fatalf("got %d stations, want %d", got, tc.want)
+			}
+		})
+	}
+}

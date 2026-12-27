@@ -17,6 +17,7 @@ import (
 	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/controller"
 )
 
 // Mode selects how queries use the cache.
@@ -161,9 +162,22 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	var captures []capture.Capture
 	f := Freshness{Mode: r.Policy.Mode, Controllers: []ControllerFreshness{}}
 	consume := func(group ops.Refreshed) error {
-		captures = append(captures, group.Captures...)
+		// A cache entry may have the intended device key but carry an
+		// explicit mismatch for the session that supplied the replies.
+		rejected := make(map[netip.Addr]bool)
 		for _, fr := range group.Freshness {
+			if fr.Receipt != nil && controller.ReceiptFailure(*fr.Receipt) == failure.CodeDrifted {
+				rejected[fr.Device.Mgmt] = true
+				receipt := fr.Receipt.Clone()
+				receipt.Failure = failure.CodeDrifted
+				fr.Receipt, fr.Failure = &receipt, receipt.Failure
+			}
 			f.Controllers = append(f.Controllers, controllerFreshness(fr))
+		}
+		for _, c := range group.Captures {
+			if !rejected[c.Host] {
+				captures = append(captures, c)
+			}
 		}
 		return nil
 	}

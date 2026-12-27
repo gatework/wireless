@@ -63,7 +63,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagIP         = "IP 或网段"
 	flagDays       = "只看最近 N 天（0 表示全部）"
 	flagSave       = "将执行成功后保存配置的步骤纳入计划"
-	flagWeak       = "在 AP 详情中列出 RSSI 低于该值的终端，0 表示全部"
+	flagWeak       = "仅列出有弱信号终端的 AP，详情仅列出正值 RSSI 低于该值的终端，0 表示全部"
 	flagLimit      = "文本列表最多显示的条数，0 表示全部；ap 列表显式指定时也限制 JSON 结果"
 	flagSince      = "本地漫游采样的回看时长，如 1h、24h"
 	flagInterval   = "终端采样间隔，最短 30s，默认取设置中的 watch.interval"
@@ -177,8 +177,8 @@ const (
 	msgStatsTitle        = "统计\n"
 	msgSSIDTitle         = "\nSSID 分布\n"
 	msgHealthDetailHint  = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
-	msgHealthNone        = "未发现问题（%d 条规则运行，%d 条跳过）\n"
-	msgHealthSkipped     = "\n跳过的规则（证据不完整）：%s\n"
+	msgHealthNone        = "可评估范围内未发现问题（%d 条规则运行，%d 条证据不完整）\n"
+	msgHealthSkipped     = "\n证据不完整的规则：%s\n"
 )
 
 // outcomeWords name execution results.

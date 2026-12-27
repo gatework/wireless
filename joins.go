@@ -30,8 +30,8 @@ func buildJoins(s *Snapshot) snapshotJoins {
 		if c.OldMAC != c.NewMAC && !c.OldMAC.IsZero() {
 			j.byMAC[c.OldMAC] = append(j.byMAC[c.OldMAC], i)
 		}
-		if c.IP.IsValid() {
-			j.byIP[c.IP] = append(j.byIP[c.IP], i)
+		if ip := AssociationAddress(c.IP, 32); ip.IsValid() {
+			j.byIP[ip] = append(j.byIP[ip], i)
 		}
 	}
 	if len(s.BSS.Facts) > 0 {
@@ -81,7 +81,11 @@ func (j snapshotJoins) template(cfg *Configuration, c *Client) (ServiceTemplate,
 }
 
 func (j snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
-	mac, ip := j.byMAC[c.MAC], j.byIP[c.IPv4]
+	mac := j.byMAC[c.MAC]
+	var ip []int
+	if len(j.byIP) != 0 && c.IPv4Status() == AddressPresent {
+		ip = j.byIP[c.IPv4.Unmap()]
+	}
 	if len(mac)+len(ip) == 0 {
 		return nil
 	}
@@ -157,13 +161,30 @@ func (ix *Index) FindAPs(q Query) []APDetail {
 // ClientsOn iterates stations of one controller without materializing
 // unrelated controllers' views.
 func (ix *Index) ClientsOn(host string) iter.Seq[ClientView] {
+	return ix.viewsOn(&host, ix.clientView)
+}
+
+// Associations iterates serving radio views on all controllers without
+// joining authentication, configuration or conflict history.
+func (ix *Index) Associations() iter.Seq[ClientView] {
+	return ix.viewsOn(nil, ix.associationView)
+}
+
+// AssociationsOn iterates only the controller, station and serving radio
+// evidence (AP, APConflict, Radio and RadioLoad) for one controller.
+// Use ClientsOn for authentication, policy and conflict history.
+func (ix *Index) AssociationsOn(host string) iter.Seq[ClientView] {
+	return ix.viewsOn(&host, ix.associationView)
+}
+
+func (ix *Index) viewsOn(host *string, view func(int, *Client) ClientView) iter.Seq[ClientView] {
 	return func(yield func(ClientView) bool) {
 		for i, s := range ix.snapshots {
-			if s.Controller.Host != host {
+			if host != nil && s.Controller.Host != *host {
 				continue
 			}
 			for j := range s.Clients.Facts {
-				if !yield(ix.clientView(i, &s.Clients.Facts[j])) {
+				if !yield(view(i, &s.Clients.Facts[j])) {
 					return
 				}
 			}
@@ -179,6 +200,36 @@ func (ix *Index) IPv4Owners(addr netip.Addr) iter.Seq2[Controller, *Client] {
 			if !yield(ix.snapshots[a.snapshot].Controller, a.client) {
 				return
 			}
+		}
+	}
+}
+
+// A full MAC has no additional name or address interpretation. Consult
+// station and conflict indexes while still matching AP MACs and BSSIDs.
+func (ix *Index) findMAC(q Query, r *Result) {
+	for i, s := range ix.snapshots {
+		k := stationKey{i, q.mac}
+		rows := ix.stations[k]
+		var attached *AuthSession
+		if rows.client != nil {
+			v := ix.clientView(i, rows.client)
+			r.Clients = append(r.Clients, v)
+			attached, _ = v.Session()
+			for _, c := range rows.duplicates {
+				r.Clients = append(r.Clients, ix.clientView(i, c))
+			}
+		}
+		for _, a := range rows.sessions {
+			if a != attached {
+				r.Sessions = append(r.Sessions, SessionView{Controller: s.Controller, Session: a})
+			}
+		}
+		r.APs = append(r.APs, ix.matchAPs(i, q)...)
+		for _, j := range ix.joins[i].byMAC[q.mac] {
+			r.Conflicts = append(r.Conflicts, ConflictView{Controller: s.Controller, Conflict: s.Conflicts.Facts[j]})
+		}
+		for _, b := range ix.blocked[k] {
+			r.Blocked = append(r.Blocked, BlockedView{Controller: s.Controller, Entry: b})
 		}
 	}
 }
@@ -209,17 +260,7 @@ func (a AccessMethod) Authenticator() (AuthKind, bool) {
 // MatchingSessions excludes sessions from other authenticators and known
 // conflicting association contexts. Sessions retains all same-MAC evidence.
 func (v *ClientView) MatchingSessions() []*AuthSession {
-	kind, required := v.Access.Authenticator()
-	if !required && v.Access != AccessUnknown {
-		return nil
-	}
-	var matches []*AuthSession
-	for _, a := range v.Sessions {
-		if a != nil && (!required || a.Kind == kind) && sameAssociation(v.Client, a) {
-			matches = append(matches, a)
-		}
-	}
-	return matches
+	return slices.Collect(v.matchingSessions())
 }
 
 // SessionStatus records the result of joining same-MAC evidence.
@@ -245,24 +286,40 @@ func (v *ClientView) Authorization() (*AuthSession, SessionStatus) {
 	if v.SessionStatus != "" && v.SessionStatus != SessionUnique {
 		return nil, v.SessionStatus
 	}
-	matches := v.MatchingSessions()
-	switch len(matches) {
-	case 0:
-		if len(v.Sessions) != 0 {
-			return nil, SessionConflict
-		}
+	if len(v.Sessions) == 0 {
 		return nil, SessionAbsent
-	case 1:
-		return matches[0], SessionUnique
-	default:
-		return nil, SessionAmbiguous
 	}
+	var match *AuthSession
+	for a := range v.matchingSessions() {
+		if match != nil {
+			return nil, SessionAmbiguous
+		}
+		match = a
+	}
+	if match == nil {
+		return nil, SessionConflict
+	}
+	return match, SessionUnique
 }
 
 // Session returns the session for this association only if unambiguous.
 func (v *ClientView) Session() (*AuthSession, bool) {
 	a, status := v.Authorization()
 	return a, status == SessionUnique
+}
+
+func (v *ClientView) matchingSessions() iter.Seq[*AuthSession] {
+	return func(yield func(*AuthSession) bool) {
+		kind, required := v.Access.Authenticator()
+		if !required && v.Access != AccessUnknown {
+			return
+		}
+		for _, a := range v.Sessions {
+			if a != nil && (!required || a.Kind == kind) && sameAssociation(v.Client, a) && !yield(a) {
+				return
+			}
+		}
+	}
 }
 
 func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {

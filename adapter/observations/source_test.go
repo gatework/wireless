@@ -38,3 +38,71 @@ func TestSourceRejectsIdentityMismatchAtEveryLevel(t *testing.T) {
 		*field = before
 	}
 }
+
+func TestDecodedSourceRequiresExactWitness(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	for _, name := range []string{"exact", "duplicate", "command", "digest", "output", "time", "mismatch", "foreign_device", "foreign_run", "partial", "reused"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := member(d, epoch, wireless.DimensionClients)
+			cmd := m.Receipt.Dimensions[0].Commands[0]
+			tab := evidence.Observation[wireless.Client]{Dimension: wireless.DimensionClients, Status: evidence.StatusComplete,
+				ObservedAt: epoch, Sources: []evidence.SourceRef{{Command: cmd.Command, Digest: cmd.Digest}}}
+			var want string
+			switch name {
+			case "exact":
+				want = environment.ObservationID("one", m.Receipt.DeviceKey(), 0)
+			case "duplicate":
+				m.Capture.Outputs = append(m.Capture.Outputs, m.Capture.Outputs[0])
+			case "command":
+				tab.Sources[0].Command = h3c.CommandDot1X
+			case "digest":
+				tab.Sources[0].Digest = evidence.DigestString("different")
+			case "output":
+				m.Capture.Outputs[0].Raw = "different"
+			case "time":
+				tab.ObservedAt = epoch.Add(time.Second)
+			case "mismatch":
+				m.Capture.Outputs[0].Identity = cache.IdentityMismatch
+			case "foreign_device":
+				m.Capture.Host = netip.MustParseAddr("192.0.2.2")
+			case "foreign_run":
+				m.Capture.Outputs[0].CollectionID = "other"
+			case "partial":
+				tab.Status = evidence.StatusPartial
+			case "reused":
+				m.Receipt.Dimensions[0].Source = cache.SourceReused
+			}
+			if got := observations.DecodedSource(&m, "one", tab); got != want {
+				t.Fatalf("witness=%q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestSkippedMeasurementWitnessCannotBecomeEvidence(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	const table = wireless.DimensionClients
+	m := member(d, epoch, table)
+	const id = "poll"
+	want := environment.ObservationID(id, m.Receipt.DeviceKey(), 0)
+	if observations.PartialSource(&m, id, table) != "" {
+		t.Fatal("complete row was classified as an incomplete observation")
+	}
+	dim := &m.Receipt.Dimensions[0]
+	dim.Status = evidence.StatusPartial
+	if observations.Source(&m, id, table) != "" || observations.PartialSource(&m, id, table) != want {
+		t.Fatal("partial command must remain traceable without proving recovery")
+	}
+	dim.Commands[0].Identity = cache.IdentityMismatch
+	if observations.PartialSource(&m, id, table) != "" {
+		t.Fatal("foreign command was used as a witness")
+	}
+	dim.Commands[0].Identity = m.Capture.Outputs[0].Identity
+	m.Capture.Outputs[0].Raw = "altered"
+	if observations.PartialSource(&m, id, table) != "" {
+		t.Fatal("altered command was used as a witness")
+	}
+}

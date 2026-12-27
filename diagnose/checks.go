@@ -18,11 +18,19 @@ func checkAssociation(_ *Diagnoser, s *subject) []Finding {
 		out = append(out, newFinding(LayerAssociation, LevelInfo, CodeRoam, v.Client.Roam))
 	}
 	if len(v.Elsewhere) > 0 {
-		labels := make([]string, len(v.Elsewhere))
-		for i, c := range v.Elsewhere {
-			labels[i] = c.Label()
+		labels := make([]string, 0, len(v.Elsewhere))
+		for _, c := range v.Elsewhere {
+			other, _ := s.index.Snapshot(c.Host)
+			if c.Host != v.Controller.Host && s.comparableClients(other) {
+				labels = append(labels, c.Label())
+			}
 		}
-		out = append(out, newFinding(LayerAssociation, LevelWarn, CodeElsewhere, strings.Join(labels, ", ")))
+		if len(labels) != len(v.Elsewhere) {
+			s.missing(wireless.DimensionClients)
+		}
+		if len(labels) > 0 {
+			out = append(out, newFinding(LayerAssociation, LevelWarn, CodeElsewhere, strings.Join(labels, ", ")))
+		}
 	}
 	if v.Client.MAC.LocallyAdministered() {
 		switch v.Access {
@@ -60,7 +68,7 @@ func checkPHY(_ *Diagnoser, s *subject) []Finding {
 		out = append(out, newFinding(LayerRadio, LevelWarn, CodeLegacyPHY, v.Client.Mode))
 	}
 	if v.Band() == wireless.Band2G4 && v.AP != nil && slices.ContainsFunc(v.AP.Radios, func(r wireless.Radio) bool {
-		return r.Up && r.Band() == wireless.Band5G
+		return r.Up && !r.StateUnknown && r.Band() == wireless.Band5G
 	}) {
 		out = append(out, newFinding(LayerRadio, LevelInfo, CodeBand24))
 	}
@@ -128,9 +136,15 @@ func checkAddress(d *Diagnoser, s *subject) []Finding {
 	}
 	var others []string
 	for ctrl, other := range s.index.IPv4Owners(c.IPv4) {
-		if other.MAC != c.MAC {
-			others = append(others, other.MAC.H3C()+"@"+ctrl.Label())
+		if other.MAC == c.MAC {
+			continue
 		}
+		source, _ := s.index.ClientSnapshot(other)
+		if other.IPv4Status() != wireless.AddressPresent || !s.comparableClients(source) {
+			s.missing(wireless.DimensionClients)
+			continue
+		}
+		others = append(others, other.MAC.H3C()+"@"+ctrl.Label())
 	}
 	if len(others) == 0 {
 		return nil
@@ -138,13 +152,39 @@ func checkAddress(d *Diagnoser, s *subject) []Finding {
 	return []Finding{newFinding(LayerAddress, LevelWarn, CodeDuplicateIP, c.IPv4, strings.Join(others, ", "))}
 }
 
+// A stale association describes history, not simultaneous use of an
+// address. Compare both client tables against the same local observation.
+func (s *subject) comparableClients(other *wireless.Snapshot) bool {
+	if s.snapshot == nil || !s.snapshot.Clients.Status.Complete() {
+		return false
+	}
+	if other == s.snapshot {
+		return true
+	}
+	return other != nil && other.Clients.Status.Complete() && wireless.SessionTimeVerified(s.snapshot.ClientTime(), other.ClientTime())
+}
+
 func checkConflicts(_ *Diagnoser, s *subject) []Finding {
-	conflicts := s.view.Conflicts
-	if len(conflicts) == 0 {
+	if s.snapshot == nil || len(s.view.Conflicts) == 0 {
 		return nil
 	}
-	latest := slices.MaxFunc(conflicts, func(a, b wireless.IPConflict) int { return a.At.Compare(b.At) })
-	return []Finding{newFinding(LayerAddress, LevelWarn, CodeConflicts, len(conflicts), latest.At.Format("2006-01-02 15:04:05"))}
+	asOf := s.snapshot.ConflictTime()
+	var latest time.Time
+	var n int
+	for _, event := range s.view.Conflicts {
+		if !event.IP.IsValid() || event.At.IsZero() || event.At.After(asOf) {
+			s.missing(wireless.DimensionConflicts)
+			continue
+		}
+		n++
+		if event.At.After(latest) {
+			latest = event.At
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return []Finding{newFinding(LayerAddress, LevelWarn, CodeConflicts, n, latest.Format("2006-01-02 15:04:05"))}
 }
 
 func checkBlocked(_ *Diagnoser, s *subject) []Finding {
@@ -158,14 +198,21 @@ func checkBlocked(_ *Diagnoser, s *subject) []Finding {
 func checkAP(d *Diagnoser, s *subject) []Finding {
 	v := s.view
 	ap := v.AP
+	if v.Radio != nil && v.Radio.StateUnknown {
+		s.missing(wireless.DimensionAccessPoints)
+	}
 	if ap == nil {
+		if v.APConflict || v.Client.APName == "" {
+			s.missing(wireless.DimensionAccessPoints)
+			return nil
+		}
 		if s.complete(wireless.DimensionAccessPoints) {
 			return []Finding{newFinding(LayerAP, LevelInfo, CodeAPUnknown, v.Client.APName)}
 		}
 		return nil
 	}
 	var out []Finding
-	if loss := ap.EchoLoss(); loss > d.t.EchoLoss {
+	if loss, measured := ap.EchoSample(); measured && loss > d.t.EchoLoss {
 		out = append(out, newFinding(LayerAP, LevelWarn, CodeEchoLoss, ap.Name, loss*100))
 	}
 	if ap.Uptime > 0 && ap.Uptime < d.t.RecentReboot {
@@ -176,7 +223,7 @@ func checkAP(d *Diagnoser, s *subject) []Finding {
 
 // complete reports whether the station's controller observed dim fully.
 func (s *subject) complete(dim evidence.Dimension) bool {
-	return s.snapshot != nil && s.snapshot.Coverage().Status(dim) == evidence.StatusComplete
+	return s.snapshot != nil && s.coverage.Status(dim) == evidence.StatusComplete
 }
 
 func sessionDimension(k wireless.AuthKind) evidence.Dimension {

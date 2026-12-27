@@ -191,27 +191,32 @@ func ssidStats(ix *wireless.Index) []ssidSummary {
 // healthReport is one controller's assessment.
 type healthReport = health.ControllerReport
 
-// ruleCounts returns how many rule runs happened and which rules were
-// skipped on which controller for incomplete evidence.
+// A rule may both run and have incomplete coverage. A rule skipped
+// solely for insufficient optional roaming history is exempt, including
+// the first sweep before there is a track to compare.
 func ruleCounts(reports []healthReport) (int, []string) {
 	ran := 0
-	var skipped []string
+	var gaps []string
 	for _, r := range reports {
 		for _, o := range r.Assessment.Rules {
 			switch o.State {
 			case assess.RuleRan:
 				ran++
-			case assess.RuleSkipped, assess.RuleFailed:
-				// No roaming history is a choice, not missing evidence.
-				if o.State == assess.RuleSkipped && slices.Equal(o.Missing, []evidence.Dimension{health.DimensionRoaming}) {
+				if len(o.Missing) == 0 {
 					continue
 				}
-				skipped = append(skipped, r.Controller.Name+":"+string(o.Rule))
+			case assess.RuleSkipped:
+				if slices.Equal(o.Missing, []evidence.Dimension{health.DimensionRoaming}) {
+					continue
+				}
+			case assess.RuleFailed:
 			case assess.RuleDisabled:
+				continue
 			}
+			gaps = append(gaps, r.Controller.Name+":"+string(o.Rule))
 		}
 	}
-	return ran, skipped
+	return ran, gaps
 }
 
 func actualText(v any) string {

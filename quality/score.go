@@ -115,18 +115,29 @@ type Score struct {
 // Assess scores a link. A link whose RSSI is unknown is not scored.
 func (p Profile) Assess(in Input) Score {
 	factors := make(map[Factor]float64)
-	total, grade := p.rate(in, factors)
+	total, grade, cause := p.assess(in, factors)
 	if grade == GradeUnknown {
 		return Score{Factors: map[Factor]int{}}
 	}
-	out := Score{Total: total, Grade: grade, Factors: make(map[Factor]int, len(factors))}
+	out := Score{Total: total, Grade: grade, Cause: cause, Factors: make(map[Factor]int, len(factors))}
 	for f, s := range factors {
 		out.Factors[f] = int(math.Round(s))
 	}
-	if grade != GradeExcellent {
-		out.Cause = p.cause(in, factors)
-	}
 	return out
+}
+
+// Classify returns the same total, grade and cause as Assess without allocating
+// a factor breakdown for each station in a fleet.
+func (p Profile) Classify(in Input) (int, Grade, Cause) {
+	return p.assess(in, make(map[Factor]float64))
+}
+
+func (p Profile) assess(in Input, factors map[Factor]float64) (int, Grade, Cause) {
+	total, grade := p.rate(in, factors)
+	if grade == GradeUnknown || grade == GradeExcellent {
+		return total, grade, CauseNone
+	}
+	return total, grade, p.cause(in, factors)
 }
 
 // Rating returns the same total and grade as Assess without constructing
@@ -152,7 +163,9 @@ func (p Profile) rate(in Input, factors map[Factor]float64) (int, Grade) {
 	// Accumulate in report order so rounding is independent of map order.
 	add(FactorSignal, p.Signal.Score(float64(in.RSSI)))
 	if in.Rate > 0 && in.MaxRate > 0 {
-		add(FactorEfficiency, p.Efficiency.Score(in.Rate/in.MaxRate))
+		if efficiency := in.Rate / in.MaxRate; efficiency > 0 && finite(efficiency) {
+			add(FactorEfficiency, p.Efficiency.Score(efficiency))
+		}
 	}
 	if in.UsageKnown && in.Usage >= 0 && in.Usage <= 100 {
 		add(FactorAirtime, p.Airtime.Score(float64(in.Usage)))

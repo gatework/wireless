@@ -16,6 +16,8 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store/environment"
+
+	"github.com/gatework/wireless/controller"
 )
 
 type reference struct{ id, key string }
@@ -173,9 +175,9 @@ func replayCurrent(ctx context.Context, path string, ref environment.CollectionR
 		return v.Member, nil
 	}
 	for _, state := range states {
-		id := state.AttemptID
-		if state.Status.Complete() && !state.Fallback && state.CollectionID != "" {
-			id = state.CollectionID
+		id, err := currentSource(state, load)
+		if err != nil {
+			return Latest{}, err
 		}
 		m, err := load(id)
 		if err != nil {
@@ -185,24 +187,59 @@ func replayCurrent(ctx context.Context, path string, ref environment.CollectionR
 			return Latest{}, err
 		}
 		// A late publication can carry an older sample and a new controller
-		// failure. Keep the fresher sample but check the attempt independently.
-		if id != state.AttemptID && state.MemberFailure != "" {
+		// failure. Identity mismatches need not have a member failure code.
+		// Keep the fresher sample but check the attempt independently.
+		if id != state.AttemptID {
 			attempt, err := load(state.AttemptID)
 			if err != nil {
 				return Latest{}, err
 			}
-			if attempt.Receipt.Failure != state.MemberFailure {
+			code := attempt.Receipt.Failure
+			if attempt.Receipt.IdentityConflict() {
+				code = failure.CodeDrifted
+			}
+			if code != state.MemberFailure {
 				return Latest{}, failure.New(failure.CodeStorage, "wireless: attempt failure mismatch")
 			}
-			if !siblingFailure(attempt.Receipt) {
-				latest.recordFailure(state.Dimension, state.MemberFailure)
+			if code := controller.ReceiptFailure(attempt.Receipt); code != "" {
+				latest.recordFailure(state.Dimension, code)
 			}
 		}
+	}
+	if len(latest.Receipt.Dimensions) != 0 {
+		latest.Receipt.Identity = cache.ObservationIdentity(latest.Receipt.Dimensions)
 	}
 	return latest, nil
 }
 
+// currentSource separates the most recent attempt from a newer verified
+// observation that arrived out of order.
+func currentSource(state environment.DimensionState, load func(string) (environment.Member, error)) (string, error) {
+	id := state.AttemptID
+	if state.Status.Complete() && !state.Fallback && state.CollectionID != "" {
+		id = state.CollectionID
+	} else if state.MemberFailure == failure.CodeDrifted && state.CollectionID != "" {
+		attempt, err := load(state.AttemptID)
+		if err != nil {
+			return "", err
+		}
+		// A late conflict cannot replace a newer trusted sample. The
+		// attempt remains failed and the newer sample is diagnostic only.
+		for _, d := range attempt.Receipt.Dimensions {
+			if d.Dimension == state.Dimension && d.Status.Complete() &&
+				!d.ObservedAt.IsZero() && d.ObservedAt.Before(state.ObservedAt) {
+				id = state.CollectionID
+			}
+		}
+	}
+	return id, nil
+}
+
 func (latest *Latest) addDimension(state environment.DimensionState, m environment.Member, id string) error {
+	if m.Receipt.IdentityConflict() {
+		latest.recordFailure(state.Dimension, failure.CodeDrifted)
+		return nil
+	}
 	if len(m.Receipt.Dimensions) == 0 && m.Receipt.Failure != "" {
 		latest.recordFailure(state.Dimension, m.Receipt.Failure)
 		return nil
@@ -216,6 +253,10 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 		return failure.New(failure.CodeStorage, "wireless: dimension receipt mismatch")
 	}
 	latest.Receipt.Dimensions = append(latest.Receipt.Dimensions, d)
+	if code := controller.ReceiptFailure(m.Receipt); code != "" {
+		latest.recordFailure(state.Dimension, code)
+		return nil
+	}
 	if d.Source == cache.SourceFallback || d.Source == cache.SourceUnavailable {
 		code := m.Receipt.Failure
 		if code == "" {
@@ -224,8 +265,8 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 		latest.recordFailure(state.Dimension, code)
 		return nil
 	}
-	if code := m.Receipt.Failure; code != "" && (!d.Status.Complete() || !siblingFailure(m.Receipt)) {
-		latest.recordFailure(state.Dimension, code)
+	if !d.Status.Complete() && m.Receipt.Failure != "" {
+		latest.recordFailure(state.Dimension, m.Receipt.Failure)
 	}
 	for _, cmd := range d.Commands {
 		if _, ok := latest.Capture.Output(cmd.Command); ok {
@@ -236,13 +277,4 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 		}
 	}
 	return nil
-}
-
-// An incomplete command set need not invalidate an independently complete
-// table. Never scope away controller-wide identity or integrity failures.
-func siblingFailure(r cache.Receipt) bool {
-	local := []failure.Code{failure.CodeIncomplete, failure.CodeTimeout, failure.CodeRejected, failure.CodeUnsupported, failure.CodeLimit}
-	return slices.Contains(local, r.Failure) && slices.ContainsFunc(r.Dimensions, func(d cache.DimensionReceipt) bool {
-		return !d.Status.Complete() || d.Source == cache.SourceFallback || d.Source == cache.SourceUnavailable
-	})
 }

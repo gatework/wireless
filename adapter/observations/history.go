@@ -50,7 +50,7 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 	}
 	name, err := environment.DatabaseName(h.Path)
 	if err != nil {
-		return err
+		return fmt.Errorf("history: %w", err)
 	}
 	ctx = environment.WithPrivateEnvironment(ctx, name)
 	refs, err := h.references(ctx, start, end)
@@ -68,6 +68,9 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 		}
 		if h.Accept != nil && !h.Accept(m.Device, m.Capture.Prompt) {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("history: %w", err)
 		}
 		if err := visit(ref.id, ref.at, m.Device, m.Capture, m.Receipt); err != nil {
 			return err

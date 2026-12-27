@@ -1,5 +1,7 @@
 # wireless
 
+[无线运维三轮审查与验收](docs/atomic-review.md) · [按控制器、AP、射频和终端查询](docs/mcp-readiness.md)
+
 ## Gatework 目录布局 v3
 
 默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。

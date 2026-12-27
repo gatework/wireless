@@ -54,6 +54,9 @@ func TestProfile_Assess(t *testing.T) {
 			if s.Grade != tc.grade || s.Cause != tc.cause {
 				t.Errorf("score %+v, want grade %s cause %q", s, tc.grade, tc.cause)
 			}
+			if total, grade, cause := p.Classify(in); total != s.Total || grade != s.Grade || cause != s.Cause {
+				t.Errorf("classification = %v %v, detailed score = %+v", grade, cause, s)
+			}
 			if total, grade := p.Rating(in); total != s.Total || grade != s.Grade {
 				t.Errorf("rating = %d %v, detailed score = %+v", total, grade, s)
 			}

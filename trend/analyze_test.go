@@ -329,3 +329,79 @@ func TestTrendResumesAfterMissingPoll(t *testing.T) {
 		t.Fatalf("missing poll should separate the fresh segment: %+v", r)
 	}
 }
+
+func TestCompetingClaimOnReplacedAPBreaksMobility(t *testing.T) {
+	t.Parallel()
+	at := end.Add(-time.Hour)
+	suspect := sample(at.Add(time.Minute), "ac1", "lobby", 30, 10)
+	suspect.Snapshot.AccessPoints.Facts[0].ID = 42
+	for i := range suspect.Snapshot.Clients.Facts {
+		suspect.Snapshot.Clients.Facts[i].APID = 41
+	}
+	other := sample(suspect.Attempt, "ac2", "lobby", 30, 10)
+	for _, group := range []trend.GroupBy{trend.ByAP, trend.BySSID, trend.BySite} {
+		for _, batch := range [][]trend.Sample{{suspect, other}, {other, suspect}} {
+			a := analyzer(t, group)
+			add(t, a, sample(at, "ac1", "lobby", 30, 10))
+			for _, s := range batch {
+				add(t, a, s)
+			}
+			add(t, a, sample(at.Add(2*time.Minute), "ac1", "lobby", 30, 10))
+			r := a.Report(nil)
+			if !slices.Contains(r.Current.Reasons, "ambiguous_ap") || !slices.Contains(r.Current.Reasons, "ambiguous_station") {
+				t.Errorf("%v missed ambiguous claims: %v", group, r.Current.Reasons)
+			}
+			for _, g := range r.Groups {
+				if g.Current.InterAC > 0 || g.Current.PingPong > 0 || g.Current.StationHours != 0 {
+					t.Errorf("%v %s: mobile=%d, ping-pong=%d, hours=%v", group, g.Name, g.Current.InterAC, g.Current.PingPong, g.Current.StationHours)
+				}
+			}
+			r.Current.Reasons[0] = "changed"
+			if slices.Contains(a.Report(nil).Current.Reasons, "changed") {
+				t.Error("report aliases analyzer")
+			}
+		}
+	}
+}
+
+func TestAmbiguousInventoryDoesNotMultiplyMeasurements(t *testing.T) {
+	t.Parallel()
+	for _, paired := range []bool{true, false} {
+		a := analyzer(t, trend.BySite)
+		s := sample(end.Add(-time.Minute), "ac1", "shared", 30, 80)
+		if !paired {
+			s.ClientsAt = time.Time{}
+		}
+		ap := s.Snapshot.AccessPoints.Facts[0]
+		s.Snapshot.AccessPoints.Facts = append(s.Snapshot.AccessPoints.Facts, ap,
+			wireless.AccessPoint{Name: "repeated", Radios: []wireless.Radio{{ID: 1, Up: true, Usage: 82}, {ID: 1, Up: true, Usage: 84}}},
+			wireless.AccessPoint{Name: "distinct", Radios: []wireless.Radio{{ID: 1, Up: true, Usage: 20}}})
+		add(t, a, s)
+		r := a.Report(nil)
+		if len(r.Groups) != 1 || r.Groups[0].Current.Measured != 1 || r.Groups[0].Current.Busy != 0 ||
+			!slices.Contains(r.Current.Reasons, "ambiguous_ap") || !slices.Contains(r.Current.Reasons, "ambiguous_radio") {
+			t.Fatalf("paired %v counted an ambiguous radio: %+v", paired, r)
+		}
+	}
+}
+
+func TestPartialTableCannotSupplyHistory(t *testing.T) {
+	t.Parallel()
+	at := end.Add(-time.Hour)
+	a := analyzer(t, trend.BySite)
+	add(t, a, sample(at, "ac1", "one", 20, 10))
+	partial := sample(at.Add(time.Minute), "ac1", "two", 30, 95)
+	partial.Snapshot.Clients.Status = evidence.StatusPartial
+	partial.Snapshot.AccessPoints.Status = evidence.StatusPartial
+	add(t, a, partial)
+	add(t, a, sample(at.Add(2*time.Minute), "ac1", "three", 20, 10))
+	r := a.Report(nil)
+	if len(r.Groups) != 1 || r.Current.ClientSamples != 2 || r.Current.APSamples != 2 ||
+		!slices.Contains(r.Current.Reasons, "incomplete_clients") || !slices.Contains(r.Current.Reasons, "incomplete_aps") {
+		t.Fatalf("invalid coverage %+v", r.Current)
+	}
+	m := r.Groups[0].Current
+	if m.Measured != 2 || m.Roams != 0 || m.StationHours != 0 || m.Busy != 0 {
+		t.Fatalf("invalid metrics %+v", m)
+	}
+}

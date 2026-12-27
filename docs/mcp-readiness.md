@@ -15,7 +15,7 @@
 
 `netops.locate`、`netops.diagnose` 和 `netops.path` 在完成关联后返回设备内的 AP 关联键。固定批次表与重投影维持独立字段清单。它们不接受名称授权参数。
 
-`watch` 在 MCP 缺省一轮。HTTP 直接返回完成结果，stdio 返回后台作业 ID，通过 `netops_watch_status` 查看进度。命令行 JSON 要显式指定正数 `--rounds`。变更只允许规划、查看、人工交接和获授权的只读复核。保存应答与启动配置核验分开，`startup_verified=false` 且缺启动证据时保留 `needs_review`，不得重发。具体处置见[迁移说明](migration-v2.md)。
+MCP 的 11 个 `*_live` 操作须传非空 `select`，例如 `["id=ac1"]`。终端 MAC 只限定查询对象。请求缺少控制器选择条件会被拒绝。批量采集和巡检留给已授权的运维人员，`watch` 需显式限定范围，在 MCP 缺省一轮。HTTP 直接返回完成结果，stdio 返回后台作业 ID，通过 `netops_watch_status` 查看进度。命令行 JSON 要显式指定正数 `--rounds`。变更只允许规划、查看、人工交接和获授权的只读复核。保存应答与启动配置核验分开，`startup_verified=false` 且缺启动证据时保留 `needs_review`，不得重发。具体处置见[迁移说明](migration-v2.md)。
 
 ## 从批次定位终端
 
@@ -30,17 +30,42 @@
 
 该样例首个终端为 `02:00:5e:10:00:01`，AP ID 为 3，接入 VLAN 为 100，认证授权 VLAN 为 120。终端表的采样时间为 `2025-01-01T00:00:02Z`，802.1X 会话表早两秒。两个 `observation_id` 应分别保留。VLAN 差异提供排查线索，需要结合采样时间与现场策略判断。
 
-统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境，`current`、`collections`、`members`、`model`、`reproject` 和下文的 `refresh` 都要求整个环境的相应权限。本地 Go 调用方使用 `operator.Operations()` 保留完整 CLI 结果，个人 MCP 必须使用 `operator.AssistantOperations()`。模块入口使用下划线工具名，原生操作 ID 使用点号。
+统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境。当前配套服务对批次查询要求环境级读取权限，对 `refresh` 要求环境级采集权限并按清单解析选择器。本地 Go 调用方使用 `operator.Operations()` 保留完整 CLI 结果，个人 MCP 必须使用 `operator.AssistantOperations()`。模块入口使用下划线工具名，原生操作 ID 使用点号。
 
 - `collections` 按完成时间排序，缺失时使用开始时间。翻页将 `next_before` 传给 `before`。批次排序无法说明每条证据的新旧。
 - `members`、`model` 分页从 `offset=0` 起，三个查询均默认 `limit=50`，允许 1–100。批次 ID 与导入快照 ID 分属不同目录。
 - `refresh` 显式选定控制器，例如 `{"select":["id=ac1"]}`，可另传 `exclude` 和 `dimension` 数组。它发起新采集并返回已发布的批次 ID。核对状态及失败成员后再读取。需要允许按年龄复用时使用 `collect`。
 - `model` 必填字符串 `collection_id`、`device_key`。结果含 `observations`、`rows`、`total` 与分页信息。行内 `observation_id`、`observed_at`、`source` 归属该表原始命令。优先核对行来源和时间，成员总体来源可能不同。
 
+## 单步查询与排障
+
+先用 `wireless_current` 看每个维度最近一次尝试和实际证据的来源。当前视图可能包含多个批次。需要复核结论时，依次取 `wireless_collections` 和 `wireless_members` 的标识，固定一对 `collection_id` 和 `device_key`。先检查 `coverage` 各行的 `status`、`gaps` 和采样时间，再读取关注的表。
+
+下列每一行都是同一次 `wireless_model` 查询的增量参数。调用前补入上文两个标识，`AP_KEY` 替换为已返回的 64 位小写十六进制键。
+
+```jsonl
+{"table":"controller"}
+{"table":"aps","ap_state":"Idle"}
+{"table":"clients","mac":"0200-5e10-0001","ip":"192.0.2.10"}
+{"table":"dot1x_sessions","mac":"0200-5e10-0001"}
+{"table":"aps","ap_key":"AP_KEY"}
+{"table":"radios","ap_key":"AP_KEY","radio_id":1,"min_usage_percent":70}
+{"table":"clients","ap_key":"AP_KEY","rssi_below":20}
+{"table":"ip_conflicts","ip":"192.0.2.11"}
+```
+
+- 筛选先取交集，随后分页。`total` 统计已核实的匹配行。使用 `next_actions` 继续，手工翻页须保留所有选择条件和证据标识。筛选后零行只表示没有已确认的匹配，`partial` 时还要报告哪些字段无法判断。
+- `mac` 接受完整非零单播地址。终端、认证会话、阻止列表按终端 MAC 查询，AP 和射频按 AP MAC 查询，BSS 按 BSSID 查询，冲突可匹配任一端。`ip` 只接受单个无区域标识的 IPv4 或 IPv6 地址，适用于终端、认证会话、AP 和冲突。
+- `ap_key` 用于终端、AP、射频、会话和 BSS。在同一控制器内按 AP 名派生，设备更换后可能复用。跨观测关联须核对 AP 编号、时间和身份冲突。`radio_id` 用于这些表中含射频编号的四类记录，单独使用时可命中不同 AP。
+- `ap_state` 仅适用于 `aps`，取 `Run`、`Idle` 或 `unknown`。`min_usage_percent` 仅适用于 `radios`，允许 0 到 100，包含边界，未测值不匹配。`rssi_below` 仅适用于 `clients`，允许 1 到 255，匹配严格低于阈值的正值。H3C 的原始信号读数与 dBm 分开。示例阈值用于初筛，不能直接判定故障。
+- 缺失或错误的筛选条件组合会返回参数错误。状态未知的射频省略 `radio_up`，未测的利用率省略 `usage_percent`，实测零保留。规则跳过、关联有歧义、控制器缺失时都应报告证据缺口，禁止自动发起处置。
+- 只有明确需要新观测且具有采集授权时，先预览范围，再用 `wireless_refresh` 传 `{"select":["id=ac1"],"dimension":["clients","access_points"]}`，保留新批次并重新校验。不要将新旧表拼成一次观测。
+
 ## 模型覆盖
 
 | `table` | 结构与关联条件 |
 | --- | --- |
+| `controller` | 单个 AP 表的 `ap_count` 及 `controller` 统计对象。包含运行、闲置和状态未知的 AP 数量，各射频状态数量，实测数、峰值和可核实的许可余量。整机健康须另查巡检结果 |
 | `clients`（默认） | 终端 MAC、IP、接入方式、VLAN、RSSI、信道和 AP、射频编号 |
 | `aps` | AP 标识、编号、运行状态及可用地址，未识别状态为 `unknown` |
 | `radios` | 同一 AP 表的射频编号、状态、频段、信道和有效利用率。缺少利用率不能当成零 |
@@ -51,16 +76,17 @@
 | `configuration` | 仅含模板、认证域及 AP 数量 |
 | `coverage` | 依次列出终端、802.1X、MAC、AP、BSS、IP 冲突、阻止列表、配置八个维度的状态、可用计数和证据。射频与 AP 共用一次观测 |
 
-在同一控制器内用 `ap_key` 关联 AP，用 `ap_key` 与 `radio_id` 关联射频。按 MAC 匹配会话时还要核对时间和关联位置。模型仅支持 `h3c_wireless` 全表命令。终端定点查询、缺失或重复回执、时间或摘要异常、失败回退证据都不能证明全表完整。重复终端 MAC、重复 AP 名等导致 `ambiguous_identity`。控制器打印时有轻微计数漂移会保留可用行并报告 `decode_warning`。较大偏差停止返回该表。只在结果完整且 `total=0` 时认定采样表为空。
+在同一控制器内用 `ap_key` 关联 AP，用 `ap_key` 与 `radio_id` 关联射频。按 MAC 匹配会话时还要核对时间和关联位置。模型仅支持 `h3c_wireless` 全表命令。终端定点查询、缺失或重复回执、时间或摘要异常、失败回退证据都不能证明全表完整。重复终端 MAC、重复 AP 名等导致 `ambiguous_identity`。控制器打印时有轻微计数漂移会保留可用行并报告 `decode_warning`。较大偏差停止返回该表。只在未筛选、结果完整且 `total=0` 时认定采样表为空。
 
-模型不输出账号、认证域、SSID、AP 名、序列号、自由文本、凭据或命令原文。返回的 IP 和 MAC 仍属于运维数据。BSS、冲突、黑名单、历史漫游和配置没有独立的批次模型表。跨控制器移动及长期变化应结合专用查询和明确时间窗核实。
+模型不输出账号、认证域、SSID、AP 名、序列号、自由文本、凭据或命令原文。返回的 IP 和 MAC 仍属于运维数据。静态黑名单走 `block.list`。配置表只返回计数，历史漫游走 `roam` 或 `timeline`。跨控制器移动及长期变化应结合专用查询和明确时间窗核实。
 
 ## 模型表回归
 
-在模块目录执行 `go test ./operator -run TestModelIndependentEvidenceAndPagination`。该测试用同一批次分别调用开放和绑定的注册表，检查下列六张表及敏感信息过滤。
+在模块目录执行 `go test ./operator -run TestModel`。测试使用合成批次调用本地、个人和绑定环境的注册表，核对表、筛选范围和敏感信息过滤。
 
 | 表 | 关键断言 |
 | --- | --- |
+| `controller` | 2 台 AP，1 台 Run，1 台 Idle，2 个实测射频，峰值 82% |
 | `clients` | 翻页后终端 MAC 改变，客户端 VLAN 独立于授权 VLAN |
 | `aps` | 控制器内的 AP 键与终端关联键一致 |
 | `radios` | 首个射频 ID 为 1 |
