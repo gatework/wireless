@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## v0.21.0（2026-12-26）
+
 - 最低 Go 版本升至 1.27，CI 使用 Go 1.27.x。
 - 发布包仅提供 macOS arm64 和 Linux amd64 版本。
 
