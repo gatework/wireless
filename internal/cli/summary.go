@@ -34,7 +34,7 @@ func (a *app) summaryCommand() *cobra.Command {
 			t := newTable(headSummary...)
 			for _, r := range rows {
 				t.add(r.Controller.Label(), dash(r.Controller.Version), fmt.Sprintf("%d/%d", r.Capacity.Connected, r.Capacity.Total),
-					fmt.Sprintf("%d/%d", r.Capacity.LicensesRemaining, r.Capacity.Licenses), fmt.Sprint(r.Clients),
+					licenseCell(r.Capacity), fmt.Sprint(r.Clients),
 					fmt.Sprint(r.Dot1X), fmt.Sprint(r.MAC), fmt.Sprint(r.RecentConflicts), r.coverageText())
 			}
 			if err := t.render(a.env.Stdout); err != nil {
@@ -50,6 +50,16 @@ func (a *app) summaryCommand() *cobra.Command {
 			return s.render(a.env.Stdout)
 		},
 	}
+}
+
+func licenseCell(capacity wireless.APCapacity) string {
+	if capacity.Licenses <= 0 {
+		return "-"
+	}
+	if capacity.LicensesRemainingUnknown {
+		return fmt.Sprintf("-/%d", capacity.Licenses)
+	}
+	return fmt.Sprintf("%d/%d", capacity.LicensesRemaining, capacity.Licenses)
 }
 
 // controllerSummary is one row of the fleet overview.

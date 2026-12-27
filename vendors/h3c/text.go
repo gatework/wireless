@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/wireless"
@@ -78,18 +79,33 @@ func newRecord(line int) *record {
 	return &record{line: line, values: map[string]string{}, extra: map[string]string{}}
 }
 
-func (r *record) set(table *parse.LabelTable, label, value string) {
+func (r *record) set(sc *parse.Scanner, table *parse.LabelTable, e entry) {
 	r.wrapped.Reset()
-	if key, ok := table.Field(label); ok {
-		r.values[key], r.lastKey, r.lastExtra = value, key, false
+	if key, ok := table.Field(e.label); ok {
+		// Address fields have their own duplicate and provenance checks.
+		// Single-valued fields must agree, including across label aliases.
+		// Keep the empty entry after a conflict so later lines cannot revive it.
+		if previous, seen := r.values[key]; seen && key != "ipv4" && key != "ipv6" {
+			switch {
+			case key == "online":
+				sc.Issue("duplicate_online_time", e.Number)
+				r.values[key] = ""
+			case previous != e.value:
+				sc.Issue("conflicting_field", e.Number, evidence.Field{Key: "field", Value: key})
+				r.values[key] = ""
+			}
+			r.lastKey = ""
+			return
+		}
+		r.values[key], r.lastKey, r.lastExtra = e.value, key, false
 		return
 	}
-	if sensitiveLabel(label) {
+	if sensitiveLabel(e.label) {
 		// A wrapped credential must not extend the preceding public field.
 		r.lastKey = ""
 		return
 	}
-	r.extra[label], r.lastKey, r.lastExtra = value, label, true
+	r.extra[e.label], r.lastKey, r.lastExtra = e.value, e.label, true
 }
 
 // Unrecognized fields can be reported as metadata. Drop credential-bearing

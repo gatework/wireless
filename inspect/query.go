@@ -1,0 +1,97 @@
+package inspect
+
+import (
+	"regexp"
+
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/wireless/health"
+)
+
+var reference = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$")
+
+// ValidateQuery checks an operation name (without the wireless prefix) and
+// its filters before any inventory or collection lookup. Zero Limit means
+// the default page size for Go callers.
+func ValidateQuery(name string, q Query) error {
+	if q.Limit < 0 || q.Limit > 100 || q.Offset < 0 || q.Offset > 2147483647 || q.RadioID < 0 || q.RadioID > 2147483647 {
+		return ErrQuery
+	}
+	for _, s := range []string{q.DeviceKey, q.APKey, q.CollectionID, q.Before, q.After} {
+		if s != "" && !reference.MatchString(s) {
+			return ErrQuery
+		}
+	}
+	if q.Target != "" {
+		if _, err := ExactTarget(q.Target, name == "auth.sessions"); err != nil || len(q.Target) > 64 {
+			return ErrQuery
+		}
+	}
+	if q.Rule != "" {
+		rules, err := catalog()
+		if err != nil {
+			return err
+		}
+		if _, ok := rules[assess.RuleID(q.Rule)]; !ok {
+			return ErrQuery
+		}
+	}
+	if q.Severity != "" {
+		level, err := assess.ParseSeverity(q.Severity)
+		if err != nil || level.String() != q.Severity {
+			return ErrQuery
+		}
+	}
+	return allowedFilters(name, q)
+}
+
+// Construct the accepted subset explicitly. Unused filters must never be
+// echoed in Scope as though the data had actually been filtered.
+func allowedFilters(name string, q Query) error {
+	accepted := Query{Offset: q.Offset, Limit: q.Limit, DeviceKey: q.DeviceKey}
+	switch name {
+	case "controller.list", "assessment.list":
+	case "risk.compare":
+		if q.Before == "" || q.After == "" || q.Before == q.After {
+			return ErrQuery
+		}
+		accepted.Before, accepted.After, accepted.Rule = q.Before, q.After, q.Rule
+	default:
+		if q.CollectionID == "" {
+			return ErrQuery
+		}
+		accepted.CollectionID = q.CollectionID
+		switch name {
+		case "controller.get":
+			if q.DeviceKey == "" {
+				return ErrQuery
+			}
+		case "ap.list":
+		case "ap.get":
+			if q.APKey == "" || q.DeviceKey == "" {
+				return ErrQuery
+			}
+			accepted.APKey = q.APKey
+		case "client.list":
+			accepted.Target, accepted.Weak = q.Target, q.Weak
+			accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
+		case "radio.list", "bss.list":
+			accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
+		case "client.associations", "client.diagnose", "auth.sessions":
+			if name != "auth.sessions" && q.Target == "" {
+				return ErrQuery
+			}
+			accepted.Target = q.Target
+		case "risk.list":
+			if q.APKey != "" && q.Rule != "" && !health.AppliesToAP(assess.RuleID(q.Rule)) {
+				return ErrQuery
+			}
+			accepted.APKey, accepted.Rule, accepted.Severity = q.APKey, q.Rule, q.Severity
+		default:
+			return ErrQuery
+		}
+	}
+	if accepted != q {
+		return ErrQuery
+	}
+	return nil
+}

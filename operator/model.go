@@ -12,6 +12,7 @@ import (
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/controller"
+	"github.com/gatework/wireless/inspect"
 )
 
 func modelOperation(s scope) op.Operation {
@@ -127,7 +128,7 @@ func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, 
 		if d.Dimension != dim {
 			continue
 		}
-		if source != "" || !d.MatchesCommand(commands[0]) {
+		if req.Member.Receipt.Identity == cache.IdentityMismatch || source != "" || !d.MatchesCommand(commands[0]) || d.Identity == cache.IdentityMismatch || d.Commands[0].Identity == cache.IdentityMismatch {
 			row.Status = evidence.StatusFailed
 			return nil, row, []string{"invalid_dimension_receipt"}, nil
 		}
@@ -137,7 +138,7 @@ func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, 
 		return nil, row, []string{"dimension_not_requested"}, nil
 	}
 	c, refs, gaps := req.Select(commands)
-	if len(gaps) > 0 || len(refs) != 1 || len(c.Outputs) != 1 {
+	if len(gaps) > 0 || len(refs) != 1 || len(c.Outputs) != 1 || c.Outputs[0].Identity == cache.IdentityMismatch {
 		if row.Status.Complete() {
 			row.Status = evidence.StatusFailed
 		}
@@ -173,49 +174,63 @@ func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, 
 
 // APKey correlates an AP label within the same controller identity across projections.
 func APKey(device, name string) string {
-	if name == "" {
-		return ""
+	return inspect.APKey(device, name)
+}
+
+// The table is fully validated by decodeTable. Count skipped rows without
+// hashing AP labels or allocating address and MAC strings for them.
+func skipRow(req replay.Request, page *replay.Page[wirelessRow]) bool {
+	if page.Total < req.Offset || len(page.Rows) >= req.Limit {
+		page.Total++
+		return true
 	}
-	return string(evidence.NewHasher("wireless/ap/v1").String("controller", device).String("name", name).Sum())
+	return false
+}
+
+func window[T any](req replay.Request, page *replay.Page[wirelessRow], rows []T) []T {
+	selected := replay.Paginate(req, rows)
+	page.Total = selected.Total
+	page.Rows = make([]wirelessRow, 0, len(selected.Rows))
+	return selected.Rows
 }
 
 func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, base wirelessRow, page *replay.Page[wirelessRow]) error {
 	switch req.Table {
 	case "bss":
-		for _, b := range s.BSS.Facts {
+		for _, b := range window(req, page, s.BSS.Facts) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			row := base
 			row.APKey, row.RadioID, row.BSSID, row.VLAN = APKey(req.DeviceKey, b.APName), b.RadioID, b.BSSID.String(), b.VLAN
-			page.Add(req, row)
+			page.Rows = append(page.Rows, row)
 		}
 	case "ip_conflicts":
-		for _, c := range s.Conflicts.Facts {
+		for _, c := range window(req, page, s.Conflicts.Facts) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			row := base
 			row.Address, row.OldMAC, row.NewMAC = c.IP.WithZone(""), c.OldMAC.String(), c.NewMAC.String()
-			page.Add(req, row)
+			page.Rows = append(page.Rows, row)
 		}
 	case "blocked_macs":
-		for _, b := range s.Blocked.Facts {
+		for _, b := range window(req, page, s.Blocked.Facts) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			row := base
 			row.MAC = b.MAC.String()
-			page.Add(req, row)
+			page.Rows = append(page.Rows, row)
 		}
 	case "configuration":
-		for _, cfg := range s.Configuration.Facts {
+		for _, cfg := range window(req, page, s.Configuration.Facts) {
 			row := base
 			row.Templates, row.DomainCount, row.APCount = new(len(cfg.Templates)), new(len(cfg.Domains)), new(len(cfg.APs))
-			page.Add(req, row)
+			page.Rows = append(page.Rows, row)
 		}
 	case "clients":
-		for _, c := range s.Clients.Facts {
+		for _, c := range window(req, page, s.Clients.Facts) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -223,7 +238,7 @@ func projectRows(ctx context.Context, req replay.Request, s *wireless.Snapshot, 
 			row.APKey, row.APID, row.RadioID = APKey(req.DeviceKey, c.APName), c.APID, c.RadioID
 			row.MAC, row.IPv4, row.IPv6 = c.MAC.String(), wireless.AssociationAddress(c.IPv4, 32), wireless.AssociationAddress(c.IPv6, 128)
 			row.Channel, row.VLAN, row.Access, row.RSSI = c.Channel, c.VLAN, c.Access().String(), c.RSSI
-			page.Add(req, row)
+			page.Rows = append(page.Rows, row)
 		}
 	case "aps", "radios":
 		return projectAPs(ctx, req, s, base, page)
@@ -238,7 +253,7 @@ func projectSessions(ctx context.Context, req replay.Request, s *wireless.Snapsh
 	if req.Table == "mac_sessions" {
 		sessions = s.MAC.Facts
 	}
-	for _, a := range sessions {
+	for _, a := range window(req, page, sessions) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -246,7 +261,7 @@ func projectSessions(ctx context.Context, req replay.Request, s *wireless.Snapsh
 		row.APKey, row.RadioID = APKey(req.DeviceKey, a.APName), a.RadioID
 		row.MAC, row.IPv4, row.IPv6 = a.MAC.String(), wireless.AssociationAddress(a.IPv4, 32), wireless.AssociationAddress(a.IPv6, 128)
 		row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = a.Kind, a.InitialVLAN, a.AuthorizedVLAN
-		page.Add(req, row)
+		page.Rows = append(page.Rows, row)
 	}
 	return ctx.Err()
 }
@@ -264,6 +279,13 @@ func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, b
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if req.Table == "aps" && skipRow(req, page) {
+			continue
+		}
+		if req.Table == "radios" && (page.Total+len(ap.Radios) <= req.Offset || len(page.Rows) >= req.Limit) {
+			page.Total += len(ap.Radios)
+			continue
+		}
 		row := base
 		row.APKey, row.APID = APKey(req.DeviceKey, ap.Name), ap.ID
 		if !ap.MAC.IsZero() {
@@ -276,8 +298,14 @@ func projectAPs(ctx context.Context, req replay.Request, s *wireless.Snapshot, b
 			continue
 		}
 		for _, radio := range ap.Radios {
+			if skipRow(req, page) {
+				continue
+			}
 			r := row
-			r.RadioID, r.RadioUp, r.Band, r.Channel = radio.ID, &radio.Up, radio.Band().String(), radio.Channel
+			r.RadioID, r.Band, r.Channel = radio.ID, radio.Band().String(), radio.Channel
+			if !radio.StateUnknown {
+				r.RadioUp = &radio.Up
+			}
 			if radio.Measured() {
 				r.UsagePercent = &radio.Usage
 			}

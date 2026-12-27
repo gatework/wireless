@@ -11,6 +11,19 @@ import (
 	"github.com/gatework/wireless"
 )
 
+// Keep unrelated rules comparable across upgrades. Revised measurement,
+// roaming and session evidence must not close findings from the old model.
+func policyVersion(id assess.RuleID) string {
+	switch id {
+	case RuleAPNotRunning, RuleAPEchoLoss, RuleRadioDown, RuleRadioBusy, RuleLicenseLow,
+		RuleCoverageHole, RuleStickyClients, RulePingPong, RulePolicyConflict, RuleCochannel,
+		RuleBandImbalance, RulePoorQualityShare, RuleClientNoSession, RuleDuplicateMAC:
+		return "wireless/health/v2"
+	default:
+		return "wireless/health/v1"
+	}
+}
+
 // Freeze the rule declaration and caller overrides together at engine
 // construction. A later edit of either map cannot relabel earlier evidence.
 func policyIdentities(catalog *assess.Catalog[Controller], policy assess.Policy, opts Options) (map[assess.RuleID]string, error) {
@@ -20,7 +33,7 @@ func policyIdentities(catalog *assess.Catalog[Controller], policy assess.Policy,
 		for _, p := range m.Params {
 			defaults[p.Name()] = p.DefaultValue()
 		}
-		value := []any{"wireless/health/v1", m.ID, m.Severity, m.Requires, defaults, policy.OnlyEnabled, policy.Rules[m.ID]}
+		value := []any{policyVersion(m.ID), m.ID, m.Severity, m.Requires, defaults, policy.OnlyEnabled, policy.Rules[m.ID]}
 		switch m.ID {
 		case RulePoorQualityShare:
 			value = append(value, opts.Quality)
@@ -38,7 +51,13 @@ func policyIdentities(catalog *assess.Catalog[Controller], policy assess.Policy,
 
 // Each rule owns a separate map. The assessment engine finishes all workers
 // before failures are merged, so a shared Inspector needs no cross-run state.
-type observations map[assess.RuleID]map[string]string
+type observations map[assess.RuleID]*ruleObservations
+
+type ruleObservations struct {
+	details                 map[string]*findingDetail
+	subjects                map[string]string
+	witnessed, timeMismatch bool
+}
 
 // Hardware augments a name when the inventory establishes an identity.
 // Replacing an AP under the same name cannot close an earlier finding.
@@ -64,10 +83,10 @@ func (c Controller) object(s assess.Subject) string {
 	return s.ObjectKey("controller")
 }
 
-func (in *Inspector) observations() observations {
+func (in *Inspector) observations(witnessed bool) observations {
 	out := make(observations, len(in.policies))
 	for id := range in.policies {
-		out[id] = make(map[string]string)
+		out[id] = &ruleObservations{subjects: make(map[string]string), witnessed: witnessed}
 	}
 	return out
 }
@@ -79,7 +98,7 @@ func (c Controller) evaluated(id assess.RuleID, subject assess.Subject) {
 		return
 	}
 	key := c.object(subject)
-	status := c.observed[id]
+	status := c.observed[id].subjects
 	if status[key] != "" {
 		status[key] = "ambiguous"
 		return
@@ -88,14 +107,21 @@ func (c Controller) evaluated(id assess.RuleID, subject assess.Subject) {
 }
 
 // complete overlays violations only after rule evaluation has finished.
-func (c Controller) complete(a assess.Assessment) {
+func (c Controller) complete(a *assess.Assessment) {
 	if c.observed == nil {
 		return
 	}
+	for i := range a.Rules {
+		r := &a.Rules[i]
+		if r.State == assess.RuleRan && c.observed[r.Rule].timeMismatch {
+			r.State, r.Reason = assess.RuleSkipped, assess.ReasonInsufficientEvidence
+			r.Missing = []evidence.Dimension{"observation_time_mismatch"}
+		}
+	}
 	for _, f := range a.Findings {
 		key := c.object(f.Subject)
-		if c.observed[f.Rule][key] != "ambiguous" {
-			c.observed[f.Rule][key] = "fail"
+		if c.observed[f.Rule].subjects[key] != "ambiguous" {
+			c.observed[f.Rule].subjects[key] = "fail"
 		}
 	}
 }
@@ -109,11 +135,12 @@ func (in *Inspector) Outcomes(r ControllerReport, base assess.Observation) []ass
 	if base.Status != "pass" && base.Status != "fail" {
 		return []assess.Observation{base}
 	}
-	status := r.observed[id]
-	if len(status) == 0 {
+	o := r.observed[id]
+	if o == nil || len(o.subjects) == 0 {
 		base.Status = "unobserved"
 		return []assess.Observation{base}
 	}
+	status := o.subjects
 	rows := make([]assess.Observation, 0, len(status))
 	for _, key := range slices.Sorted(maps.Keys(status)) {
 		row := base
@@ -122,4 +149,24 @@ func (in *Inspector) Outcomes(r ControllerReport, base assess.Observation) []ass
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// Unobserved reports that a rule which records passing objects ran but
+// found no eligible measurement. Failure-only aggregate rules cannot use
+// the absence of object records to tell whether the check ran.
+func (r ControllerReport) Unobserved(id assess.RuleID) bool {
+	o := r.observed[id]
+	if o == nil || len(o.subjects) != 0 {
+		return false
+	}
+	switch id {
+	case RuleAPNotRunning, RuleAPEchoLoss, RuleRadioBusy, RuleLicenseLow, RuleCoverageHole,
+		RuleLegacySecurity, RuleSharedKeyOnly, RuleClientNoIPv4, RuleRecentConflicts,
+		RuleClientNoSession, RulePoorQualityShare, RuleCochannel, RuleBandImbalance:
+		return slices.ContainsFunc(r.Assessment.Rules, func(v assess.RuleOutcome) bool {
+			return v.Rule == id && v.State == assess.RuleRan
+		})
+	default:
+		return false
+	}
 }

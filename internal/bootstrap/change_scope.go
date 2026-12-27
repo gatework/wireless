@@ -115,15 +115,13 @@ func (c *Config) currentNetdisco(ctx context.Context) (*device.Inventory, error)
 	return inv, nil
 }
 
-// Reconsult the managed grant before each deployment round or read-only
-// verification session. A dependent kick has its own authorization point.
+// Serialize live grant checks across concurrent controller sessions.
+// Dispatch rechecks the grant before dialing, reading, writing and saving.
 func stationAuthorization(ctx context.Context) func(device.Device) error {
 	allow := operator.DeviceAuthorization(ctx)
 	if allow == nil {
 		return nil
 	}
-	// Device sessions run in parallel. Keep calls into the supplied grant
-	// serialized just as the SDK's per-round checks are.
 	var mu sync.Mutex
 	return func(d device.Device) error {
 		mu.Lock()
@@ -138,18 +136,32 @@ func stationAuthorization(ctx context.Context) func(device.Device) error {
 // StationAllowed checks the live inventory and refuses policy changes between
 // review and dispatch. Dynamic controllers must be corroborated by Netdisco.
 func (c *Config) StationAllowed(ctx context.Context, review *StationReview, d device.Device) bool {
+	current := c.stationConfig(ctx, review, d)
+	return current != nil && reflect.DeepEqual(c.StationPolicy, current.StationPolicy)
+}
+
+// StationReadAllowed rechecks the same membership and identity as a write.
+// Changes to the write policy must not prevent investigation of a prior action.
+func (c *Config) StationReadAllowed(ctx context.Context, review *StationReview, d device.Device) bool {
+	return c.stationConfig(ctx, review, d) != nil
+}
+
+func (c *Config) stationConfig(ctx context.Context, review *StationReview, d device.Device) *Config {
 	opts := c.source
 	opts.Offline = len(review.Selection.Dynamic) == 0
 	current, err := Load(ctx, opts)
-	if err != nil || !reflect.DeepEqual(c.StationPolicy, current.StationPolicy) {
-		return false
+	if err != nil {
+		return nil
 	}
 	for _, p := range review.Plans {
 		if sameController(d, p.Target()) {
 			one := *review
 			one.Plans = []*change.Plan[action.State]{p}
-			return current.CheckStationScope(ctx, &one, nil) == nil
+			if current.CheckStationScope(ctx, &one, nil) == nil {
+				return current
+			}
+			break
 		}
 	}
-	return false
+	return nil
 }

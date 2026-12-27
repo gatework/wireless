@@ -152,6 +152,53 @@ func (p Params) Sticky(ix *wireless.Index, v *wireless.ClientView) Sticky {
 // seen with a much better signal on another AP is direct evidence that a
 // better AP is within reach.
 func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track) Sticky {
+	var s *wireless.Snapshot
+	if ix != nil {
+		s, _ = ix.Snapshot(v.Controller.Host)
+	}
+	return p.sticky(s, v, t, nil)
+}
+
+// Alternatives counts running APs near the serving AP. An incomplete AP
+// inventory, missing serving AP or unknown group cannot establish absence.
+func (p Params) Alternatives(s *wireless.Snapshot, serving *wireless.AccessPoint) (count int, basis string, known bool) {
+	if s == nil || !s.AccessPoints.Status.Complete() || serving == nil || !serving.Running() || serving.Name == "" {
+		return 0, "", false
+	}
+	re := p.areaPattern()
+	area, byArea := areaOf(re, serving.Name)
+	basis = BasisGroup
+	if byArea {
+		basis = BasisArea
+	} else if serving.Group == "" {
+		return 0, "", false
+	}
+	complete := true
+	for _, ap := range s.AccessPoints.Facts {
+		if ap.Name == serving.Name || ap.State == wireless.APIdle {
+			continue
+		}
+		if !ap.Running() || ap.Name == "" {
+			complete = false
+			continue
+		}
+		if byArea {
+			a, ok := areaOf(re, ap.Name)
+			if !ok {
+				complete = false
+			} else if a == area {
+				count++
+			}
+		} else if ap.Group == "" {
+			complete = false
+		} else if ap.Group == serving.Group {
+			count++
+		}
+	}
+	return count, basis, complete || count > 0
+}
+
+func (p Params) sticky(s *wireless.Snapshot, v *wireless.ClientView, t *Track, nearby *Neighbourhood) Sticky {
 	c := v.Client
 	policy := radioPolicy(v)
 	st := Sticky{Threshold: p.StickyRSSI}
@@ -161,9 +208,12 @@ func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track
 	if c.RSSI <= 0 || c.RSSI >= st.Threshold || c.Online < p.Dwell {
 		return st
 	}
-	s, _ := ix.Snapshot(v.Controller.Host)
 	var known bool
-	st.Alternatives, st.Basis, known = p.Alternatives(s, v.AP)
+	if nearby != nil {
+		st.Alternatives, st.Basis, known = nearby.Alternatives(v.AP)
+	} else {
+		st.Alternatives, st.Basis, known = p.Alternatives(s, v.AP)
+	}
 	if !known {
 		return st
 	}
@@ -197,7 +247,7 @@ func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track
 	if v.Template != nil && !v.Template.BTM {
 		st.Reasons = append(st.Reasons, ReasonSSIDNoBTM)
 	}
-	if v.Config != nil && s.Configuration.Status.Complete() && !policy.AntiSticky {
+	if v.Config != nil && s != nil && s.Configuration.Status.Complete() && !policy.AntiSticky {
 		st.Reasons = append(st.Reasons, ReasonNoAntiSticky)
 	}
 	st.Confidence = Confidence(min(1+evidence, int(ConfidenceHigh)))
@@ -209,42 +259,7 @@ func radioPolicy(v *wireless.ClientView) wireless.RadioPolicy {
 	if v.AP == nil || v.Config == nil {
 		return wireless.RadioPolicy{}
 	}
-	return v.Config.PolicyFor(v.AP.Group, v.AP.Model, v.AP.Name, v.Client.RadioID)
-}
-
-// Alternatives counts running APs near the serving AP. An incomplete AP
-// inventory, missing serving AP or unknown group cannot establish absence.
-func (p Params) Alternatives(s *wireless.Snapshot, serving *wireless.AccessPoint) (count int, basis string, known bool) {
-	if s == nil || !s.AccessPoints.Status.Complete() || serving == nil || !serving.Running() || serving.Name == "" {
-		return 0, "", false
-	}
-	re := p.areaPattern()
-	area, byArea := areaOf(re, serving.Name)
-	basis = BasisGroup
-	if byArea {
-		basis = BasisArea
-	} else if serving.Group == "" {
-		return 0, "", false
-	}
-	complete := true
-	for _, ap := range s.AccessPoints.Facts {
-		if ap.Name == serving.Name || !ap.Running() {
-			continue
-		}
-		if byArea {
-			a, ok := areaOf(re, ap.Name)
-			if !ok {
-				complete = false
-			} else if a == area {
-				count++
-			}
-		} else if ap.Group == "" {
-			complete = false
-		} else if ap.Group == serving.Group {
-			count++
-		}
-	}
-	return count, basis, complete || count > 0
+	return v.Config.PolicyForBand(v.AP.Group, v.AP.Model, v.AP.Name, v.Client.RadioID, v.Band())
 }
 
 // areaPattern compiles the configured area pattern; Validate has already

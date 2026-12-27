@@ -2,6 +2,7 @@ package roam
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gatework/wireless"
 )
@@ -29,11 +30,10 @@ func (p Params) AnalyzeBatches(ctx context.Context, scan func(func(Batch) error)
 			claims[o.MAC]++
 		}
 		for mac, b := range stations {
-			if batch.Gap || claims[mac] == 0 && batch.Complete[b.last.DeviceKey] {
-				b.broken = true
-			}
 			if batch.Gap {
-				b.track.Insufficient = true
+				b.missingPoll()
+			} else if claims[mac] == 0 && batch.Complete[b.last.DeviceKey] {
+				b.broken = true
 			}
 		}
 		for _, o := range batch.Clients {
@@ -44,11 +44,18 @@ func (p Params) AnalyzeBatches(ctx context.Context, scan func(func(Batch) error)
 			if b == nil {
 				b = new(trackBuilder)
 				stations[o.MAC] = b
+				if batch.Gap {
+					b.missingPoll()
+				}
 			}
-			if claims[o.MAC] > 1 || batch.Gap || o.At.Before(b.last.At) {
+			if claims[o.MAC] > 1 || o.At.Before(b.last.At) {
 				b.track.Insufficient = true
 				o.Incomplete = true
 			}
+			o.Incomplete = o.Incomplete || batch.Gap
+			// A parsed name can retain a whole controller reply across polls.
+			o.AP = retainedName(b.last.AP, o.AP)
+			o.SSID = retainedName(b.last.SSID, o.SSID)
 			b.add(p, o)
 		}
 		return nil
@@ -62,4 +69,11 @@ func (p Params) AnalyzeBatches(ctx context.Context, scan func(func(Batch) error)
 	}
 	sortTracks(out)
 	return out, ctx.Err()
+}
+
+func retainedName(previous, current string) string {
+	if previous == current {
+		return previous
+	}
+	return strings.Clone(current)
 }

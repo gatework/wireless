@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/v2/operator/replay"
 	"github.com/gatework/wireless"
 	domain "github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/internal/inspection"
 )
 
 // Operations exposes the suite's request-selected Wireless environment.
@@ -101,6 +102,9 @@ func catalog(s scope) []op.Operation {
 			version = 1
 		} // The result is a handoff, not an execution receipt.
 		items[i] = items[i].WithResultVersions(version)
+	}
+	for _, spec := range inspection.Specs() {
+		items = append(items, spec.Operation(inspection.Runtime{Bound: s.bound, Environment: s.environment}))
 	}
 	if s.bound {
 		return managedAccess(items)

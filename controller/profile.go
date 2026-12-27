@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/evidence"
@@ -30,9 +31,15 @@ var errUnknown = errors.New("controller: unknown profile")
 // Lookup returns a profile for a known platform. An unknown platform never
 // falls back to commands for a different controller.
 func Lookup(platform string) (Profile, bool) {
+	return LookupIn(platform, nil)
+}
+
+// LookupIn uses loc to interpret yearless timestamps when the controller
+// did not report its own timezone.
+func LookupIn(platform string, loc *time.Location) (Profile, bool) {
 	switch platform {
 	case H3C:
-		return Profile{vendor: h3c.New(h3c.Options{})}, true
+		return Profile{vendor: h3c.New(h3c.Options{Location: loc})}, true
 	default:
 		return Profile{}, false
 	}

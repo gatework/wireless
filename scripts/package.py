@@ -20,6 +20,7 @@ def archive(source, binary, dest, timestamp):
     for folder in ("docs", "examples", "development"):
         files.extend(sorted(p for p in (source / folder).glob("*.md")))
     files.extend(sorted((source / "examples").glob("*.yml")))
+    files.extend(sorted((source / "docs").glob("inspect-*.json")))
     for pattern in ("*.service", "*.plist", "*.env.example"):
         files.extend(sorted((source / "examples").glob(pattern)))
 

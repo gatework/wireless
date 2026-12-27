@@ -60,10 +60,7 @@ func (r ApplyRequest) CheckAuthority(ctx context.Context) (ops.Governance, error
 		return ops.Governance{}, err
 	}
 	for _, p := range r.Plans {
-		if err := ctx.Err(); err != nil {
-			return ops.Governance{}, err
-		}
-		if err := r.Authorize(p.Target()); err != nil {
+		if err := CheckStationAccess(ctx, p.Target(), r.Authorize); err != nil {
 			return ops.Governance{}, err
 		}
 	}
@@ -109,10 +106,9 @@ func (r ApplyRequest) gate() (ops.Governance, error) {
 	return g, nil
 }
 
-// Apply runs the plans. Actions on different controllers run at once;
-// several actions on one controller run one after another, each round in
-// its own session, so that every plan keeps its own journal and outcome.
-// There is no canary or failure budget: the actions are independent.
+// Apply runs independent controllers concurrently. Each step has its own
+// session, journal and outcome. A kick linked to a block runs only after
+// the block has succeeded and any required save has been acknowledged.
 func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 	if r.Now == nil {
 		r.Now = time.Now
@@ -128,6 +124,9 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 			return ops.ErrDenied
 		}
 		return r.Authorize(d)
+	}
+	if r.Dialer != nil {
+		r.Dialer = stationDialer{Dialer: r.Dialer, authorize: authorize}
 	}
 	mode := apply.ModeExecute
 	if r.Recheck {
@@ -157,8 +156,9 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 		}
 		save, procedures := r.roundSaves(ready)
 		rep, err := ops.Deploy(ctx, ops.DeployRequest[action.State]{
-			Governance: &gate,
-			Authorize:  authorize, Reauthorize: authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
+			Governance: &gate, Authorize: authorize, Reauthorize: authorize,
+			Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer,
+			Read: readback(r.Renderer, r.Observed, authorize), Journal: r.Journal,
 			Strategy: rollout.Strategy{WaveSize: min(len(round), batch.MaxWorkers), MaxFailures: len(round)},
 			Mode:     mode, Save: save, SaveProcedures: procedures, Now: r.Now,
 		})
@@ -259,24 +259,34 @@ func rounds(plans []*change.Plan[action.State]) [][]*change.Plan[action.State] {
 	return ordered
 }
 
-// ReadStation observes a station using the reviewed vendor command.
-func ReadStation(rd action.Renderer) func(context.Context, ops.Session, *change.Plan[action.State]) (action.State, error) {
-	return readback(rd, nil)
+// ReadStation checks the current grant before probing a reviewed station.
+func ReadStation(rd action.Renderer, authorize func(device.Device) error) func(context.Context, ops.Session, *change.Plan[action.State]) (action.State, error) {
+	return readback(rd, nil, authorize)
 }
 
-func readback(rd action.Renderer, observed func(context.Context, *change.Plan[action.State], action.State, bool) error) func(context.Context, ops.Session, *change.Plan[action.State]) (action.State, error) {
+func readback(rd action.Renderer, observed func(context.Context, *change.Plan[action.State], action.State, bool) error, authorize func(device.Device) error) func(context.Context, ops.Session, *change.Plan[action.State]) (action.State, error) {
 	var seen sync.Map
 	return func(ctx context.Context, s ops.Session, p *change.Plan[action.State]) (action.State, error) {
 		c, ok := action.Of(p)
 		if !ok {
 			return action.State{}, failure.New(failure.CodeProtocol, "workflow: not a station action")
 		}
+		// The grant may have changed during login or after the final write.
+		if err := CheckStationAccess(ctx, p.Target(), authorize); err != nil {
+			return action.State{}, err
+		}
 		got, err := ops.RunProbes(ctx, s, p.Target(), []ops.ProbeStage{{Commands: []string{c.Script.Readback}}})
+		// BindCapture rejects a foreign host or device key before RunProbes
+		// can return an output. A session or command mismatch is carried by
+		// the output itself. Neither may supply station state.
+		o, ok := got.Output(c.Script.Readback)
+		if failure.Reason(err) == "capture_identity_mismatch" || o.Identity == cache.IdentityMismatch {
+			return action.State{}, failure.Wrap(failure.CodeDrifted, "workflow: station readback", err).Because("identity_mismatch")
+		}
 		if err != nil {
 			return action.State{}, err
 		}
-		o, ok := got.Answer(c.Script.Readback)
-		if !ok {
+		if !ok || !o.OK() {
 			return action.State{}, failure.New(failure.CodeRejected, "workflow: readback")
 		}
 		st, err := rd.Observe(c.Action, c.MAC, o.Raw)

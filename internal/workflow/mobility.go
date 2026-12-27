@@ -36,7 +36,9 @@ func Mobility(ctx context.Context, h History, v Vendor, start, end time.Time, p 
 					return err
 				}
 				scan.id = id
-				scan.batch = roam.Batch{Complete: map[string]bool{}}
+				if scan.batch.Complete == nil {
+					scan.batch.Complete = make(map[string]bool)
+				}
 			}
 			return scan.add(ctx, m)
 		})
@@ -45,7 +47,7 @@ func Mobility(ctx context.Context, h History, v Vendor, start, end time.Time, p 
 		}
 		return scan.flush(yield)
 	})
-	return tracks, scan.id != "", err
+	return tracks, scan.found, err
 }
 
 type mobilityScan struct {
@@ -54,39 +56,56 @@ type mobilityScan struct {
 	keep       func(wireless.MAC) bool
 	id         string
 	batch      roam.Batch
+	found      bool
 }
 
 func (s *mobilityScan) flush(yield func(roam.Batch) error) error {
 	if !s.batch.Gap && len(s.batch.Complete) == 0 {
 		return nil
 	}
-	return yield(s.batch)
+	s.found = true
+	err := yield(s.batch)
+	// AnalyzeBatches consumes each batch synchronously. Reuse the slice
+	// while releasing all previous controller replies before the next poll.
+	clear(s.batch.Complete)
+	clear(s.batch.Clients)
+	s.batch.Clients = s.batch.Clients[:0]
+	s.batch.Gap = false
+	return err
 }
 
 func (s *mobilityScan) add(ctx context.Context, m stationMember) error {
-	if len(m.gaps) != 0 {
-		s.batch.Gap = true
+	for _, gap := range m.gaps {
+		if !gap.ObservedAt.Before(s.start) && gap.ObservedAt.Before(s.end) {
+			s.batch.Gap = true
+		}
 	}
 	if m.snapshot == nil {
 		return nil
 	}
 	clients := m.snapshot.Clients
-	if !clients.Status.Complete() {
-		s.batch.Gap = true
+	at := clients.ObservedAt
+	if at.IsZero() {
+		at = m.base.ObservedAt
+	}
+	if at.Before(s.start) || !at.Before(s.end) {
 		return nil
 	}
-	if clients.ObservedAt.Before(s.start) || !clients.ObservedAt.Before(s.end) {
+	if !clients.Status.Complete() || clients.ObservedAt.IsZero() {
+		s.batch.Gap = true
 		return nil
 	}
 	key := m.base.DeviceKey
 	s.batch.Complete[key] = true
-	for _, o := range roam.Observe(m.snapshot) {
+	for i := range clients.Facts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.keep != nil && !s.keep(o.MAC) {
+		client := &clients.Facts[i]
+		if s.keep != nil && !s.keep(client.MAC) {
 			continue
 		}
+		o := roam.ObserveClient(m.snapshot, client)
 		o.Collection, o.DeviceKey = s.id, key
 		s.batch.Clients = append(s.batch.Clients, o)
 	}

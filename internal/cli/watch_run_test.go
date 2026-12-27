@@ -47,6 +47,11 @@ func TestWatchPartialFleet(t *testing.T) {
 	if summary != "1/2 controllers complete" || failure.Primary(err) != failure.CodeTimeout {
 		t.Fatal(summary, err)
 	}
+	s.Counts[batch.StateSucceeded] = 2
+	if summary, err := watchOutcome(s, nil); summary != "1/2 controllers complete" || failure.Primary(err) != failure.CodeTimeout {
+		t.Fatal("aggregate counts masked controller failure", summary, err)
+	}
+	s.Counts[batch.StateSucceeded] = 1
 	s.Devices = s.Devices[:1]
 	summary, err = watchOutcome(s, failure.New(failure.CodeStorage, "publication"))
 	if summary != "1/2 controllers complete" || !slices.Equal(failure.Classify(err), []failure.Code{failure.CodeStorage, failure.CodeIncomplete}) {

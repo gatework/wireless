@@ -16,7 +16,7 @@ import (
 )
 
 func complete[T any](d evidence.Dimension, facts ...T) evidence.Observation[T] {
-	o, err := evidence.NewObservation(d, evidence.StatusComplete, time.Time{}, facts, nil, nil)
+	o, err := evidence.NewObservation(d, evidence.StatusComplete, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC), facts, nil, nil)
 	if err != nil {
 		panic(err)
 	}

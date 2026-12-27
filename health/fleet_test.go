@@ -3,6 +3,7 @@ package health_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/evidence"
@@ -13,10 +14,10 @@ import (
 func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		partial, reused bool
+		name                             string
+		partial, reused, skew, duplicate bool
 	}{
-		{name: "complete"}, {name: "partial", partial: true}, {name: "missing witness", reused: true},
+		{name: "complete"}, {name: "clock skew", skew: true}, {name: "same receipt", duplicate: true}, {name: "partial", partial: true}, {name: "missing witness", reused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -25,9 +26,17 @@ func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 			witnesses := map[string]health.ClientWitness{}
 			for i, s := range []*wireless.Snapshot{a, b} {
 				s.Clients.ObservedAt = s.CollectedAt
+				if tc.skew && i == 1 {
+					s.Clients.ObservedAt = s.CollectedAt.Add(time.Hour)
+				}
 				s.Clients.Sources = []evidence.SourceRef{{Command: "clients", Digest: evidence.DigestString(s.Controller.Host)}}
 				key := []string{"key-b", "key-a"}[i]
 				witnesses[s.Controller.Host] = health.ClientWitness{DeviceKey: key, ObservationID: "id-" + key, ObservedAt: s.Clients.ObservedAt}
+			}
+			if tc.duplicate {
+				w := witnesses[b.Controller.Host]
+				w.ObservationID = witnesses[a.Controller.Host].ObservationID
+				witnesses[b.Controller.Host] = w
 			}
 			if tc.partial {
 				b.Clients.Status = evidence.StatusPartial
@@ -50,7 +59,7 @@ func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 						got = append(got, f)
 					}
 				}
-				if tc.partial || tc.reused {
+				if tc.partial || tc.reused || tc.skew || tc.duplicate {
 					if len(got) != 0 {
 						t.Fatal("unsupported confirmation", got)
 					}

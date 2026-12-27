@@ -48,12 +48,8 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 				}
 				continue
 			}
-			if _, exists := current.values[key]; key == "online" && exists {
-				r.sc.Issue("duplicate_online_time", e.Number)
-				e.value = ""
-			}
 			current.rememberAddress(key, e.Number)
-			current.set(spec.labels, e.label, e.value)
+			current.set(r.sc, spec.labels, e)
 			indent = e.indent
 		case entryText:
 			if current == nil || e.indent <= indent {

@@ -1,0 +1,59 @@
+package inspect
+
+import (
+	"testing"
+	"time"
+
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/health"
+)
+
+func TestComparisonRequiresEveryMemberAndSupplement(t *testing.T) {
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	batch := func(at time.Time) evaluation {
+		return evaluation{keys: []string{"a", "b"}, samples: map[string]map[evidence.Dimension]time.Time{
+			"a": {clients: at, wireless.DimensionConflicts: at},
+			"b": {clients: now},
+		}}
+	}
+	a, b := batch(now), batch(now.Add(time.Minute))
+	obj := ObjectRef{DeviceKey: "a"}
+	rules, err := catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := discontinuity(a, b, obj, rules[health.RuleDuplicateMAC]); got != "not_newer" {
+		t.Fatal(got)
+	}
+	b.samples["b"][clients] = now.Add(time.Minute)
+	if got := discontinuity(a, b, obj, rules[health.RuleDuplicateMAC]); got != "" {
+		t.Fatal(got)
+	}
+	b.samples["a"][wireless.DimensionConfiguration] = now
+	if got := discontinuity(a, b, obj, rules[health.RuleRecentConflicts]); got != "evidence_changed" {
+		t.Fatal(got)
+	}
+	a.samples["a"][wireless.DimensionConfiguration] = now
+	if got := discontinuity(a, b, obj, rules[health.RuleRecentConflicts]); got != "not_newer" {
+		t.Fatal(got)
+	}
+}
+
+func TestCompareRejectsUncorroboratedFleetClaim(t *testing.T) {
+	mac, err := wireless.ParseMAC("0200-0000-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := assess.Observation{Rule: string(health.RuleDuplicateMAC), DeviceKey: "a", Subject: "client:" + mac.H3C(), Status: "fail", ObservationID: "aa"}
+	e := evaluation{rows: []assess.Observation{row}}
+	e.verifyClaims(map[wireless.MAC]int{mac: 2})
+	if e.rows[0] != row {
+		t.Fatal(e.rows)
+	}
+	e.verifyClaims(map[wireless.MAC]int{mac: 1})
+	if e.rows[0].ObservationID != "" || e.rows[0].Status != "incomplete" {
+		t.Fatal(e.rows)
+	}
+}

@@ -2,7 +2,7 @@
 
 > 历史版本说明。下文的目录和覆盖参数适用于旧版。新版本请按 [Gatework 目录布局 v3](../README.md#gatework-目录布局-v3) 初始化独立根目录。
 
-本说明面向从 Wireless v0.21.0 升级的运维人员、Go 调用方和 MCP 集成方。模块路径仍为 `github.com/gatework/wireless`，共享 SDK 改用 `github.com/gatework/netops/v2`，需要 Go 1.27 或更高版本。候选工作区的联调结果不能代替正式依赖验证。
+本说明面向从 Wireless v0.21.0 升级的运维人员、Go 调用方和 MCP 集成方。模块路径仍为 `github.com/gatework/wireless`，共享 SDK 改用 `github.com/gatework/netops/v2`，需要 Go 1.27 或更高版本。单仓验证请使用 `GOWORK=off`。
 
 ## 一、隔离旧数据并核对配置
 
@@ -72,6 +72,10 @@ wireless change --show "$PLAN_ID" --environment lab --json
 
 脚本统一读取 `wireless.change.plan` 的第 2 版结果。存在身份冲突、证据缺失、多候选或无在线关联时，检查 `result.issues[]` 的 `code`、`candidate_count`、`candidate_controllers`、`missing_controllers` 和 `next`。每次最多列出 32 个问题和每个问题最多 32 个候选或缺失控制器，另有 `omitted` 与 `missing_count`。失败时不会签发计划。未明确控制器范围时，先由申请人核对。不要通过自动加上 `--all` 或缩小范围来跳过证据缺口。
 
+当选中控制器的终端关联、802.1X 或 MAC 认证证据标记为 `mismatch` 时，拟案返回 `identity_mismatch`，整批不签发计划。即使手工输入完整 MAC，也不能跳过已发现的冲突。仍可使用只读查询核对原始证据。修正设备身份与清单后，重新采集受影响的维度再拟案。
+
+若仅附带的控制器配置存在身份冲突，拟案会忽略这份配置。静态黑名单预览显示 `static_list=unknown` 和 `expected=recheck`，执行时仍需在目标控制器上读取当前状态。
+
 MCP 的 `change.apply` 仅返回人工 CLI 指引。实际执行要求本地操作系统账号、完整计划摘要及相同的 `--confirm`。执行前重新核对当前清单、策略、授权、工单和窗口。配置、清单及日志目录由受信任的运维人员管理。若执行 ID 输出、初始索引或授权预检失败，先查 `preflight_failure.stage` 和 `sent`。这类本地失败会保留执行记录，不发送设备命令。
 
 执行、展示执行记录和只读复核分开报告三项事实。执行和展示按步骤 ID 查看 `result.facts`，复核查看 `result.steps[]`。
@@ -86,4 +90,27 @@ MCP 的 `change.apply` 仅返回人工 CLI 指引。实际执行要求本地操�
 
 保留原 `execution_id`，由有权限的人员使用 `wireless change --verify "$EXECUTION_ID" --environment lab --json` 只读复核。中途取消或授权发生变化时，已授权的部分证据会随 `stopped` 和 `not_checked` 返回。读取或关闭会话失败时检查步骤的 `reason`、`diagnostics[].stage` 和 `diagnostics[].code`。汇总文件丢失时，从逐步日志和读回记录恢复。核对独立的启动配置证据，切勿重发未决计划或用当前运行态代替启动配置复核。
 
+每个复核会话开始前都会重新加载控制器清单并检查当前授权。若第一步后控制器被移出清单或调用方失去授权，`stopped=permission_denied`，后续步骤不再连接。写入工单或窗口要求的调整不会阻止仍有读取权限的人员复核。复核回显的控制器身份冲突会产生 `reason=identity_mismatch` 和 `drifted` 诊断，`runtime_verified` 保持为 `false`。
+
 回退前暂停 v2 任务，归档 v2 日志和批次。先核对所有已发送或未决的变更，再恢复旧二进制和原设置。旧版继续读取原数据根，v2 新批次与计划不会自动回写。
+
+## 巡检规则升级与历史比较
+
+升级后，AP 状态、Echo 丢失率、射频状态与负载、许可证余量、覆盖与漫游、射频策略、链路质量、跨控制器重复 MAC 和认证会话规则仍使用原有规则 ID。这些规则的策略摘要已更新，以区分缺失读数、观测时效和邻近 AP 判定的变化。比较旧批次和新批次时，摘要不同的结论标记为 `incomparable`。请在新版本下采集两次完整观测，再确认问题是否已恢复。其余规则沿用原摘要算法，历史记录保持原样。
+
+规则阈值需为非负数，整数和时间换算不能溢出。此前使用大于 100 的百分比阈值抑制告警的配置仍可加载。Go 调用方可通过 `Inspector.PolicyID` 和 `Inspector.NumericParam` 读取本次巡检实际使用的策略摘要和数值阈值。
+
+## 对象查询的兼容性
+
+- 新入口 `wireless inspect`、`netops evidence wireless.<对象>.<动作>`、MCP 下划线工具和 Go `inspect.Reader` 对应[同一份数据字典](inspect.md)。旧的 `wireless.model`、`current` 和快照查询仍可使用。分站点授权从 `controller.list` 开始。边界不同，调用程序请勿把新视图总数当作全环境总数。
+- 原有结构增加可选字段。Go 代码请用具名字段初始化 `APCapacity`、`AccessPoint`、`Radio`、`Snapshot`、`APGroup`、`RadioPolicy` 和 `roam.Track`。严格校验旧 JSON 的程序需允许 `licenses_remaining_unknown`、`echo_loss_unknown`、`state_unknown`、`station`、`bands`、`enabled`。原始数值仍可读取，解释前需检查未知标记。点查的 `station` 不能证明同射频的所有终端已采集。
+- 旧版 `PolicyFor` 保留。已知频段时使用 `PolicyForBand`，按频段解析 AP 组设置。共用解析器的 `Profile.Bands` 与 `Profile.Radios` 分开，频段绑定的编号为 0，不能把它当作可查询的射频 ID。更新 netparse 后须从原始采集重新解码，原库中的旧判定保持不变。
+- 已保存巡检的公开摘要中，无适用对象或无有效样本的正向检查可返回 `unobserved`。单控制器的跨控制器规则保存为 `skipped`。不完整回执可返回 `incomplete`。仅显式的 `pass` 能用于比较恢复。诊断和复验必须检查 `partial` 和行内原因。
+- 配套版本为 netparse v0.5.0、wireless v0.25.0、netops-cli v0.15.0、net-mcp v0.15.0。不应仅更新 HTTP 权限清单或手工搬用操作指纹。
+
+### v0.25.0 观测字段
+
+- 新的 `inspect` 子命令占用原裸查询的同名位置。目标恰好叫 inspect 时，显式使用 `wireless find inspect`。
+- 旧 `Radio{ID: 1, Up: true}` 保持实测 0 的语义。尚无读数时用 `r := wireless.NewRadio(1)`，获知开关后设置 `r.Up, r.StateUnknown = true, false`，取得真实利用率后设置 `r.Usage, r.UsageUnknown = value, false`。旧 JSON 缺失未知标记时无法追溯该区分，应从原回显重新解码。
+- `roam.Track.has_gaps` 记录曾经断档。缺口之后的连续段可以独立形成新事件，不能跨断点连线。AP 与终端观测相差超过 30 分钟时，趋势跳过联合计算并记录 `observation_time_mismatch`。严格解码器及非具名结构体字面量需同步新增字段。
+- 比较只接受已核实的同一硬件和逐表更新的证据。旧批次缺少证据时保留不可比状态。新一轮巡检生成后再比较，禁止用一次普通补采充当恢复结论。

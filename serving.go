@@ -16,16 +16,24 @@ type radioKey struct {
 	id int
 }
 
-// NewServingRadios indexes the original AP records. Repeated names are
-// ambiguous even if one happens to be the last row of the table.
+// NewServingRadios indexes the original AP records. Duplicate AP names,
+// AP identifiers or radio identifiers cannot establish unique load.
 func NewServingRadios(aps []AccessPoint) *ServingRadios {
 	r := &ServingRadios{
 		aps: make(map[string]*AccessPoint, len(aps)), ids: map[string]int{},
 		clients: map[string]int{}, loads: map[radioKey]RadioLoad{}, conflict: map[string]bool{},
 	}
+	names := make(map[int]string, len(aps))
 	for i := range aps {
 		ap := &aps[i]
-		if _, found := r.aps[ap.Name]; found || ap.Name == "" {
+		if ap.ID > 0 {
+			if name, seen := names[ap.ID]; seen {
+				r.conflict[name], r.conflict[ap.Name] = true, true
+			} else {
+				names[ap.ID] = ap.Name
+			}
+		}
+		if _, found := r.aps[ap.Name]; found || ap.Name == "" || ambiguous(ap.Radios, func(r Radio) int { return r.ID }) {
 			r.aps[ap.Name] = nil
 			r.conflict[ap.Name] = true
 			continue
@@ -62,7 +70,7 @@ func (r *ServingRadios) Add(c *Client) {
 	r.loads[key] = load
 }
 
-// Conflicting reports an ambiguous AP name or a changed AP identifier.
+// Conflicting reports a non-unique AP, changed AP identifier or ambiguous radio inventory.
 func (r *ServingRadios) Conflicting(ap string) bool {
 	return r.conflict[ap]
 }

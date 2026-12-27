@@ -118,6 +118,8 @@ func planIssue(i workflow.StationIssue) stationPlanIssue {
 	}
 	p.CandidateControllers = slices.Sorted(maps.Keys(hosts))
 	switch {
+	case i.IdentityMismatch:
+		p.Code, p.Next = "identity_mismatch", "review_controller_scope"
 	case i.Ambiguous:
 		p.Code, p.Next = "ambiguous_identity", "review_controller_scope"
 	case len(i.Missing) != 0:

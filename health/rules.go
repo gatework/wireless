@@ -38,57 +38,57 @@ var (
 // rules returns the catalog in report order.
 func rules() []assess.Rule[Controller] {
 	return []assess.Rule[Controller]{
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleAPNotRunning, Title: "AP 未处于 Run 状态", Severity: assess.SeverityHigh,
 			Category: assess.CategoryRuntime, Requires: apRequired, Verify: apRequired,
 		}, apNotRunning),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleAPEchoLoss, Title: "AP 与 AC 的 CAPWAP Echo 丢失偏高", Severity: assess.SeverityMedium,
 			Category: assess.CategoryRuntime, Requires: apRequired, Verify: apRequired,
 			Params: []assess.Param{assess.Number("max_loss_percent", 1.0), assess.Integer("min_requests", 1000)},
 		}, apEchoLoss),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleRadioDown, Title: "运行中 AP 的射频处于 Down", Severity: assess.SeverityInfo,
 			Category: assess.CategoryRuntime, Requires: apRequired, Verify: apRequired,
 		}, radioDown),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleRadioBusy, Title: "射频信道利用率过高", Severity: assess.SeverityMedium,
 			Category: assess.CategoryCapacity, Requires: apRequired, Verify: apRequired,
 			Params: []assess.Param{assess.Integer("busy_percent", 70)},
 		}, radioBusy),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleCoverageHole, Title: "覆盖空洞：弱信号终端多且附近无其他在线 AP", Severity: assess.SeverityMedium,
 			Category: assess.CategoryCapacity, Requires: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints},
 			Verify: clientRequired, Params: []assess.Param{assess.Integer("weak_rssi", 20), assess.Number("weak_percent", 30), assess.Integer("min_clients", 5)},
 		}, coverageHole),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleLicenseLow, Title: "AP License 余量不足", Severity: assess.SeverityMedium,
 			Category: assess.CategoryCapacity, Requires: apRequired, Verify: apRequired,
 			Params: []assess.Param{assess.Integer("min_remaining", 5)},
 		}, licenseLow),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleLegacySecurity, Title: "服务模板仍启用 TKIP/WPA", Severity: assess.SeverityMedium,
 			Category: assess.CategorySecurity, Requires: []evidence.Dimension{wireless.DimensionConfiguration},
 		}, legacySecurity),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleSharedKeyOnly, Title: "SSID 仅预共享密钥接入，无用户认证", Severity: assess.SeverityInfo,
 			Category: assess.CategorySecurity, Requires: []evidence.Dimension{wireless.DimensionConfiguration},
 		}, sharedKeyOnly),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleClientNoIPv4, Title: "终端已关联但没有 IPv4 地址", Severity: assess.SeverityMedium,
 			Category: assess.CategoryRuntime, Requires: clientRequired, Verify: clientRequired,
 			Params: []assess.Param{assess.Integer("grace_seconds", 120)},
 		}, clientNoIPv4),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleRecentConflicts, Title: "近期发生 IP 地址冲突的地址数", Severity: assess.SeverityMedium,
 			Category: assess.CategoryRuntime, Requires: []evidence.Dimension{wireless.DimensionConflicts},
 			Verify: []evidence.Dimension{wireless.DimensionConflicts}, Params: []assess.Param{assess.Integer("days", 7)},
 		}, recentConflicts),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleDuplicateMAC, Title: "同一 MAC 出现在多台控制器", Severity: assess.SeverityLow,
 			Category: assess.CategoryConsistency, Requires: []evidence.Dimension{wireless.DimensionClients, DimensionFleetClients}, Verify: clientRequired,
 		}, duplicateMAC),
-		assess.Check(assess.Meta{
+		check(assess.Meta{
 			ID: RuleClientNoSession, Title: "需认证的终端没有认证会话", Severity: assess.SeverityLow,
 			Category: assess.CategoryConsistency,
 			Requires: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConfiguration},
@@ -99,9 +99,10 @@ func rules() []assess.Rule[Controller] {
 func apNotRunning(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if ap.State != "" && ap.Name != "" {
-			in.Model.evaluated(RuleAPNotRunning, in.Model.ap(ap.Name))
+		if !ap.State.Known() || ap.Name == "" {
+			continue
 		}
+		in.Model.evaluated(RuleAPNotRunning, in.Model.ap(ap.Name))
 		if ap.Running() {
 			continue
 		}
@@ -136,7 +137,7 @@ func apEchoLoss(in assess.Input[Controller]) []assess.Finding {
 	minRequests := in.Params.Integer("min_requests")
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if ap.EchoRequests < minRequests {
+		if ap.Name == "" || ap.EchoLossUnknown || ap.EchoRequests < max(minRequests, 1) || ap.LostEchoes < 0 || ap.LostEchoes > ap.EchoRequests {
 			continue
 		}
 		in.Model.evaluated(RuleAPEchoLoss, in.Model.ap(ap.Name))
@@ -158,7 +159,10 @@ func radioDown(in assess.Input[Controller]) []assess.Finding {
 			continue
 		}
 		for _, r := range ap.Radios {
-			if !r.Up {
+			if !r.StateUnknown && !r.Up {
+				if in.Model.observed != nil {
+					in.Model.downRadio(r.Band(), ap.Name, r.ID)
+				}
 				byBand[r.Band()] = append(byBand[r.Band()], fmt.Sprintf("%s/%d", ap.Name, r.ID))
 			}
 		}
@@ -197,17 +201,22 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 	weak := in.Params.Integer("weak_rssi")
 	share := in.Params.Number("weak_percent")
 	minClients := in.Params.Integer("min_clients")
-	type tally struct{ total, weak int }
+	type tally struct {
+		ap          *wireless.AccessPoint
+		total, weak int
+	}
 	per := map[string]*tally{}
 	var order []string
-	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+	links := in.Model.clients()
+	for i := range links {
+		v := &links[i]
 		c := v.Client
 		if v.AP == nil || c.RSSI <= 0 {
 			continue
 		}
 		t, ok := per[c.APName]
 		if !ok {
-			t = &tally{}
+			t = &tally{ap: v.AP}
 			per[c.APName] = t
 			order = append(order, c.APName)
 		}
@@ -217,17 +226,14 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 		}
 	}
 	var out []assess.Finding
+	nearby := in.Model.neighbours()
 	for _, name := range order {
 		t := per[name]
 		pct := float64(t.weak) * 100 / float64(t.total)
 		if t.total < minClients {
 			continue
 		}
-		ap, ok := in.Model.Snapshot.AccessPoint(name)
-		if !ok {
-			continue
-		}
-		n, _, known := in.Model.Roaming.Alternatives(in.Model.Snapshot, ap)
+		n, _, known := nearby.Alternatives(t.ap)
 		if !known {
 			continue
 		}
@@ -235,6 +241,7 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 		if pct < share || n > 0 {
 			continue
 		}
+		in.Model.measured(RuleCoverageHole, in.Model.ap(name), t.weak, t.total)
 		out = append(out, assess.Finding{Subject: in.Model.ap(name), Actual: fmt.Sprintf("%.0f%%", pct),
 			Detail: fmt.Sprintf(detailCoverageHole, t.weak, t.total, weak)})
 	}
@@ -243,10 +250,11 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 
 func licenseLow(in assess.Input[Controller]) []assess.Finding {
 	c := in.Model.Snapshot.Capacity
-	if c.Licenses > 0 {
-		in.Model.evaluated(RuleLicenseLow, in.Model.subject())
+	if c.LicensesRemainingUnknown || c.Licenses <= 0 || c.LicensesRemaining < 0 || c.LicensesRemaining > c.Licenses {
+		return nil
 	}
-	if c.Licenses == 0 || c.LicensesRemaining >= in.Params.Integer("min_remaining") {
+	in.Model.evaluated(RuleLicenseLow, in.Model.subject())
+	if c.LicensesRemaining >= in.Params.Integer("min_remaining") {
 		return nil
 	}
 	return []assess.Finding{{Subject: in.Model.subject(), Actual: strconv.Itoa(c.LicensesRemaining),
@@ -332,12 +340,15 @@ func recentConflicts(in assess.Input[Controller]) []assess.Finding {
 	for _, ip := range ips {
 		top = append(top, fmt.Sprintf("%s×%d", ip, count[ip]))
 	}
+	in.Model.measured(RuleRecentConflicts, in.Model.subject(), len(ips), 0)
 	return []assess.Finding{{Subject: in.Model.subject(), Actual: strconv.Itoa(len(ips)), Detail: sample(top)}}
 }
 
 func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
-	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+	links := in.Model.clients()
+	for i := range links {
+		v := &links[i]
 		if _, required := v.Access.Authenticator(); !required {
 			continue
 		}

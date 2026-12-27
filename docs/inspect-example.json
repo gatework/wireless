@@ -1,0 +1,78 @@
+{
+  "evidence": [
+    "4b6c42f48a8df393cf48d78c940c1f6695e1d1b6b9ca03b15c99933e01b646de"
+  ],
+  "issues": [],
+  "next_actions": [
+    {
+      "arguments": {
+        "ap_key": "4e25938204ffab767c343179b13d4c2941a7bea355f2174787d4ab70ff84a9c4",
+        "collection_id": "wireless-lab",
+        "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+        "environment": "lab"
+      },
+      "operation": "wireless.ap.get"
+    }
+  ],
+  "operation": "wireless.risk.list",
+  "request_id": "7CGWCYXDDLUWMOZZJG2LQNKV46",
+  "result": {
+    "scope": {
+      "rule": "wireless.radio_busy",
+      "environment": "lab",
+      "collection_id": "wireless-lab",
+      "devices": 1,
+      "authorized_only": true
+    },
+    "rows": [
+      {
+        "parameters": [
+          {
+            "name": "busy_percent",
+            "value": 70,
+            "unit": "percent"
+          }
+        ],
+        "object": {
+          "kind": "radio",
+          "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+          "ap_key": "4e25938204ffab767c343179b13d4c2941a7bea355f2174787d4ab70ff84a9c4",
+          "radio_id": 1,
+          "object_key": "2f604f5450615de7ef722af965f12c507fd9d8f693c43799cc6c569a7715560d"
+        },
+        "rule": "wireless.radio_busy",
+        "severity": "medium",
+        "basis": "reassessed",
+        "policy_id": "5efe3d9d008c301fc073633ca7825d1bd60d4ef1341484b7e35925f5699bb890",
+        "measurement": {
+          "value": 82,
+          "unit": "percent",
+          "threshold": 70,
+          "operator": "gte"
+        },
+        "evidence_refs": [
+          "4b6c42f48a8df393cf48d78c940c1f6695e1d1b6b9ca03b15c99933e01b646de"
+        ]
+      }
+    ],
+    "total": 1,
+    "offset": 0,
+    "limit": 50,
+    "observations": [
+      {
+        "identity": "unavailable",
+        "collection_id": "wireless-lab",
+        "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+        "dimension": "access_points",
+        "observation_id": "4b6c42f48a8df393cf48d78c940c1f6695e1d1b6b9ca03b15c99933e01b646de",
+        "observed_at": "2025-01-01T00:00:01Z",
+        "source": "collected",
+        "status": "complete"
+      }
+    ],
+    "gaps": []
+  },
+  "result_version": 1,
+  "schema": "gatework.operation.v2",
+  "status": "ok"
+}

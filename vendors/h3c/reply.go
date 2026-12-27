@@ -192,7 +192,10 @@ func parseCount(value string) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(value)
-	return n, err == nil
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // Allow small changes during a listing (two rows or 0.5%). A zero/nonzero

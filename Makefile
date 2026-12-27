@@ -32,3 +32,7 @@ stability:
 	$(GO) test -race -shuffle=on -count=3 -tags scripted -run '^Test(Watch|RoundGate|Live_watch|Live_noAuthorized|Live_station|Station|Journal|ConcurrentAppend|RestartAfter|Oversize|SQLiteTrend|HistoryPins|Current)' \
 		./cmd/wireless ./internal/cli ./internal/bootstrap ./internal/workflow ./adapter/sightings ./adapter/observations
 	$(GO) test -run '^$$' -bench '^Benchmark(Trend48h|StationDay|SQLiteTrend48h)$$' -benchmem -benchtime=1x -cpu=1 -count=1 ./trend ./roam ./adapter/observations
+
+.PHONY: inspect-schema
+inspect-schema:
+	$(GO) test -run '^TestPublishedSchemas$$' ./internal/inspection -args -update-inspect-schemas

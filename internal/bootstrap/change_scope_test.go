@@ -37,10 +37,19 @@ func TestStationStaticInventoryRechecked(t *testing.T) {
 	if !cfg.StationAllowed(t.Context(), review, plans[0].Target()) {
 		t.Fatal("initial scope not authorized")
 	}
-	for _, body := range []string{"controllers: []", initial + "\nchanges: {require_ticket: true}"} {
-		write(t, cfg.Path, body, 0600)
+	for _, tc := range []struct {
+		body string
+		read bool
+	}{
+		{"controllers: []", false},
+		{initial + "\nchanges: {require_ticket: true}", true},
+	} {
+		write(t, cfg.Path, tc.body, 0600)
 		if cfg.StationAllowed(t.Context(), review, plans[0].Target()) {
-			t.Fatalf("allowed after settings change: %s", body)
+			t.Fatalf("allowed after settings change: %s", tc.body)
+		}
+		if got := cfg.StationReadAllowed(t.Context(), review, plans[0].Target()); got != tc.read {
+			t.Fatalf("read=%t after settings change: %s", got, tc.body)
 		}
 	}
 	for _, body := range []string{

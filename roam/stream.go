@@ -20,7 +20,16 @@ type trackBuilder struct {
 	gaps, long int
 	segment    int
 	broken     bool
+	recovering bool
 	samples    int
+}
+
+// A failed poll ends the sampled interval. Start a fresh cadence estimate
+// after the gap, keeping the previously observed events for inspection.
+func (b *trackBuilder) missingPoll() {
+	b.track.HasGaps = true
+	b.recovering, b.broken = true, true
+	b.gaps, b.long = 0, 0
 }
 
 func (b *trackBuilder) add(p Params, o Observation) {
@@ -50,15 +59,20 @@ func (b *trackBuilder) add(p Params, o Observation) {
 		b.ambiguous = true
 		return
 	}
-	b.gaps++
-	if o.At.Sub(a.At) > p.Window {
-		b.long++
-	}
-	if b.broken || !p.Continuous(a, o) {
+	if b.broken || a.Incomplete || o.Incomplete {
 		b.endSegment(p)
 		b.broken = false
 		return
 	}
+	b.gaps++
+	if o.At.Sub(a.At) > p.Window {
+		b.long++
+	}
+	if !p.Continuous(a, o) {
+		b.endSegment(p)
+		return
+	}
+	b.recovering = false
 	if e, ok := event(a, o); ok {
 		b.track.Events = append(b.track.Events, e)
 	}
@@ -100,7 +114,7 @@ func (b *trackBuilder) finish(p Params) Track {
 	if b.ambiguous || t.Events == nil {
 		t.Events = []Event{}
 	}
-	t.Insufficient = t.Insufficient || b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
+	t.Insufficient = t.Insufficient || b.recovering || b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
 	if t.Insufficient {
 		t.PingPong = nil
 	}

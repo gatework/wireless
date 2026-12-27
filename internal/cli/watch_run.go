@@ -153,9 +153,14 @@ func runWatch(parent context.Context, cfg bootstrap.Watch, rounds int, log *watc
 // A batch can return nil while carrying individual device failures. Preserve
 // the requested denominator and the typed causes of partial results.
 func watchOutcome(s batch.Summary, err error) (string, error) {
-	ok := s.Counts[batch.StateSucceeded]
+	ok := 0
+	for _, d := range s.Devices {
+		if d.State == batch.StateSucceeded {
+			ok++
+		}
+	}
 	summary := fmt.Sprintf("%d/%d controllers complete", ok, s.Requested)
-	if s.Requested > 0 && s.Requested == len(s.Devices) && ok == s.Requested && !s.Interrupted {
+	if s.Requested > 0 && s.Requested == len(s.Devices) && ok == s.Requested && s.Counts[batch.StateSucceeded] == ok && !s.Interrupted {
 		return summary, err
 	}
 	if s.Requested == 0 && err != nil {

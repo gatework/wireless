@@ -39,6 +39,8 @@ type participant struct {
 }
 
 func fleetClients(snapshots []*wireless.Snapshot, witnesses map[string]ClientWitness) (map[string]participant, evidence.Status) {
+	var window observationWindow
+	seen := map[string]bool{}
 	fleet := make(map[string]participant, len(snapshots))
 	keys := make(map[string]bool, len(snapshots))
 	for _, s := range snapshots {
@@ -46,7 +48,11 @@ func fleetClients(snapshots []*wireless.Snapshot, witnesses map[string]ClientWit
 		w := ClientWitness{DeviceKey: host, ObservedAt: s.Clients.ObservedAt}
 		if witnesses != nil {
 			w = witnesses[host]
-			if w.ObservationID == "" || w.ObservedAt.IsZero() || !w.ObservedAt.Equal(s.Clients.ObservedAt) {
+			if w.ObservationID == "" || seen[w.ObservationID] || w.ObservedAt.IsZero() || !w.ObservedAt.Equal(s.Clients.ObservedAt) {
+				return nil, evidence.StatusPartial
+			}
+			seen[w.ObservationID] = true
+			if !window.include(w.ObservedAt) {
 				return nil, evidence.StatusPartial
 			}
 		}
@@ -73,7 +79,7 @@ func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
 		// Save a private object on each contributing AC with its own receipt.
 		// Only the stable first device emits the combined, user-facing finding.
 		if model.observed != nil {
-			model.observed[RuleDuplicateMAC][model.object(model.client(c.MAC))] = "fail"
+			model.observed[RuleDuplicateMAC].subjects[model.object(model.client(c.MAC))] = "fail"
 		}
 		if claims[0].Host != model.Snapshot.Controller.Host {
 			continue

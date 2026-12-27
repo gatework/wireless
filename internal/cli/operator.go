@@ -18,10 +18,25 @@ import (
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 
-// OperatorCommands returns a fresh command tree for operation discovery.
-func OperatorCommands() *cobra.Command {
+// ProcessCommands returns the full command tree for startup flag parsing,
+// including native reads that bypass the linked operation catalog.
+func ProcessCommands() *cobra.Command {
 	root := (&app{}).root()
 	ncli.Configure(root)
+	return root
+}
+
+// OperatorCommands returns a fresh command tree for operation discovery.
+func OperatorCommands() *cobra.Command {
+	root := ProcessCommands()
+	// Native inspection operations already have typed handlers. Avoid a second,
+	// implicit CLI handoff for every inspect command.
+	for _, c := range root.Commands() {
+		if c.Name() == "inspect" {
+			root.RemoveCommand(c)
+			break
+		}
+	}
 	return root
 }
 
@@ -35,7 +50,7 @@ func RunOperatorEnvironment(ctx context.Context, network string, args []string, 
 	home, _ := os.UserHomeDir()
 	environ := os.Environ()
 	if os.Getenv("GATEWORK_HOME") != "" && os.Getenv("GATEWORK_ENVIRONMENT") == "" {
-		if selected := ncli.InvocationEnvironment(OperatorCommands, args, network); selected != "" {
+		if selected := ncli.InvocationEnvironment(ProcessCommands, args, network); selected != "" {
 			environ = append(environ, "GATEWORK_ENVIRONMENT="+selected)
 		}
 	}

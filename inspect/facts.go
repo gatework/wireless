@@ -1,0 +1,385 @@
+package inspect
+
+import (
+	"context"
+	"net/netip"
+	"strconv"
+	"strings"
+
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/wireless"
+)
+
+const (
+	aps     = wireless.DimensionAccessPoints
+	clients = wireless.DimensionClients
+)
+
+// APKey correlates a label within one controller. Hardware replacement is
+// assessed independently when comparing historical outcomes.
+func APKey(device, name string) string {
+	if name == "" {
+		return ""
+	}
+	return string(evidence.NewHasher("wireless/ap/v1").String("controller", device).String("name", name).Sum())
+}
+
+func positive(n int) *int {
+	if n > 0 {
+		return &n
+	}
+	return nil
+}
+
+// Controller returns coverage, capacity and counts from this batch alone.
+func (r *Reader) Controller(ctx context.Context, q Query) (Page[Controller], error) {
+	if err := ValidateQuery("controller.get", q); err != nil {
+		return Page[Controller]{}, err
+	}
+	return facts(ctx, r, q, wireless.Dimensions(), func(ctx context.Context, p *Page[Controller], s *sweep) error {
+		if !p.take() {
+			return ctx.Err()
+		}
+		snap := s.snapshot
+		addr, _ := netip.ParseAddr(snap.Controller.Host)
+		row := Controller{DeviceKey: s.key, Address: addr.WithZone("")}
+		if s.verified(aps) {
+			row.APs = new(len(snap.AccessPoints.Facts))
+			row.Capacity = positive(snap.Capacity.Max)
+			if !snap.Capacity.LicensesRemainingUnknown && snap.Capacity.Licenses > 0 {
+				row.Remaining = &snap.Capacity.LicensesRemaining
+			}
+		}
+		if s.verified(clients) {
+			row.Clients = new(len(snap.Clients.Facts))
+		}
+		p.Rows = append(p.Rows, row)
+		return ctx.Err()
+	})
+}
+
+// AccessPoints optionally restricts results to one controller-scoped AP key.
+func (r *Reader) AccessPoints(ctx context.Context, q Query) (Page[AccessPoint], error) {
+	name := "ap.list"
+	if q.APKey != "" {
+		name = "ap.get"
+	}
+	if err := ValidateQuery(name, q); err != nil {
+		return Page[AccessPoint]{}, err
+	}
+	return facts(ctx, r, q, []evidence.Dimension{aps, clients}, func(ctx context.Context, p *Page[AccessPoint], s *sweep) error {
+		if !s.verified(aps) {
+			return ctx.Err()
+		}
+		a := s.snapshot.AccessPoints.Facts
+		idx := wireless.NewServingRadios(a)
+		counts, aligned, err := s.apCounts(ctx, p, idx)
+		if err != nil {
+			return err
+		}
+		for _, ap := range a {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			key := APKey(s.key, ap.Name)
+			if q.APKey != "" && key != q.APKey {
+				continue
+			}
+			if idx.Conflicting(ap.Name) {
+				p.gap("ambiguous_ap")
+			}
+			if !p.take() {
+				continue
+			}
+			row := AccessPoint{Object: ObjectRef{Kind: "ap", DeviceKey: s.key, APKey: key}, APID: ap.ID,
+				Address: ap.IP.WithZone(""), State: "unknown", Radios: len(ap.Radios), EvidenceRefs: s.ids(aps)}
+			if ap.State == wireless.APRun || ap.State == wireless.APIdle {
+				row.State = string(ap.State)
+			}
+			if aligned && !idx.Conflicting(ap.Name) {
+				row.Clients = new(counts[ap.Name])
+				row.EvidenceRefs = s.ids(aps, clients)
+			}
+			p.Rows = append(p.Rows, row)
+		}
+		return ctx.Err()
+	})
+}
+
+// Exclude stale client rows before checking AP identities. An old name
+// or identifier must not turn a newer inventory into an apparent conflict.
+func (s *sweep) apCounts(ctx context.Context, p *Page[AccessPoint], idx *wireless.ServingRadios) (map[string]int, bool, error) {
+	if !s.verified(clients) {
+		return nil, false, nil
+	}
+	if !wireless.SessionTimeVerified(s.refs[aps].ObservedAt, s.refs[clients].ObservedAt) {
+		p.gap("observation_time_mismatch")
+		return nil, false, nil
+	}
+	counts := make(map[string]int, len(s.snapshot.AccessPoints.Facts))
+	for i := range s.snapshot.Clients.Facts {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		c := &s.snapshot.Clients.Facts[i]
+		idx.Add(c)
+		counts[c.APName]++
+	}
+	return counts, true, nil
+}
+
+func (q Query) match(key string, id int) bool {
+	return (q.APKey == "" || q.APKey == key) && (q.RadioID == 0 || q.RadioID == id)
+}
+
+// Radios returns radio measurements with explicit units.
+func (r *Reader) Radios(ctx context.Context, q Query) (Page[Radio], error) {
+	if err := ValidateQuery("radio.list", q); err != nil {
+		return Page[Radio]{}, err
+	}
+	return facts(ctx, r, q, []evidence.Dimension{aps}, func(ctx context.Context, p *Page[Radio], s *sweep) error {
+		if !s.verified(aps) {
+			return ctx.Err()
+		}
+		for _, ap := range s.snapshot.AccessPoints.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			key := APKey(s.key, ap.Name)
+			for _, v := range ap.Radios {
+				if !q.match(key, v.ID) || !p.take() {
+					continue
+				}
+				p.Rows = append(p.Rows, radioRow(s, key, v))
+			}
+		}
+		return ctx.Err()
+	})
+}
+
+// Networks lists BSS rows without exporting service template names or SSIDs.
+func (r *Reader) Networks(ctx context.Context, q Query) (Page[BSS], error) {
+	if err := ValidateQuery("bss.list", q); err != nil {
+		return Page[BSS]{}, err
+	}
+	const dim = wireless.DimensionBSS
+	return facts(ctx, r, q, []evidence.Dimension{dim}, func(ctx context.Context, p *Page[BSS], s *sweep) error {
+		if !s.verified(dim) {
+			return ctx.Err()
+		}
+		for _, b := range s.snapshot.BSS.Facts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			key := APKey(s.key, b.APName)
+			if !q.match(key, b.RadioID) || !p.take() {
+				continue
+			}
+			obj := ObjectRef{Kind: "bss", DeviceKey: s.key, APKey: key, RadioID: b.RadioID}
+			p.Rows = append(p.Rows, BSS{Object: obj, BSSID: b.BSSID.String(), VLAN: positive(b.VLAN), EvidenceRefs: s.ids(dim)})
+		}
+		return ctx.Err()
+	})
+}
+
+// ExactTarget rejects names, prefixes, zones and MAC fragments.
+func ExactTarget(target string, macOnly bool) (wireless.Query, error) {
+	q, err := wireless.ParseQuery(target)
+	if err == nil {
+		if mac, ok := q.MAC(); ok && !mac.IsZero() && mac.Unicast() {
+			return q, nil
+		}
+		if ip, ok := q.Addr(); ok && !macOnly && ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsMulticast() {
+			return q, nil
+		}
+	}
+	return wireless.Query{}, ErrQuery
+}
+
+func client(s *sweep, c *wireless.Client, key string) Client {
+	out := Client{Object: ObjectRef{Kind: "client", DeviceKey: s.key, MAC: c.MAC.String(), APKey: key, RadioID: c.RadioID},
+		IPv4: wireless.AssociationAddress(c.IPv4, 32), IPv6: wireless.AssociationAddress(c.IPv6, 128), VLAN: positive(c.VLAN),
+		Access: c.Access().String(), Signal: positive(c.RSSI), EvidenceRefs: s.ids(clients)}
+	if !c.BSSID.IsZero() {
+		out.BSSID = c.BSSID.String()
+	}
+	return out
+}
+
+// Clients returns exact IP/MAC matches or a page of associated stations.
+// Weak uses the configured roaming threshold, in dB above noise.
+func (r *Reader) Clients(ctx context.Context, q Query) (Page[Client], error) {
+	if err := ValidateQuery("client.list", q); err != nil {
+		return Page[Client]{}, err
+	}
+	target, err := ExactTarget(q.Target, false)
+	if q.Target != "" && err != nil {
+		return Page[Client]{}, err
+	}
+	return facts(ctx, r, q, []evidence.Dimension{clients}, func(ctx context.Context, p *Page[Client], s *sweep) error {
+		return s.appendClients(ctx, p, q, target)
+	})
+}
+
+func (s *sweep) appendClients(ctx context.Context, p *Page[Client], q Query, target wireless.Query) error {
+	if !s.verified(clients) {
+		return ctx.Err()
+	}
+	keys := map[string]string{}
+	for i := range s.snapshot.Clients.Facts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c := &s.snapshot.Clients.Facts[i]
+		if q.Target != "" && !target.MatchClient(*c) {
+			continue
+		}
+		if keys[c.APName] == "" {
+			keys[c.APName] = APKey(s.key, c.APName)
+		}
+		key := keys[c.APName]
+		if !q.match(key, c.RadioID) {
+			continue
+		}
+		if q.Weak && c.RSSI <= 0 {
+			p.gap("signal_unavailable")
+			continue
+		}
+		if q.Weak && c.RSSI >= p.Scope.WeakBelowDB {
+			continue
+		}
+		if p.take() {
+			p.Rows = append(p.Rows, client(s, c, key))
+		}
+	}
+	return ctx.Err()
+}
+
+// Sessions returns 802.1X and MAC records independently of association claims.
+func (r *Reader) Sessions(ctx context.Context, q Query) (Page[AuthSession], error) {
+	if err := ValidateQuery("auth.sessions", q); err != nil {
+		return Page[AuthSession]{}, err
+	}
+	target, err := ExactTarget(q.Target, true)
+	if q.Target != "" && err != nil {
+		return Page[AuthSession]{}, err
+	}
+	dims := []evidence.Dimension{wireless.DimensionDot1X, wireless.DimensionMAC, clients}
+	return facts(ctx, r, q, dims, func(ctx context.Context, p *Page[AuthSession], s *sweep) error {
+		return s.appendSessions(ctx, p, target)
+	})
+}
+
+func (s *sweep) sessionClients(ctx context.Context, target wireless.Query) (map[wireless.MAC]*wireless.Client, error) {
+	mac, single := target.MAC()
+	byMAC := make(map[wireless.MAC]*wireless.Client)
+	for i := range s.snapshot.Clients.Facts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c := &s.snapshot.Clients.Facts[i]
+		if single && mac != c.MAC {
+			continue
+		}
+		if _, duplicate := byMAC[c.MAC]; duplicate {
+			byMAC[c.MAC] = nil
+		} else {
+			byMAC[c.MAC] = c
+		}
+	}
+	return byMAC, ctx.Err()
+}
+
+func (s *sweep) appendSessions(ctx context.Context, p *Page[AuthSession], target wireless.Query) error {
+	byMAC, err := s.sessionClients(ctx, target)
+	if err != nil {
+		return err
+	}
+	for _, table := range []evidence.Observation[wireless.AuthSession]{s.snapshot.Dot1X, s.snapshot.MAC} {
+		if !s.verified(table.Dimension) {
+			continue
+		}
+		for i := range table.Facts {
+			a := &table.Facts[i]
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if p.Scope.Target != "" && !target.MatchMAC(a.MAC) || !p.take() {
+				continue
+			}
+			c, found := byMAC[a.MAC]
+			row := s.session(table.Dimension, a, c, found)
+			if row.AssociationReason != "" && row.SessionStatus != string(wireless.SessionAbsent) {
+				p.gap(row.AssociationReason)
+			}
+			p.Rows = append(p.Rows, row)
+		}
+	}
+	return ctx.Err()
+}
+
+// An old session can still be inspected. It cannot corroborate a different
+// collection time, even if the device clock or reported duration looks right.
+func (s *sweep) session(dim evidence.Dimension, a *wireless.AuthSession, c *wireless.Client, found bool) AuthSession {
+	ref, stations := s.refs[dim], s.refs[clients]
+	row := AuthSession{
+		Object:        ObjectRef{Kind: "auth_session", DeviceKey: s.key, APKey: APKey(s.key, a.APName), RadioID: a.RadioID, MAC: a.MAC.String()},
+		Authenticator: string(a.Kind), InitialVLAN: positive(a.InitialVLAN), AuthorizedVLAN: positive(a.AuthorizedVLAN),
+		SessionStatus: string(wireless.SessionUnverified), ObservedAt: ref.ObservedAt, EvidenceRefs: s.ids(dim),
+	}
+	if !a.OnlineSince.IsZero() {
+		row.OnlineSince = new(a.OnlineSince)
+	}
+	if !s.verified(clients) {
+		row.AssociationReason = "client_evidence_unavailable"
+		if found && c == nil {
+			row.SessionStatus, row.AssociationReason = string(wireless.SessionAmbiguous), "ambiguous_association"
+		}
+		return row
+	}
+	row.EvidenceRefs = append(row.EvidenceRefs, stations.ID)
+	if stations.Source != cache.SourceCollected || ref.Source != cache.SourceCollected || stations.ObservedAt.IsZero() || ref.ObservedAt.IsZero() {
+		row.AssociationReason = "unverified_source"
+		return row
+	}
+	aligned := wireless.SessionTimeVerified(stations.ObservedAt, ref.ObservedAt)
+	row.AssociationTimeVerified = &aligned
+	switch {
+	case !aligned:
+		row.AssociationReason = "observation_time_mismatch"
+	case !found:
+		row.SessionStatus, row.AssociationReason = string(wireless.SessionAbsent), "association_unobserved"
+	case c == nil:
+		row.SessionStatus, row.AssociationReason = string(wireless.SessionAmbiguous), "ambiguous_association"
+	case c.Access() == wireless.AccessUnknown:
+		row.AssociationReason = "authenticator_unknown"
+	default:
+		v := wireless.ClientView{Client: c, Access: c.Access(), Sessions: []*wireless.AuthSession{a}}
+		_, status := v.Authorization()
+		row.SessionStatus = string(status)
+		if status == wireless.SessionConflict {
+			row.AssociationReason = "association_conflict"
+		}
+	}
+	return row
+}
+
+func radioRow(s *sweep, key string, v wireless.Radio) Radio {
+	row := Radio{Object: ObjectRef{Kind: "radio", DeviceKey: s.key, APKey: key, RadioID: v.ID},
+		Band: v.Band().String(), Channel: positive(v.Channel), EvidenceRefs: s.ids(aps)}
+	if !v.StateUnknown {
+		row.Up = &v.Up
+	}
+	if v.Measured() {
+		row.Usage = &v.Usage
+	}
+	if n, ok := v.Noise(); ok {
+		row.Noise = &n
+	}
+	if mhz, ok := strings.CutSuffix(strings.ToLower(v.Bandwidth), "mhz"); ok {
+		n, _ := strconv.Atoi(strings.TrimSpace(mhz))
+		row.Bandwidth = positive(n)
+	}
+	return row
+}

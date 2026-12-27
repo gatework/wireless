@@ -70,17 +70,15 @@ func (a *app) trackScope() ([]device.Device, map[string]string) {
 func journalTracks(ctx context.Context, cfg *bootstrap.Config, start, end time.Time, keys map[string]string, keep func(wireless.MAC) bool) ([]roam.Track, error) {
 	gaps := map[wireless.MAC]bool{}
 	journal := cfg.Sightings()
-	tracks, err := cfg.Models.Roaming.AnalyzeStream(ctx, func(ctx context.Context, visit func(roam.Observation)) error {
-		return journal.Walk(ctx, start, func(o roam.Observation) {
-			if o.At.After(end) || keep != nil && !keep(o.MAC) {
-				return
-			}
-			if o.DeviceKey == "" || keys[o.Host] != o.DeviceKey {
-				gaps[o.MAC] = true
-				return
-			}
-			visit(o)
-		})
+	tracks, err := journal.Tracks(ctx, start, cfg.Models.Roaming, func(o roam.Observation) bool {
+		if o.At.After(end) || keep != nil && !keep(o.MAC) {
+			return false
+		}
+		if o.DeviceKey == "" || keys[o.Host] != o.DeviceKey {
+			gaps[o.MAC] = true
+			return false
+		}
+		return true
 	})
 	if err != nil || len(tracks) == 0 {
 		return nil, err
@@ -243,7 +241,9 @@ func (a *app) stationIndex(ctx context.Context, q wireless.Query, history, radio
 		a.station = &stationRead{base: base, point: base, query: q,
 			history: readHistory, radioLoad: radioLoad,
 			devices: make(map[netip.Addr]stationDevice)}
-		if exact {
+		if exact && !radioLoad {
+			a.station.point = base.ForStationOnly(mac)
+		} else if exact {
 			a.station.point = base.ForStation(mac)
 		}
 	}

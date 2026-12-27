@@ -129,7 +129,9 @@ func (a *app) applyStationChange(ctx context.Context, ledger, id string) error {
 	if err != nil {
 		return err
 	}
-	ctx = stationGrant(ctx, cfg, review, actor)
+	ctx = stationGrant(ctx, func(ctx context.Context, target device.Device) bool {
+		return stationAuthor() == actor && cfg.StationAllowed(ctx, review, target)
+	})
 	layout := layoutFor(a.env)
 	locks, err := filelease.Open(layout.SharedDir(nboot.LeaseArea))
 	if err != nil {
@@ -258,6 +260,9 @@ func (a *app) verifyStationChange(ctx context.Context, ledger, id string) error 
 	if err != nil {
 		return err
 	}
+	ctx = stationGrant(ctx, func(ctx context.Context, target device.Device) bool {
+		return cfg.StationReadAllowed(ctx, review, target)
+	})
 	proofs, ok, err := bootstrap.VerifyAttempt(ctx, st, at, review, cfg.Vendor(), d)
 	return a.renderVerification(stationVerification{
 		Execution: at.ID, Plan: at.Plan, Steps: proofs, SavePolicy: review.SavePolicy,
@@ -410,7 +415,7 @@ func (a *app) actionDiagnostic(format string, args ...any) {
 }
 
 func (a *app) stationScope(ctx context.Context, cfg *bootstrap.Config) (workflow.StationScope, error) {
-	ix, err := a.index(ctx, wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC)
+	ix, err := a.stationPlanIndex(ctx, cfg)
 	if err != nil && !errors.Is(err, errNotFound) {
 		return workflow.StationScope{}, err
 	}
@@ -437,6 +442,8 @@ func (a *app) stationIssue(issue workflow.StationIssue) {
 	found := issue.Candidates
 	candidates := cmp.Or(targetsText(found), msgStationNoCandidate)
 	switch {
+	case issue.IdentityMismatch:
+		a.actionDiagnostic(msgStationIdentityMismatch, strings.Join(issue.Missing, ", "))
 	case issue.Ambiguous:
 		a.actionDiagnostic(msgStationAmbiguous, issue.Input, candidates)
 	case len(issue.Missing) != 0:
@@ -579,11 +586,11 @@ func statusText(s string) string {
 	return dash(s)
 }
 
-func stationGrant(ctx context.Context, cfg *bootstrap.Config, review *bootstrap.StationReview, actor string) context.Context {
-	// Only the CLI reaches this point after confirming the entire review digest.
-	// A caller-supplied restriction is always additional to current inventory.
+// Caller restrictions are additional to the current local inventory on
+// every session, including read-only verification after a partial change.
+func stationGrant(ctx context.Context, current func(context.Context, device.Device) bool) context.Context {
 	allow := operation.DeviceAuthorization(ctx)
 	return (operation.Operation{}).WithDeviceAuthorization(ctx, func(module string, target device.Device) bool {
-		return module == "wireless" && stationAuthor() == actor && (allow == nil || allow(module, target)) && cfg.StationAllowed(ctx, review, target)
+		return module == "wireless" && (allow == nil || allow(module, target)) && current(ctx, target)
 	})
 }

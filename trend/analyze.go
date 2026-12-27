@@ -39,7 +39,7 @@ type period struct {
 	arrivals []sighting
 	batch    string
 	sampled  map[string]bool
-	gaps     map[string]bool
+	gap      bool
 }
 
 type observed struct{ clients, aps bool }
@@ -50,7 +50,6 @@ func newPeriod(end time.Time, window time.Duration) *period {
 		batches: make(map[string]bool), devices: make(map[string]observed),
 		data: make(map[key]*series), tracks: make(map[wireless.MAC]station),
 		pending: make(map[wireless.MAC]int), sampled: make(map[string]bool),
-		gaps: make(map[string]bool),
 	}
 }
 
@@ -104,13 +103,19 @@ func (a *Analyzer) Add(ctx context.Context, s Sample) error {
 		if err := fp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
 			return err
 		}
-		fp.gaps[s.Controller] = true
+		fp.gap = true
 	}
 	if cp == nil && rp == nil {
 		return nil
 	}
 	if s.Snapshot == nil {
 		return errors.New("trend: missing sample identity")
+	}
+	// A long-running batch can contain both measurements in one report
+	// window without observing the radio and its clients close together.
+	paired := cp != nil && cp == rp && wireless.SessionTimeVerified(s.ClientsAt, s.APsAt)
+	if cp != nil && cp == rp && !paired {
+		cp.note("observation_time_mismatch")
 	}
 	var loads radioLoads
 	if cp != nil {
@@ -120,7 +125,7 @@ func (a *Analyzer) Add(ctx context.Context, s Sample) error {
 		cp.record(s, s.ClientsAt, true)
 		cp.sampled[s.Controller] = true
 		var err error
-		loads, err = a.clients(ctx, cp, s, cp == rp)
+		loads, err = a.clients(ctx, cp, s, paired)
 		if err != nil {
 			return err
 		}
@@ -128,7 +133,7 @@ func (a *Analyzer) Add(ctx context.Context, s Sample) error {
 	if rp != nil {
 		rp.record(s, s.APsAt, false)
 		if a.opts.GroupBy != BySSID {
-			if cp != rp {
+			if !paired {
 				loads = nil
 			}
 			return a.radios(ctx, rp, s, loads)

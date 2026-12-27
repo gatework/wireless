@@ -148,3 +148,33 @@ func TestOversizeRecordDoesNotPoisonDay(t *testing.T) {
 		t.Fatalf("failed batch changed history: %d, %v", len(got), err)
 	}
 }
+
+func TestReplayPinsTwoPassesWithoutBlockingAppend(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+	j := sightings.Open(t.TempDir(), 0, func() time.Time { return at })
+	mac, _ := wireless.ParseMAC("0200-5e10-0001")
+	row := func(offset int, ap string) roam.Observation {
+		return roam.Observation{At: at.Add(time.Duration(offset) * time.Minute), MAC: mac, Host: "192.0.2.1", AP: ap}
+	}
+	if err := j.Append(t.Context(), []roam.Observation{row(1, "B"), row(0, "A")}); err != nil {
+		t.Fatal(err)
+	}
+	visits := 0
+	tracks, err := j.Tracks(t.Context(), at, roam.DefaultParams(), func(o roam.Observation) bool {
+		visits++
+		if visits == 1 {
+			if err := j.Append(t.Context(), []roam.Observation{row(2, "C")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	})
+	if err != nil || len(tracks) != 1 || tracks[0].Sightings != 2 || visits != 4 {
+		t.Fatalf("changed between scans: visits=%d, tracks=%v, err=%v", visits, tracks, err)
+	}
+	all, err := j.Read(t.Context(), at, nil)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("subsequent read: %v %v", all, err)
+	}
+}

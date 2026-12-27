@@ -1,5 +1,7 @@
 # 无线 MCP 能力与证据边界
 
+按控制器或站点授权的用户从 `wireless_controller_list` 开始。13 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
+
 定位某个终端可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
 
 ## 常用查询的字段授权
@@ -28,7 +30,7 @@
 
 该样例首个终端为 `02:00:5e:10:00:01`，AP ID 为 3，接入 VLAN 为 100，认证授权 VLAN 为 120。终端表的采样时间为 `2025-01-01T00:00:02Z`，802.1X 会话表早两秒。两个 `observation_id` 应分别保留。VLAN 差异提供排查线索，需要结合采样时间与现场策略判断。
 
-统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境，批次查询和下文的 `refresh`都要求整个环境的相应权限。本地 Go 调用方使用 `operator.Operations()` 保留完整 CLI 结果，个人 MCP 必须使用 `operator.AssistantOperations()`。模块入口使用下划线工具名，原生操作 ID 使用点号。
+统一入口 `/mcp` 可用 `netops_operation_search` 检索 `wireless.model`，再经 `netops_operation_read` 传入 `{"operation":"wireless.model","arguments":{...}}`。HTTP 固定环境，`current`、`collections`、`members`、`model`、`reproject` 和下文的 `refresh` 都要求整个环境的相应权限。本地 Go 调用方使用 `operator.Operations()` 保留完整 CLI 结果，个人 MCP 必须使用 `operator.AssistantOperations()`。模块入口使用下划线工具名，原生操作 ID 使用点号。
 
 - `collections` 按完成时间排序，缺失时使用开始时间。翻页将 `next_before` 传给 `before`。批次排序无法说明每条证据的新旧。
 - `members`、`model` 分页从 `offset=0` 起，三个查询均默认 `limit=50`，允许 1–100。批次 ID 与导入快照 ID 分属不同目录。
@@ -74,11 +76,12 @@
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 中的 49 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 48 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
+`operator.OperationsForEnvironment` 中的 63 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 62 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
 
 | 权限 | 操作 |
 | --- | --- |
-| `read` | `collections`、`members`、`model`、`reproject`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
+| `read`（按设备裁剪） | `controller.list`、`controller.get`、`ap.list`、`ap.get`、`radio.list`、`bss.list`、`client.list`、`client.associations`、`client.diagnose`、`auth.sessions`、`assessment.list`、`risk.list`、`risk.compare` |
+| `read`（整个环境） | `current`、`collections`、`members`、`model`、`reproject`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
 | `sensitive_read` | `cache.import.preview`、`change.show`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
 | `online_read` | `lookup.live`、`find.live`、`client.live`、`ap.live`、`auth.live`、`block.list.live`、`conflicts.live`、`rf.live`、`roam.live`、`summary.live`、`health.live` |
 | `collect` | `refresh`、`collect`、`health.collect`、`cache.refresh`、`cache.import` |

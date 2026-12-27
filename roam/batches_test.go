@@ -48,3 +48,49 @@ func TestMovementRequiresContinuousEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryAfterMissingPoll(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		points               []string
+		events               int
+		insufficient, bounce bool
+	}{
+		{"first sample", []string{"A", "B", "", "A"}, 1, true, false},
+		{"new continuous segment", []string{"X", "", "A", "B", "A"}, 2, false, true},
+		{"two gaps", []string{"X", "", "Y", "", "A", "B", "A"}, 2, false, true},
+		{"no cross-gap return", []string{"A", "B", "", "B", "A"}, 2, false, false},
+		{"gap with partial claims", []string{"A", "B", "partial", "B", "A"}, 2, false, false},
+		{"first sighting in partial batch", []string{"partial", "A", "B", "A"}, 2, false, true},
+		{"ends in gap", []string{"A", "B", "A", ""}, 2, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracks, err := roam.DefaultParams().AnalyzeBatches(t.Context(), func(visit func(roam.Batch) error) error {
+				for i, ap := range tc.points {
+					batch := roam.Batch{Gap: ap == "" || ap == "partial"}
+					if ap != "" {
+						o := sight(i, "ac1", ap, 1, 30, time.Hour)
+						o.DeviceKey, o.SSID = "key", "office"
+						batch.Clients = []roam.Observation{o}
+					}
+					if err := visit(batch); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil || len(tracks) != 1 {
+				t.Fatalf("tracks=%+v err=%v", tracks, err)
+			}
+			tr := tracks[0]
+			if !tr.HasGaps || tr.Insufficient != tc.insufficient || len(tr.Events) != tc.events || (tr.PingPong != nil) != tc.bounce {
+				t.Fatalf("recovery: %+v", tr)
+			}
+			if tc.bounce && tr.PingPong.Bounces != 1 {
+				t.Errorf("unexpected bounces: %+v", tr.PingPong)
+			}
+		})
+	}
+}

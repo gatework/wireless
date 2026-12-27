@@ -11,6 +11,7 @@ import (
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store/artifact"
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/inspect"
 )
 
 // AssistantOperations is the personal MCP catalog. The ordinary Go/CLI
@@ -110,8 +111,12 @@ func privateSelector(id string, args map[string]any) bool {
 			if !ok {
 				return false
 			}
+			if id == "ap" {
+				_, err := inspect.ExactTarget(name, false)
+				return err != nil
+			}
 			q, err := wireless.ParseQuery(name)
-			return err != nil || q.Textual() || id == "ap"
+			return err != nil || q.Textual()
 		}
 		if textual(args["target"]) {
 			return true

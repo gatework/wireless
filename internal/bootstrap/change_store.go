@@ -452,16 +452,11 @@ func VerifyAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, rev
 	}
 	result := make([]StationProof, 0, len(review.Plans))
 	all := true
-	read := workflow.ReadStation(rd)
 	authorize := stationAuthorization(ctx)
+	read := workflow.ReadStation(rd, authorize)
 	for i, p := range review.Plans {
-		if err := ctx.Err(); err != nil {
+		if err := workflow.CheckStationAccess(ctx, p.Target(), authorize); err != nil {
 			return result, false, err
-		}
-		if authorize != nil {
-			if err := authorize(p.Target()); err != nil {
-				return result, false, err
-			}
 		}
 		step := p.Meta().ID
 		o := rep.Outcomes[i]
@@ -483,6 +478,9 @@ func VerifyAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, rev
 				}
 				return err
 			})
+			if errors.Is(opErr, ops.ErrUnauthorized) || errors.Is(opErr, context.Canceled) || errors.Is(opErr, context.DeadlineExceeded) {
+				return result, false, errors.Join(opErr, closeErr)
+			}
 			proof.evaluate(c, o.Record, opErr, closeErr)
 		}
 		all = all && proof.Status == "verified"
@@ -499,6 +497,8 @@ func (p *StationProof) evaluate(c action.Change, rec apply.Record, readErr, clos
 		p.Diagnostics = append(p.Diagnostics, apply.Diagnostic{Code: code, Stage: apply.StageClose})
 	}
 	switch {
+	case failure.Reason(readErr) == "identity_mismatch":
+		p.Reason = "identity_mismatch"
 	case readErr != nil || p.Current == nil:
 		p.Reason = "read_failed"
 	case closeErr != nil:
