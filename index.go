@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Index joins the snapshots of many controllers so that a station can be
@@ -20,18 +20,10 @@ type Index struct {
 	snapshots []*Snapshot
 	sessions  map[stationKey][]*AuthSession
 	blocked   map[stationKey][]BlockedMAC
-	aps       map[apKey]*AccessPoint
-	load      map[apKey]int
-	radios    map[radioKey]RadioLoad
+	serving   []*ServingRadios
 	byMAC     map[MAC][]int
 	joins     []snapshotJoins
 	byIP      map[netip.Addr][]association
-}
-
-type radioKey struct {
-	snapshot int
-	ap       string
-	radio    int
 }
 
 // RadioLoad is the client side of one radio's load.
@@ -47,20 +39,12 @@ type stationKey struct {
 	mac      MAC
 }
 
-type apKey struct {
-	snapshot int
-	name     string
-}
-
 // NewIndex indexes snapshots in the given order, which is also the order
 // of every result. Nil snapshots are skipped.
 func NewIndex(snapshots ...*Snapshot) *Index {
 	ix := &Index{
 		sessions: map[stationKey][]*AuthSession{},
 		blocked:  map[stationKey][]BlockedMAC{},
-		aps:      map[apKey]*AccessPoint{},
-		load:     map[apKey]int{},
-		radios:   map[radioKey]RadioLoad{},
 		byMAC:    map[MAC][]int{},
 		byIP:     map[netip.Addr][]association{},
 	}
@@ -79,12 +63,20 @@ func (ix *Index) Snapshots() []*Snapshot { return slices.Clone(ix.snapshots) }
 func (ix *Index) Find(q Query) Result {
 	r := Result{Clients: []ClientView{}, Sessions: []SessionView{}, APs: []APView{}, Conflicts: []ConflictView{}, Blocked: []BlockedView{}}
 	for i, s := range ix.snapshots {
-		seen := map[MAC]bool{}
+		seen := map[*AuthSession]bool{}
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
-			if q.MatchClient(*c) || slices.ContainsFunc(ix.sessions[stationKey{i, c.MAC}], q.MatchSession) {
-				r.Clients = append(r.Clients, ix.clientView(i, c))
-				seen[c.MAC] = true
+			direct := q.MatchClient(*c)
+			if !direct && !slices.ContainsFunc(ix.sessions[stationKey{i, c.MAC}], q.MatchSession) {
+				continue
+			}
+			v := ix.clientView(i, c)
+			a, ok := v.Session()
+			if direct || ok && q.MatchSession(a) {
+				r.Clients = append(r.Clients, v)
+				if ok {
+					seen[a] = true
+				}
 			}
 		}
 		r.Sessions = append(r.Sessions, ix.orphanSessions(i, q, seen)...)
@@ -150,7 +142,8 @@ func (ix *Index) Controllers(m MAC) []Controller {
 func (ix *Index) RadioLoad(host, ap string, radio int) RadioLoad {
 	for i, s := range ix.snapshots {
 		if s.Controller.Host == host {
-			return ix.radios[radioKey{i, ap, radio}]
+			load, _ := ix.serving[i].Load(ap, radio)
+			return load
 		}
 	}
 	return RadioLoad{}
@@ -170,27 +163,15 @@ func (ix *Index) add(s *Snapshot) {
 		k := stationKey{i, b.MAC}
 		ix.blocked[k] = append(ix.blocked[k], b)
 	}
-	for j := range s.AccessPoints.Facts {
-		ap := &s.AccessPoints.Facts[j]
-		k := apKey{i, ap.Name}
-		if _, seen := ix.aps[k]; seen || ap.Name == "" {
-			ix.aps[k] = nil
-			continue
-		}
-		ix.aps[k] = ap
-	}
+	radios := NewServingRadios(s.AccessPoints.Facts)
+	ix.serving = append(ix.serving, radios)
 	for j := range s.Clients.Facts {
 		c := &s.Clients.Facts[j]
-		if c.IPv4.IsValid() {
-			ix.byIP[c.IPv4] = append(ix.byIP[c.IPv4], association{snapshot: i, client: c})
+		if c.IPv4Status() == AddressPresent {
+			ip := c.IPv4.Unmap()
+			ix.byIP[ip] = append(ix.byIP[ip], association{snapshot: i, client: c})
 		}
-		ix.load[apKey{i, c.APName}]++
-		rk := radioKey{i, c.APName, c.RadioID}
-		rl := ix.radios[rk]
-		rl.Clients++
-		rl.RxKbps += c.RxKbps
-		rl.TxKbps += c.TxKbps
-		ix.radios[rk] = rl
+		radios.Add(c)
 		if !slices.Contains(ix.byMAC[c.MAC], i) {
 			ix.byMAC[c.MAC] = append(ix.byMAC[c.MAC], i)
 		}
@@ -206,13 +187,7 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 		Blocked:    slices.Clone(ix.blocked[stationKey{i, c.MAC}]),
 		Access:     c.Access(),
 	}
-	if ap := ix.aps[apKey{i, c.APName}]; ap != nil && (ap.ID == 0 || c.APID == 0 || ap.ID == c.APID) {
-		v.AP = ap
-		v.Radio, _ = ap.Radio(c.RadioID)
-	}
-	if s.Clients.Status == evidence.StatusComplete {
-		v.RadioLoad = ix.radios[radioKey{i, c.APName, c.RadioID}]
-	}
+	ix.serving[i].Bind(&v, s.Clients.Status == evidence.StatusComplete)
 	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
 		v.Config = cfg
 		if t, ok := ix.joins[i].template(cfg, c); ok {
@@ -226,6 +201,7 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 		}
 	}
 	v.Conflicts = ix.joins[i].conflicts(s.Conflicts.Facts, c)
+	v.SessionStatus = v.sessionStatus(s)
 	for _, other := range ix.byMAC[c.MAC] {
 		if other != i {
 			v.Elsewhere = append(v.Elsewhere, ix.snapshots[other].Controller)
@@ -235,16 +211,21 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 }
 
 func (ix *Index) apView(i int, ap *AccessPoint) APView {
-	return APView{Controller: ix.snapshots[i].Controller, AP: ap, Clients: ix.load[apKey{i, ap.Name}]}
+	r := ix.serving[i]
+	v := APView{Controller: ix.snapshots[i].Controller, AP: ap, APConflict: r.conflict[ap.Name]}
+	if !v.APConflict {
+		v.Clients = r.clients[ap.Name]
+	}
+	return v
 }
 
-func (ix *Index) orphanSessions(i int, q Query, associated map[MAC]bool) []SessionView {
+func (ix *Index) orphanSessions(i int, q Query, associated map[*AuthSession]bool) []SessionView {
 	s := ix.snapshots[i]
 	var out []SessionView
 	for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
 		for j := range list {
 			a := &list[j]
-			if associated[a.MAC] {
+			if associated[a] {
 				continue
 			}
 			if q.MatchSession(a) {
@@ -304,11 +285,13 @@ type ClientView struct {
 	Controller Controller   `json:"controller"`
 	Client     *Client      `json:"client"`
 	AP         *AccessPoint `json:"-"`
+	APConflict bool         `json:"ap_conflict,omitempty"`
 	Radio      *Radio       `json:"radio,omitempty"`
 	// RadioLoad is the load of the serving radio.
 	RadioLoad RadioLoad `json:"radio_load"`
 	// Sessions are the authenticator sessions for the client's MAC.
-	Sessions []*AuthSession `json:"sessions,omitempty"`
+	Sessions      []*AuthSession `json:"sessions,omitempty"`
+	SessionStatus SessionStatus  `json:"session_status,omitempty"`
 	// Config is the controller configuration, for policy lookups.
 	Config *Configuration `json:"-"`
 	// Template is the service template serving the client's SSID.
@@ -335,9 +318,8 @@ func (v *ClientView) SignalDBm() (int, bool) {
 	return v.Client.SignalDBm(noise)
 }
 
-// SessionView is an authenticator session without an associated client
-// record on the same controller: the station authenticated but is no
-// longer, or not yet, associated.
+// SessionView is an authenticator record without a unique corroborated
+// association on the same controller.
 type SessionView struct {
 	Controller Controller   `json:"controller"`
 	Session    *AuthSession `json:"session"`
@@ -348,6 +330,7 @@ type APView struct {
 	Controller Controller   `json:"controller"`
 	AP         *AccessPoint `json:"ap"`
 	Clients    int          `json:"clients"`
+	APConflict bool         `json:"ap_conflict,omitempty"`
 }
 
 // ConflictView is one IP conflict entry on one controller.

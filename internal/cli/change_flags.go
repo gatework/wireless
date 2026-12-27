@@ -8,16 +8,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/evidence"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless/action"
 )
 
 type changeOptions struct {
-	plan, all, save              bool
-	action, file, journal        string
-	show, apply, verify, confirm string
+	plan, all, save               bool
+	action, file, journal, ticket string
+	show, apply, verify, confirm  string
 }
 
 func (a *app) changeCommand() *cobra.Command {
@@ -34,7 +34,7 @@ func (a *app) changeCommand() *cobra.Command {
 			ctx := cmd.Context()
 			switch {
 			case o.plan:
-				return a.planAction(ctx, o.journal, action.Kind(o.action), args, o.all, o.file, o.save)
+				return a.planAction(ctx, o.journal, action.Kind(o.action), args, o.all, o.file, o.save, o.ticket)
 			case o.show != "":
 				return a.showStationChange(ctx, o.journal, o.show)
 			case o.apply != "":
@@ -50,6 +50,7 @@ func (a *app) changeCommand() *cobra.Command {
 	f.StringVar(&o.apply, "apply", "", "执行已审阅的 `PLAN_ID`")
 	f.StringVar(&o.verify, "verify", "", "只读复核指定的 `EXECUTION_ID`")
 	f.StringVar(&o.confirm, "confirm", "", "执行时确认所审计划的完整摘要")
+	f.StringVar(&o.ticket, "ticket", "", "变更工单编号，随计划一同审阅")
 	f.StringVar(&o.action, "action", "", "计划中的终端操作（kick、block、unblock）")
 	f.BoolVar(&o.all, "all", false, flagAll)
 	f.StringVar(&o.file, "file", "", flagFile)
@@ -97,7 +98,7 @@ func (o *changeOptions) validateScope(cmd *cobra.Command) error {
 		allowed bool
 		names   string
 	}{
-		{o.plan, "action all file save select exclude snapshot live cache-dir"},
+		{o.plan, "action all file save ticket select exclude snapshot live cache-dir"},
 		{o.apply != "", "confirm"},
 		{o.plan || o.show != "", "offline"},
 		{o.show == "", "env-file"},
@@ -123,11 +124,14 @@ func (o *changeOptions) validateScope(cmd *cobra.Command) error {
 }
 
 func (o *changeOptions) validatePlan(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("ticket") && (strings.TrimSpace(o.ticket) != o.ticket || o.ticket == "" || len(o.ticket) > 128 || strings.ContainsAny(o.ticket, "\x00\r\n")) {
+		return ncli.WithIssue(ncli.ErrUsage, "ticket", "invalid_value")
+	}
 	if !action.Kind(o.action).Valid() {
 		return fmt.Errorf("%w: --plan 需要 --action kick、block 或 unblock", ncli.ErrUsage)
 	}
 	if o.action == string(action.KindKick) && cmd.Flags().Changed("save") {
-		return fmt.Errorf("%w: --save 只适用于 block 或 unblock", ncli.ErrUsage)
+		return ncli.WithIssue(fmt.Errorf("%w: --save 只适用于 block 或 unblock", ncli.ErrUsage), "save", "not_applicable")
 	}
 	if len(args) == 0 && o.file == "" {
 		return fmt.Errorf("%w: 请指定终端目标或 --file", ncli.ErrUsage)

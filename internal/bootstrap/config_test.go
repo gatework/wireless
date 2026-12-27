@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 )
@@ -123,13 +123,22 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 	if c.CacheDir != bootstrap.DataPath(filepath.Join(dir, "captures")) || c.PolicyPath != filepath.Join(dir, "policy.yml") || c.JournalDir != bootstrap.DataPath(filepath.Join(dir, "actions")) || c.SSH.KnownHosts != filepath.Join(dir, "hosts") {
 		t.Fatal("YAML paths did not resolve beside settings")
 	}
-	write(t, filepath.Join(dir, ".env"), "WIRELESS_CACHE=from-dotenv\n", 0600)
-	if got := load(o).CacheDir; got != bootstrap.DataPath("from-dotenv") {
-		t.Fatal(got)
+	if c.Sources.CacheDirectory != "settings" || c.Sources.Settings != "flag" {
+		t.Fatalf("settings source = %+v", c.Sources)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, ".env"), "WIRELESS_CACHE=from-dotenv\nWIRELESS_SNAPSHOT=unrelated\n", 0600)
+	for _, opts := range []bootstrap.Options{o, {ConfigPath: cfg, Query: true}, {ConfigPath: cfg, Reuse: true}, {ConfigPath: cfg, Offline: true}} {
+		if got := load(opts); got.CacheDir != c.CacheDir || got.Snapshot != "" {
+			t.Fatalf("credential loading changed evidence path: %q, %q", got.CacheDir, got.Snapshot)
+		}
 	}
 	o.Environ = []string{"WIRELESS_CACHE=from-process"}
-	if got := load(o).CacheDir; got != bootstrap.DataPath("from-process") {
-		t.Fatal(got)
+	if got := load(o); got.CacheDir != bootstrap.DataPath(filepath.Join(cwd, "from-process")) || got.Sources.CacheDirectory != "WIRELESS_CACHE" {
+		t.Fatal(got.CacheDir, got.Sources)
 	}
 	legacy := filepath.Join(home, ".local", "share", "wireless")
 	current := (nboot.Env{App: "wireless", Home: home}).ToolDir("default")
@@ -144,7 +153,7 @@ func TestLoadPathsAndPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(home, ".gatework", ".env"), "WIRELESS_CACHE=home-dotenv\n", 0600)
-	if got := load(bootstrap.Options{}).CacheDir; got != bootstrap.DataPath("home-dotenv") {
+	if got := load(bootstrap.Options{}).CacheDir; got != filepath.Join(current, "cache") {
 		t.Fatal(got)
 	}
 	if got := load(o).CacheDir; got != filepath.Join(current, "cache") {
@@ -165,7 +174,7 @@ func TestSnapshotIDPrecedenceAndOfflineDialer(t *testing.T) {
 	inv, _ := device.New([]device.Device{d})
 	src := t.TempDir()
 	c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{Command: "display clock", Raw: "12:00", RecordedAt: time.Now()}}}
-	if err := snapshot.WriteDir(t.Context(), filepath.Join(src, d.Mgmt.String()), c); err != nil {
+	if err := snapshot.WriteExport(t.Context(), filepath.Join(src, d.Mgmt.String()), "lab", d, c); err != nil {
 		t.Fatal(err)
 	}
 	_, set, err := snapshot.ImportSet(t.Context(), filepath.Join((nboot.Env{Home: home}).EnvironmentDir("lab"), "cache"), "lab", inv, src, false)
@@ -181,6 +190,15 @@ func TestSnapshotIDPrecedenceAndOfflineDialer(t *testing.T) {
 		cfg, err := bootstrap.Load(t.Context(), o)
 		if err != nil || cfg.Snapshot != set.RuntimeDir() {
 			t.Fatalf("resolve fixed snapshot: %v", err)
+		}
+		wantSource := "settings"
+		if tt.flag != "" {
+			wantSource = "flag"
+		} else if tt.env != "" {
+			wantSource = "WIRELESS_SNAPSHOT"
+		}
+		if cfg.Sources.Snapshot != wantSource || cfg.Sources.Refresh != "snapshot" || cfg.Sources.Inventory != "environment" {
+			t.Fatalf("fixed source = %+v", cfg.Sources)
 		}
 		tool := (nboot.Env{Home: home, App: "wireless"}).ToolDir("lab")
 		if cfg.DataDir != tool || cfg.JournalDir != filepath.Join(tool, "actions") || cfg.Watch.EventFile != filepath.Join(tool, "events.jsonl") {
@@ -229,5 +247,30 @@ func TestLiveRecorderUsesMergedEnvironment(t *testing.T) {
 	options.Environ = []string{"EXPECT_RECORD=off"}
 	if err := dial(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestToolOverridesOnlyExplicitProfileSSHFields(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	layout := nboot.Env{App: "wireless", Home: home}
+	dir := filepath.Join(layout.ConfigDir(), "environments")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "lab.yml"), "inventory: devices.yml\nssh: {port: 2222, command_timeout: 41s, connect_retries: 3}\n", 0600)
+	write(t, filepath.Join(dir, "devices.yml"), "devices:\n - {id: ac, mgmt: 192.0.2.10, platform: h3c_wireless}\n", 0600)
+	write(t, layout.ConfigPath(), "environment: lab\nssh: {port: 2200, known_hosts: hosts, connect_retries: 0}\nchanges: {require_ticket: true, windows: ['Mon 01:00-05:00']}\n", 0600)
+	cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Home: home, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SSH.Port != 2200 || cfg.SSH.CommandTimeout != 41*time.Second || cfg.SSH.ConnectRetries != 0 || cfg.SSH.KnownHosts != filepath.Join(layout.ConfigDir(), "hosts") || cfg.Environment.SSH != cfg.SSH || !cfg.StationPolicy.RequireTicket || len(cfg.StationPolicy.Windows) != 1 {
+		t.Fatalf("wrong effective settings %+v", cfg.SSH)
+	}
+	for _, s := range []string{"max_controllers: -1", "windows: [bad]"} {
+		if err := bootstrap.ValidateSettings([]byte("changes: {" + s + "}")); !errors.Is(err, bootstrap.ErrConfig) {
+			t.Fatalf("accepted %s: %v", s, err)
+		}
 	}
 }

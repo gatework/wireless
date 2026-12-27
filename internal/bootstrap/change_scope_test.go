@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -26,13 +26,22 @@ func TestStationStaticInventoryRechecked(t *testing.T) {
 	if err != nil || len(issues) > 0 {
 		t.Fatal(issues, err)
 	}
-	plans, err := scope.StationPlans(action.KindBlock, targets, cfg.Vendor(), time.Now().UTC(), "test")
+	plans, err := scope.StationPlans(action.KindBlock, targets, cfg.Vendor(), time.Now().UTC(), "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	review := &bootstrap.StationReview{Plans: plans, Selection: cfg.StationSelection(scope, inputs, targets)}
 	if err := cfg.CheckStationScope(t.Context(), review, nil); err != nil {
 		t.Fatal(err)
+	}
+	if !cfg.StationAllowed(t.Context(), review, plans[0].Target()) {
+		t.Fatal("initial scope not authorized")
+	}
+	for _, body := range []string{"controllers: []", initial + "\nchanges: {require_ticket: true}"} {
+		write(t, cfg.Path, body, 0600)
+		if cfg.StationAllowed(t.Context(), review, plans[0].Target()) {
+			t.Fatalf("allowed after settings change: %s", body)
+		}
 	}
 	for _, body := range []string{
 		"controllers: []",

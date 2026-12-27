@@ -12,7 +12,6 @@ import (
 type sighting struct {
 	obs        roam.Observation
 	controller string
-	ssid       string
 	group      key
 	conflict   bool
 }
@@ -45,9 +44,9 @@ func (p *period) observe(controller string, at time.Time, k key, v *wireless.Cli
 	last := p.tracks[c.MAC].last
 	k.name = retainName(last.group.name, k.name)
 	o := roam.Observation{MAC: c.MAC, Host: v.Controller.Host, AP: retainName(last.obs.AP, c.APName), At: at,
-		Radio: c.RadioID, Channel: c.Channel, RSSI: c.RSSI, Online: c.Online, OnlineKnown: c.OnlineKnown}
+		SSID: retainName(last.obs.SSID, c.SSID), DeviceKey: controller, APID: c.APID, BSSID: c.BSSID, Radio: c.RadioID, Channel: c.Channel, RSSI: c.RSSI, Online: c.Online, OnlineKnown: c.OnlineKnown}
 	p.pending[c.MAC] = len(p.arrivals)
-	p.arrivals = append(p.arrivals, sighting{obs: o, controller: controller, ssid: retainName(last.ssid, c.SSID), group: k})
+	p.arrivals = append(p.arrivals, sighting{obs: o, controller: controller, group: k})
 }
 
 func (p *period) begin(ctx context.Context, id string, params roam.Params) error {
@@ -94,11 +93,7 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 		}
 		prev := p.tracks[mac]
 		gap := to.obs.At.Sub(prev.last.obs.At)
-		// A reused management address does not establish an inter-AC
-		// transition. Both identifiers must agree about a change of AC.
-		sameID := prev.last.controller == to.controller
-		sameHost := prev.last.obs.Host == to.obs.Host
-		if gap <= 0 || gap > params.Window || prev.last.ssid != to.ssid || sameID != sameHost {
+		if !params.Continuous(prev.last.obs, to.obs) {
 			prev = station{}
 		} else {
 			p.transition(&prev, to, params, gap)

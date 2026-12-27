@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	ncbootstrap "github.com/gatework/net-connector/bootstrap"
@@ -16,14 +16,15 @@ import (
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/vendors"
 
-	"github.com/gatework/netops/assess"
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/credential"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/assess"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/credential"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless/adapter/sightings"
 	"github.com/gatework/wireless/diagnose"
@@ -40,6 +41,15 @@ var ErrCredentials = errors.New("bootstrap: device username and password require
 
 // ErrNoTargets reports that no controller matched.
 var ErrNoTargets = errors.New("bootstrap: no controllers configured or selected")
+
+// RequestLimits shares connection admission across independent job requests.
+type RequestLimits = ncbootstrap.ServiceLimits
+
+// LocalRequest bounds one foreground command while preserving caller limits.
+func LocalRequest(ctx context.Context) (context.Context, error) {
+	var limits RequestLimits
+	return limits.Local(ctx)
+}
 
 // Vendor returns the H3C vendor in the configured time zone.
 func (c *Config) Vendor() *h3c.Vendor { return h3c.New(h3c.Options{Location: c.Location}) }
@@ -148,14 +158,17 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	if c.queryPort != nil {
 		return c.queryPort, nil
 	}
-	if !c.HasCredentials(ctx) {
-		return nil, ErrCredentials
+	if _, err := c.credentials().Lookup(ctx, device.Device{Platform: h3c.Platform}); err != nil {
+		if errors.Is(err, credential.ErrNotFound) {
+			return nil, errors.Join(ErrCredentials, err)
+		}
+		return nil, err
 	}
 	if c.useEnvironmentPort() {
 		// Explicit operations already resolved the settings and credentials.
 		profile := *c.Environment
 		profile.EnvFile = ""
-		return environmentPort(nbootstrap.Env{App: "wireless", Environ: c.env}, profile, c.home), nil
+		return environmentPort(nbootstrap.Env{App: "wireless", Home: c.home, Environ: c.env}, profile, "", true), nil
 	}
 	var recorder sessionRecorder
 	if !c.disableRecording {
@@ -178,7 +191,7 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 	options := ssh.Options{
 		KnownHosts: c.SSH.KnownHosts,
 		HostKeys:   ssh.Policy(c.SSH.HostKeyPolicy),
-		Jump:       c.SSH.JumpHost,
+		Jump:       c.SSH.Jump,
 		Timeout:    durationOr(c.SSH.LoginTimeout, 30*time.Second),
 	}
 	if c.Environment != nil {
@@ -189,25 +202,6 @@ func (c *Config) Dialer(ctx context.Context) (ops.Dialer, error) {
 		return nil, fmt.Errorf("%w: ssh: %w", ErrConfig, err)
 	}
 	return d.Port(), nil
-}
-
-// queryEnvironmentPort preserves explicit credentials and settings-relative
-// dotenv discovery. The shared environment uses its normal home by default.
-func queryEnvironmentPort(env nbootstrap.Env, profile nbootstrap.Environment, path string, o Options) ops.Dialer {
-	profile.EnvFile = nbootstrap.ResolvePath(o.EnvPath, ".", o.Home)
-	switch {
-	case o.NoSettings:
-		env.Home = "" // no implicit home dotenv
-	case profile.EnvFile == "" && path != "" && filepath.Dir(path) != filepath.Dir(env.ConfigPath()):
-		// With custom settings, discover the optional sibling in place of
-		// the home dotenv. Connector opens it only when a device is needed.
-		env.Home = ""
-		sibling := filepath.Join(filepath.Dir(path), ".env")
-		if _, err := os.Stat(sibling); !errors.Is(err, os.ErrNotExist) {
-			profile.EnvFile = sibling
-		}
-	}
-	return environmentPort(env, profile, o.Home)
 }
 
 // Targets returns the controllers to visit: the configured list plus the
@@ -234,23 +228,39 @@ func (c *Config) SelectTargets(ctx context.Context, sel device.Selector) ([]devi
 	if c.bound {
 		return nil, errInventory
 	}
-	sources := []inventory.Source{inventory.Static{Label: "controllers", Records: c.Controllers}}
+	inv, validation := device.New(c.Controllers)
+	if len(validation.Rejected) != 0 {
+		return nil, fmt.Errorf("%w: rejected %d configured controllers", ErrConfig, len(validation.Rejected))
+	}
 	if c.netdisco != nil && c.Cache.Mode != workflow.ModeOffline {
-		sources = append(sources, c.netdiscoSource())
+		// Validate the dynamic source separately. Load's final validation
+		// covers only the last source when static overrides are also present.
+		discovered, reports, validation, err := inventory.Load(ctx, c.netdiscoSource())
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap: inventory: %w", err)
+		}
+		if len(reports) != 1 || reports[0].Stale {
+			return nil, failure.New(failure.CodeDrifted, "bootstrap: Netdisco inventory").Because("stale_inventory")
+		}
+		if n := len(validation.Rejected) + reports[0].Dropped[inventory.DropInvalidAddress]; n != 0 {
+			return nil, fmt.Errorf("%w: Netdisco rejected %d controller identities", ErrConfig, n)
+		}
+		inv = discovered.Merge(inv)
 	}
-	// Netdisco first, so that the operator's controller list wins.
-	if len(sources) == 2 {
-		sources[0], sources[1] = sources[1], sources[0]
-	}
-	inv, _, _, err := inventory.Load(ctx, sources...)
-	if err != nil {
-		return nil, fmt.Errorf("bootstrap: inventory: %w", err)
-	}
-	out := inv.Select(sel)
+	out := slices.DeleteFunc(inv.Select(sel), func(d device.Device) bool { return d.Platform != h3c.Platform })
 	if len(out) == 0 {
 		return nil, ErrNoTargets
 	}
 	return out, nil
+}
+
+// DynamicInventory reports whether an offline preview omits discovery.
+func (c *Config) DynamicInventory() bool {
+	return c.Environment == nil && c.netdisco != nil
+}
+
+func validateNetdisco(cfg inventory.NetdiscoConfig) error {
+	return (inventory.Netdisco{Config: cfg, Classifier: vendors.Builtin()}).Validate()
 }
 
 func (c *Config) netdiscoSource() inventory.Netdisco {
@@ -270,4 +280,53 @@ func durationOr(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// overridePort provides lazy access for injected transports and session recorders.
+// Production sessions use net-connector's EnvironmentPort directly.
+type overridePort struct {
+	config   Config
+	options  Options
+	settings nbootstrap.Env
+	mu       sync.Mutex
+	port     ops.Dialer
+}
+
+func (p *overridePort) CheckCredentials(ctx context.Context, d device.Device) error {
+	port, err := p.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return port.CheckCredentials(ctx, d)
+}
+
+func (p *overridePort) Open(ctx context.Context, d device.Device, run func(context.Context, ops.Session) error) (error, error) {
+	port, err := p.resolve(ctx)
+	if err != nil {
+		return err, nil
+	}
+	return port.Open(ctx, d, run)
+}
+
+func (p *overridePort) resolve(ctx context.Context) (ops.Dialer, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.port != nil {
+		return p.port, nil
+	}
+	cfg := p.config
+	env, err := p.settings.LoadCredentials(ctx, cfg.Path, p.options.EnvPath, p.options.NoSettings)
+	if err != nil {
+		code := failure.CodeInvalid
+		if errors.Is(err, os.ErrNotExist) {
+			code = failure.CodeNoCreds
+		}
+		return nil, failure.Wrap(code, "load controller credentials", err)
+	}
+	cfg.env = env
+	p.port, err = cfg.Dialer(ctx)
+	return p.port, err
 }

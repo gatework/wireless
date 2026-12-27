@@ -3,18 +3,23 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/gatework/netops/lease"
-
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/rollout"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/lease"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/rollout"
 
 	"github.com/gatework/wireless/action"
 )
@@ -22,6 +27,7 @@ import (
 // ApplyRequest executes station actions, one plan per controller.
 type ApplyRequest struct {
 	Authorize func(device.Device) error
+	Policy    governance.Policy
 	Leases    *lease.Manager
 	Holder    lease.Holder
 	Plans     []*change.Plan[action.State]
@@ -29,7 +35,8 @@ type ApplyRequest struct {
 	Dialer    ops.Dialer
 	Journal   func(p *change.Plan[action.State]) apply.Journal
 	// Save persists the configuration after a verified block or unblock.
-	Save bool
+	Save           bool
+	SaveProcedures map[string]evidence.Digest
 	// Recheck repeats only the prechecks of an already completed review.
 	// A drifted step requires a new plan even if the same MAC returned.
 	Recheck bool
@@ -38,16 +45,95 @@ type ApplyRequest struct {
 	Now      func() time.Time
 }
 
+// DefaultControllerLimit bounds a whole authorization, regardless of how many
+// single-controller rounds are needed to execute it.
+const DefaultControllerLimit = 16
+
+// CheckAuthority validates the entire request before consuming a one-shot
+// review or opening any controller. Dispatch performs the same checks again.
+func (r ApplyRequest) CheckAuthority(ctx context.Context) (ops.Governance, error) {
+	if r.Now == nil {
+		r.Now = time.Now
+	}
+	g, err := r.gate()
+	if err != nil {
+		return ops.Governance{}, err
+	}
+	for _, p := range r.Plans {
+		if err := ctx.Err(); err != nil {
+			return ops.Governance{}, err
+		}
+		if err := r.Authorize(p.Target()); err != nil {
+			return ops.Governance{}, err
+		}
+	}
+	return g, nil
+}
+
+func (r ApplyRequest) gate() (ops.Governance, error) {
+	if r.Authorize == nil || strings.TrimSpace(r.Holder.Actor) == "" {
+		return ops.Governance{}, ops.ErrUnauthorized
+	}
+	if len(r.Plans) == 0 || r.Plans[0] == nil {
+		return ops.Governance{}, action.ErrInvalid
+	}
+	first := r.Plans[0].Meta()
+	seen := make(map[string]*change.Plan[action.State])
+	devices := make(map[string]bool)
+	for _, p := range r.Plans {
+		if p == nil {
+			return ops.Governance{}, action.ErrInvalid
+		}
+		meta := p.Meta()
+		if meta.Ticket != first.Ticket || meta.Author != first.Author || seen[meta.ID] != nil {
+			return ops.Governance{}, ops.ErrDenied
+		}
+		if c, ok := action.Of(p); !ok || c.Requires != "" && !action.LinkedKick(seen[c.Requires], p) {
+			return ops.Governance{}, action.ErrInvalid
+		}
+		seen[meta.ID] = p
+		d := p.Target()
+		devices[cache.DeviceKey(d, d.Labels["view"])] = true
+	}
+	policy := r.Policy
+	if policy.MaxDevices[governance.ClassNormal] == 0 {
+		limits := map[governance.Class]int{}
+		maps.Copy(limits, policy.MaxDevices)
+		limits[governance.ClassNormal] = DefaultControllerLimit
+		policy.MaxDevices = limits
+	}
+	g := ops.Governance{Policy: policy, Request: governance.Request{Class: governance.ClassNormal, Author: first.Author, Ticket: first.Ticket, Devices: len(devices), Now: r.Now()}}
+	if !governance.Gate(policy, g.Request).Allowed {
+		return ops.Governance{}, ops.ErrDenied
+	}
+	return g, nil
+}
+
 // Apply runs the plans. Actions on different controllers run at once;
 // several actions on one controller run one after another, each round in
 // its own session, so that every plan keeps its own journal and outcome.
 // There is no canary or failure budget: the actions are independent.
 func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
+	if r.Now == nil {
+		r.Now = time.Now
+	}
+	gate, err := r.CheckAuthority(ctx)
+	if err != nil {
+		return nil, err
+	}
+	authorize := func(d device.Device) error {
+		req := gate.Request
+		req.Now = r.Now()
+		if !governance.Gate(gate.Policy, req).Allowed {
+			return ops.ErrDenied
+		}
+		return r.Authorize(d)
+	}
 	mode := apply.ModeExecute
 	if r.Recheck {
 		mode = apply.ModeDryRun
 	}
-	succeeded := map[string]bool{}
+	kickReady := map[string]bool{}
 	var out []ops.Outcome
 	for _, round := range rounds(r.Plans) {
 		var ready []*change.Plan[action.State]
@@ -56,7 +142,7 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 			if !ok {
 				return out, failure.New(failure.CodeProtocol, "workflow: not a station action")
 			}
-			if !r.Recheck && c.Requires != "" && !succeeded[c.Requires] {
+			if !r.Recheck && c.Requires != "" && !kickReady[c.Requires] {
 				o, err := r.skipDependent(ctx, p)
 				out = append(out, o)
 				if err != nil {
@@ -69,18 +155,20 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 		if len(ready) == 0 {
 			continue
 		}
-		first, _ := action.Of(ready[0])
-		save := !r.Recheck && r.Save && first.Action != action.KindKick
+		save, procedures := r.roundSaves(ready)
 		rep, err := ops.Deploy(ctx, ops.DeployRequest[action.State]{
-			Authorize: r.Authorize, Reauthorize: r.Authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
+			Governance: &gate,
+			Authorize:  authorize, Reauthorize: authorize, Leases: r.Leases, Holder: r.Holder, Plans: ready, Dialer: r.Dialer, Read: readback(r.Renderer, r.Observed), Journal: r.Journal,
 			Strategy: rollout.Strategy{WaveSize: min(len(round), batch.MaxWorkers), MaxFailures: len(round)},
-			Mode:     mode, Save: save, Now: r.Now,
+			Mode:     mode, Save: save, SaveProcedures: procedures, Now: r.Now,
 		})
 		for _, w := range rep.Waves {
 			for _, o := range w.Outcomes {
-				o = StationOutcome(o, save, r.Recheck)
-				out = append(out, o)
-				succeeded[o.Plan] = o.Succeeded()
+				// Compute the dependency from the original SDK outcome. An
+				// independent startup read is not needed for a reviewed kick,
+				// but any other failure must prevent the dependent write.
+				kickReady[o.Plan] = mayFollowBlock(o, save)
+				out = append(out, StationOutcome(o, save, r.Recheck))
 			}
 		}
 		if err != nil {
@@ -90,13 +178,42 @@ func Apply(ctx context.Context, r ApplyRequest) ([]ops.Outcome, error) {
 	return out, nil
 }
 
+func mayFollowBlock(o ops.Outcome, save bool) bool {
+	r := o.Record
+	if !o.Succeeded() || r.Mode != apply.ModeExecute || r.Pending != nil {
+		return false
+	}
+	if r.Status == apply.StatusSatisfied {
+		return !r.Sent()
+	}
+	return r.Status == apply.StatusVerified && r.Acked > 0 &&
+		(!save || SaveAcknowledged(r))
+}
+
+// SaveAcknowledged requires both the vendor confirmation and its durable step.
+// It does not assert that the startup configuration was independently read.
+func SaveAcknowledged(r apply.Record) bool {
+	receipt := r.SaveReceipt
+	return receipt != nil && receipt.Attempted && receipt.Sent && receipt.Confirmed &&
+		!receipt.Uncertain && !r.Unconfirmed && r.Pending == nil &&
+		slices.ContainsFunc(r.Steps, func(s apply.Step) bool { return s.Stage == apply.StageSave && s.Acked })
+}
+
 // StationOutcome applies the same save and replay requirements to live
 // outcomes and outcomes reconstructed from a journal.
 func StationOutcome(o ops.Outcome, save, recheck bool) ops.Outcome {
+	// Both live and recovered outcomes must prove the save in the per-step
+	// journal. A summary alone cannot attest a command or startup state.
+	o.Saved, o.SaveReceipt = false, nil
+	if o.Record.SaveReceipt != nil {
+		receipt := *o.Record.SaveReceipt
+		o.SaveReceipt = &receipt
+		o.Saved = save && receipt.StartupVerified && SaveAcknowledged(o.Record)
+	}
 	switch {
 	case save && o.Record.Sent() && !o.Saved && o.Succeeded():
-		// A failed final journal write can interrupt the session before
-		// Save even when the record is subsequently finalized.
+		// Both a missing save receipt and ACK without startup proof need
+		// human review. Keep the independently verified runtime status.
 		o.Codes = append(o.Codes, failure.CodeUnconfirmed)
 	case recheck && o.Record.Status == apply.StatusDryRun && o.Succeeded():
 		// The SDK considers "ready to write" a successful dry run.
@@ -154,7 +271,7 @@ func readback(rd action.Renderer, observed func(context.Context, *change.Plan[ac
 		if !ok {
 			return action.State{}, failure.New(failure.CodeProtocol, "workflow: not a station action")
 		}
-		got, err := s.Collect(ctx, []string{c.Script.Readback})
+		got, err := ops.RunProbes(ctx, s, p.Target(), []ops.ProbeStage{{Commands: []string{c.Script.Readback}}})
 		if err != nil {
 			return action.State{}, err
 		}
@@ -174,4 +291,19 @@ func readback(rd action.Renderer, observed func(context.Context, *change.Plan[ac
 		}
 		return st, nil
 	}
+}
+
+// The deploy API applies a single save policy to an entire round. Rounds
+// are homogeneous, and kick and read-only rounds never authorize a save.
+func (r ApplyRequest) roundSaves(ready []*change.Plan[action.State]) (bool, map[string]evidence.Digest) {
+	first, _ := action.Of(ready[0])
+	if r.Recheck || !r.Save || first.Action == action.KindKick {
+		return false, nil
+	}
+	procedures := make(map[string]evidence.Digest, len(ready))
+	for _, p := range ready {
+		id := p.Target().ID
+		procedures[id] = r.SaveProcedures[id]
+	}
+	return true, procedures
 }

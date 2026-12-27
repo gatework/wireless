@@ -13,16 +13,16 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gatework/net-connector/transport"
-	"github.com/gatework/net-connector/transport/ssh"
 
-	"github.com/gatework/netops/batch"
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/notify"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/batch"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/notify"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -38,6 +38,8 @@ var ErrConfig = nbootstrap.ErrConfig
 type Options struct {
 	// Query defers environment credentials until a runtime read needs a device.
 	Query bool
+	// Reuse permits a bounded read before device credentials are needed.
+	Reuse bool
 	// Current selects the mutable cache for cache management commands.
 	Current     bool
 	Environment string
@@ -63,13 +65,18 @@ type Options struct {
 
 // file is the wireless.yml document.
 type file struct {
+	Changes struct {
+		MaxControllers int      `yaml:"max_controllers"`
+		RequireTicket  bool     `yaml:"require_ticket"`
+		Windows        []string `yaml:"windows"`
+	} `yaml:"changes"`
 	Environment string                    `yaml:"environment"`
 	Snapshot    string                    `yaml:"snapshot"`
 	Cache       cacheFile                 `yaml:"cache"`
 	Parallel    int                       `yaml:"parallel"`
 	Timezone    string                    `yaml:"timezone"`
 	Controllers []controllerEntry         `yaml:"controllers"`
-	SSH         sshFile                   `yaml:"ssh"`
+	SSH         yaml.Node                 `yaml:"ssh"`
 	Thresholds  yaml.Node                 `yaml:"thresholds"`
 	Quality     yaml.Node                 `yaml:"quality"`
 	Roaming     yaml.Node                 `yaml:"roaming"`
@@ -116,18 +123,11 @@ type controllerEntry struct {
 	Name   string            `yaml:"name"`
 }
 
-type sshFile struct {
-	Port           int           `yaml:"port"`
-	HostKeyPolicy  string        `yaml:"host_key_policy"`
-	KnownHosts     string        `yaml:"known_hosts"`
-	JumpHost       string        `yaml:"jump_host"`
-	LoginTimeout   time.Duration `yaml:"login_timeout"`
-	CommandTimeout time.Duration `yaml:"command_timeout"`
-	ConnectRetries int           `yaml:"connect_retries"`
-}
-
 // Config is the resolved configuration.
 type Config struct {
+	Sources          Sources
+	StationPolicy    governance.Policy
+	source           Options
 	Environment      *nbootstrap.Environment
 	bound            bool
 	members          *device.Inventory
@@ -143,7 +143,8 @@ type Config struct {
 	Snapshot string
 	// SnapshotSet is the inventory-bound manifest used for every fixed read.
 	SnapshotSet *snapshot.Set
-	// CacheDir is the local capture cache every query reads.
+	// CacheDir stores private sightings and standalone captures. A named
+	// environment keeps its runtime captures in Environment.CacheDir.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
 	Cache       workflow.Policy
@@ -151,7 +152,7 @@ type Config struct {
 	Location    *time.Location
 	Controllers []device.Device
 	Sites       trend.Sites
-	SSH         sshFile
+	SSH         nbootstrap.SSHSettings
 	// Models holds the diagnosis thresholds, quality profile and roaming
 	// parameters, each the defaults overlaid by wireless.yml.
 	Models diagnose.Options
@@ -172,15 +173,14 @@ type Config struct {
 func Load(ctx context.Context, o Options) (*Config, error) {
 	process := nbootstrap.Environ(o.Environ)
 	settings := nbootstrap.Env{App: "wireless", Environ: process, Home: o.Home}
-	f, path, profile, err := o.readSettings(ctx, settings)
+	f, doc, profile, err := o.readSettings(ctx, settings)
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{Path: path, transport: o.Transport, recorder: o.Recorder, disableRecording: o.DisableRecording, home: o.Home, bound: o.OperatorEnvironment != ""}
+	c := &Config{source: o, Path: doc.Path, transport: o.Transport, recorder: o.Recorder, disableRecording: o.DisableRecording, home: o.Home, bound: o.OperatorEnvironment != ""}
 	c.Environment = profile
 	if profile != nil {
-		profile.SSH.LoginTimeout = durationOr(profile.SSH.LoginTimeout, 30*time.Second)
-		profile.SSH.CommandTimeout = durationOr(profile.SSH.CommandTimeout, 5*time.Minute)
+		c.SSH = profile.SSH
 		c.members, err = inventory.ReadFile(ctx, profile.Inventory)
 		if err != nil {
 			return nil, err
@@ -193,32 +193,34 @@ func Load(ctx context.Context, o Options) (*Config, error) {
 	}
 	useDefaultSnapshot := !o.Live && !o.Current
 	pinned := useDefaultSnapshot && cmp.Or(o.Snapshot, process["WIRELESS_SNAPSHOT"], f.Snapshot) != ""
-	if !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline)) {
-		if o.Query && c.useEnvironmentPort() {
-			c.queryPort = queryEnvironmentPort(settings, *profile, c.Path, o)
-		} else {
-			c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
-			if err != nil {
-				return nil, err
-			}
+	online := !pinned && !o.Offline && (o.Live || f.Cache.Refresh != string(workflow.ModeOffline))
+	// Dynamic discovery needs Netdisco credentials to identify the targets.
+	lazy := online && (o.Query || o.Reuse) && (profile != nil || f.Netdisco == nil)
+	if online && !lazy {
+		c.env, err = settings.LoadCredentials(ctx, c.Path, o.EnvPath, o.NoSettings)
+		if err != nil {
+			return nil, err
 		}
 	}
 	name := o.OperatorEnvironment
 	if profile != nil {
 		name = profile.Name
 	}
-	if err := c.apply(f, o.Home, settings.ToolDir(name)); err != nil {
+	if err := c.apply(f, o.Home, settings.ToolDir(name), process["WIRELESS_CACHE"]); err != nil {
 		return nil, err
 	}
 	if profile != nil {
-		ssh := profile.SSH
-		c.SSH = sshFile{Port: ssh.Port, HostKeyPolicy: ssh.HostKeyPolicy, KnownHosts: ssh.KnownHosts, JumpHost: ssh.Jump, LoginTimeout: ssh.LoginTimeout, CommandTimeout: ssh.CommandTimeout, ConnectRetries: ssh.ConnectRetries}
+		profile.SSH = c.SSH
 	}
 	if useDefaultSnapshot {
-		id := cmp.Or(o.Snapshot, c.env["WIRELESS_SNAPSHOT"], f.Snapshot)
+		id := cmp.Or(o.Snapshot, process["WIRELESS_SNAPSHOT"], f.Snapshot)
 		if err := c.pinSnapshot(ctx, id); err != nil {
 			return nil, err
 		}
+	}
+	c.resolveSources(doc, process, f)
+	if lazy {
+		c.queryPort = lazyDialer(c, settings, o)
 	}
 	return c, nil
 }
@@ -247,7 +249,7 @@ func (c *Config) pinSnapshot(ctx context.Context, id string) error {
 	return nil
 }
 
-func (c *Config) apply(f file, home, data string) error {
+func (c *Config) apply(f file, home, data, cacheOverride string) error {
 	if err := f.validateLimits(); err != nil {
 		return err
 	}
@@ -266,7 +268,12 @@ func (c *Config) apply(f file, home, data string) error {
 	yamlPath := func(p string) string {
 		return nbootstrap.ResolvePath(p, filepath.Dir(c.Path), home)
 	}
-	custom := firstNonEmpty(nbootstrap.ResolvePath(c.env["WIRELESS_CACHE"], ".", home), yamlPath(f.Cache.Dir))
+	// Loading device credentials is optional and lazy. It must never change
+	// which evidence a query reads or which cache a collector updates.
+	if cacheOverride != "" && !validPath(cacheOverride) {
+		return fmt.Errorf("%w: invalid WIRELESS_CACHE", ErrConfig)
+	}
+	custom := firstNonEmpty(nbootstrap.ResolvePath(cacheOverride, ".", home), yamlPath(f.Cache.Dir))
 	c.CacheDir = firstNonEmpty(DataPath(custom), filepath.Join(data, "cache"))
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
@@ -282,12 +289,16 @@ func (c *Config) apply(f file, home, data string) error {
 		}
 		c.Location = loc
 	}
+	if err := c.applyStationPolicy(f); err != nil {
+		return err
+	}
 	if err := c.applyModels(f); err != nil {
 		return err
 	}
 	c.History = time.Duration(f.HistoryDays) * 24 * time.Hour
-	c.SSH = f.SSH
-	c.SSH.KnownHosts = yamlPath(f.SSH.KnownHosts)
+	if err := c.applySSH(f.SSH, yamlPath); err != nil {
+		return err
+	}
 	c.PolicyPath = yamlPath(f.Policy)
 	c.JournalDir = firstNonEmpty(DataPath(yamlPath(f.Journal)), filepath.Join(data, "actions"))
 	if err := c.configureNetdisco(f.Netdisco, yamlPath); err != nil {
@@ -312,12 +323,23 @@ func (c *Config) configureNetdisco(cfg *inventory.NetdiscoConfig, yamlPath func(
 		return nil
 	}
 	nd := *cfg
+	if nd.CacheMode == string(inventory.CacheOnly) && nd.CacheDirectory == "" {
+		return fmt.Errorf("%w: netdisco.cache_mode only requires netdisco.cache_directory", ErrConfig)
+	}
+	for _, path := range []string{nd.CacheDirectory, nd.DBSSLRootCert} {
+		if path != "" && !validPath(path) {
+			return fmt.Errorf("%w: invalid netdisco path", ErrConfig)
+		}
+	}
+	if slices.ContainsFunc(nd.Platforms, func(p string) bool { return p != h3c.Platform }) {
+		return fmt.Errorf("%w: netdisco.platforms supports only %s", ErrConfig, h3c.Platform)
+	}
 	if nd.Source == "" || nd.Source == inventory.NetdiscoHTTP {
 		// The URL may be supplied via ND_URL at runtime. Validate all
 		// other fields without persisting a substitute in the config.
 		nd.URL = cmp.Or(nd.URL, c.env["ND_URL"], "https://netdisco.invalid")
 	}
-	if err := nd.Validate(); err != nil {
+	if err := validateNetdisco(nd); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	nd.URL = cfg.URL
@@ -364,14 +386,10 @@ func (f file) validateLimits() error {
 		return fmt.Errorf("%w: history_days must be between 0 and %d", ErrConfig, maxDays)
 	case f.Cache.Timeout < 0 || f.Cache.RetryAfter < 0:
 		return fmt.Errorf("%w: cache.timeout and cache.retry_after must be non-negative", ErrConfig)
-	case f.SSH.Port < 0 || f.SSH.Port > 65535 || f.SSH.ConnectRetries < 0 || f.SSH.ConnectRetries > 5 ||
-		f.SSH.LoginTimeout < 0 || f.SSH.CommandTimeout < 0:
-		return fmt.Errorf("%w: invalid ssh port, retries or timeout", ErrConfig)
 	}
-	if f.SSH.HostKeyPolicy != "" {
-		_, err := ssh.New(ssh.Options{HostKeys: ssh.Policy(f.SSH.HostKeyPolicy), KnownHosts: f.SSH.KnownHosts})
-		if err != nil {
-			return fmt.Errorf("%w: ssh.host_key_policy: %w", ErrConfig, err)
+	for _, path := range []string{f.Cache.Dir, f.Policy, f.Journal, f.Watch.Events.File} {
+		if path != "" && !validPath(path) {
+			return fmt.Errorf("%w: invalid settings path", ErrConfig)
 		}
 	}
 	return nil
@@ -442,5 +460,52 @@ func ValidateSettings(body []byte) error {
 		return err
 	}
 	var c Config
-	return c.apply(f, "", "")
+	return c.apply(f, "", "", "")
+}
+
+func lazyDialer(c *Config, settings nbootstrap.Env, o Options) ops.Dialer {
+	if c.transport != nil || c.recorder != nil || c.disableRecording {
+		return &overridePort{config: *c, settings: settings, options: o}
+	}
+	resolved := nbootstrap.Environment{SSH: c.SSH}
+	if c.Environment != nil {
+		resolved = *c.Environment
+	}
+	resolved.EnvFile = o.EnvPath
+	return environmentPort(settings, resolved, c.Path, o.NoSettings)
+}
+
+func (c *Config) applyStationPolicy(f file) error {
+	c.StationPolicy = governance.Policy{RequireTicket: f.Changes.RequireTicket, MaxDevices: map[governance.Class]int{governance.ClassNormal: cmp.Or(f.Changes.MaxControllers, workflow.DefaultControllerLimit)}}
+	for _, spec := range f.Changes.Windows {
+		w, err := governance.ParseWindow(spec, c.Location)
+		if err != nil {
+			return fmt.Errorf("%w: changes.windows: %w", ErrConfig, err)
+		}
+		c.StationPolicy.Windows = append(c.StationPolicy.Windows, w)
+	}
+	if err := c.StationPolicy.Validate(); err != nil {
+		return fmt.Errorf("%w: changes: %w", ErrConfig, err)
+	}
+	return nil
+}
+
+func (c *Config) applySSH(node yaml.Node, yamlPath func(string) string) error {
+	// Overlay only fields supplied by the tool, including explicit zero retries.
+	if !node.IsZero() {
+		body, err := yaml.Marshal(node)
+		if err != nil {
+			return fmt.Errorf("%w: ssh: %w", ErrConfig, err)
+		}
+		if err := nbootstrap.DecodeYAML(body, &c.SSH); err != nil {
+			return err
+		}
+		c.SSH.KnownHosts = yamlPath(c.SSH.KnownHosts)
+	}
+	if err := c.SSH.Validate(); err != nil {
+		return err
+	}
+	c.SSH.LoginTimeout = durationOr(c.SSH.LoginTimeout, 30*time.Second)
+	c.SSH.CommandTimeout = durationOr(c.SSH.CommandTimeout, 5*time.Minute)
+	return nil
 }

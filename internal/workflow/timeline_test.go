@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
@@ -30,6 +30,7 @@ func TestTimelineContinuity(t *testing.T) {
 		move       roam.EventKind
 	}{
 		{"unchanged_ssid", 3, false, roam.EventRoam},
+		{"missing_controller", 3, true, ""},
 		{"different_ssid", 3, false, ""},
 		{"reused", 2, false, roam.EventRoam},
 		{"absent", 2, false, ""},
@@ -76,7 +77,11 @@ func TestTimelineContinuity(t *testing.T) {
 				}
 				return nil
 			})
-			r, err := workflow.Timeline(t.Context(), h, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams())
+			expected := map[string]bool{"ac1": true}
+			if tc.name == "missing_controller" {
+				expected["ac2"] = true
+			}
+			r, err := workflow.Timeline(t.Context(), h, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams(), expected)
 			if err != nil || r.Incomplete != tc.incomplete || len(r.Events) != tc.count || r.Events[tc.count-1].Transition != tc.move {
 				t.Fatalf("timeline = %+v, err %v", r, err)
 			}
@@ -85,11 +90,29 @@ func TestTimelineContinuity(t *testing.T) {
 					t.Fatalf("missing command evidence %+v", e)
 				}
 			}
+			// The same verified polls drive fleet and per-station reports.
+			// The timeline additionally knows which controllers were expected.
+			if tc.name == "missing_controller" {
+				return
+			}
+			tracks, found, err := workflow.Mobility(t.Context(), h, v, t0.Add(-time.Hour), t0, roam.DefaultParams(), func(m wireless.MAC) bool { return m == mac })
+			if err != nil || !found || len(tracks) != 1 || tracks[0].MAC != mac {
+				t.Fatalf("mobility = %+v found %v err %v", tracks, found, err)
+			}
+			tr := tracks[0]
+			if tc.move == "" && len(tr.Events) != 0 || tc.move != "" && (len(tr.Events) == 0 || tr.Events[len(tr.Events)-1].Kind != tc.move) {
+				t.Fatalf("different movement evidence %+v", tr)
+			}
+			for _, event := range tr.Events {
+				if event.To.Collection == "" || event.To.DeviceKey != cache.DeviceKey(d, "") || event.To.SSID != "staff" {
+					t.Fatalf("lost provenance %+v", event)
+				}
+			}
 		})
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := workflow.Timeline(ctx, nil, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams()); !errors.Is(err, context.Canceled) {
+	if _, err := workflow.Timeline(ctx, nil, v, mac, t0.Add(-time.Hour), t0, roam.DefaultParams(), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation: %v", err)
 	}
 }

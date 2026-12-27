@@ -7,14 +7,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
@@ -24,27 +26,56 @@ import (
 // defaultSince is how far back roaming history is read by default.
 const defaultSince = 24 * time.Hour
 
-// tracks reads the sighting journal since d ago and analyzes it per
-// station. keep, when set, limits the stations. It returns nil when the
-// journal holds nothing, so rules that need history are skipped rather
-// than concluding "no roaming problems".
+// tracks replays only the identities selected by the current query.
+// A complete empty or failed table takes precedence over positive sightings.
 func (a *app) tracks(ctx context.Context, d time.Duration, keep func(wireless.MAC) bool) ([]roam.Track, error) {
 	cfg, err := a.config(ctx)
-	// Imported runtime snapshots contain controller responses. Wireless
-	// accumulates its local sightings journal independently of those captures.
-	if err != nil || cfg.Snapshot != "" {
+	if err != nil || cfg.Snapshot != "" || a.fresh == nil || len(a.fresh.Controllers) == 0 {
 		return nil, err
 	}
-	allowed := a.historyHosts()
+	path, err := a.historyPath(cfg)
+	if err != nil {
+		return nil, err
+	}
+	targets, keys := a.trackScope()
+	if len(targets) == 0 {
+		return nil, nil
+	}
 	now := a.env.Now()
+	history := observations.History{Path: path, Targets: targets}
+	tracks, found, err := workflow.Mobility(ctx, history, cfg.Vendor(), now.Add(-d), now.Add(time.Nanosecond), cfg.Models.Roaming, keep)
+	if found || err != nil {
+		return tracks, err
+	}
+	return journalTracks(ctx, cfg, now.Add(-d), now, keys, keep)
+}
+
+// Never widen the scope if a host has two identities or a receipt no longer
+// matches the selected device. A nil History.Targets would select every AC.
+func (a *app) trackScope() ([]device.Device, map[string]string) {
+	targets := make([]device.Device, 0, len(a.fresh.Controllers))
+	keys := make(map[string]string, len(a.fresh.Controllers))
+	for _, row := range a.fresh.Controllers {
+		d := row.Device
+		key := cache.DeviceKey(d, d.Labels["view"])
+		if !d.Mgmt.IsValid() || d.Mgmt.String() != row.Host || keys[row.Host] != "" || row.Receipt != nil && row.Receipt.DeviceKey() != key {
+			return nil, nil
+		}
+		keys[row.Host] = key
+		targets = append(targets, d)
+	}
+	return targets, keys
+}
+
+func journalTracks(ctx context.Context, cfg *bootstrap.Config, start, end time.Time, keys map[string]string, keep func(wireless.MAC) bool) ([]roam.Track, error) {
 	gaps := map[wireless.MAC]bool{}
 	journal := cfg.Sightings()
 	tracks, err := cfg.Models.Roaming.AnalyzeStream(ctx, func(ctx context.Context, visit func(roam.Observation)) error {
-		return journal.Walk(ctx, now.Add(-d), func(o roam.Observation) {
-			if o.At.After(now) || keep != nil && !keep(o.MAC) {
+		return journal.Walk(ctx, start, func(o roam.Observation) {
+			if o.At.After(end) || keep != nil && !keep(o.MAC) {
 				return
 			}
-			if allowed != nil && !allowed[o.Host] {
+			if o.DeviceKey == "" || keys[o.Host] != o.DeviceKey {
 				gaps[o.MAC] = true
 				return
 			}
@@ -76,7 +107,7 @@ func (a *app) historyHosts() map[string]bool {
 	return hosts
 }
 
-// prepareTracks reads the journal once even if an account matches many stations.
+// prepareTracks reads the history once even if an account matches many stations.
 func (a *app) prepareTracks(ctx context.Context, d time.Duration, views []wireless.ClientView) error {
 	if a.station != nil && a.station.history {
 		return nil
@@ -412,7 +443,17 @@ type stationSession struct {
 	read *stationRead
 }
 
-func (s stationSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
+var _ ops.IdentityReporter = stationSession{}
+
+func (s stationSession) Identity() cache.IdentityStatus {
+	if reporter, ok := s.Session.(ops.IdentityReporter); ok {
+		return reporter.Identity()
+	}
+	return cache.IdentityUnavailable
+}
+
+func (s stationSession) Collect(ctx context.Context, commands []string, b *budget.Budget) (capture.Capture, error) {
+	ctx = budget.WithContext(ctx, b)
 	// Return exactly this stage's outputs. NetOps validates the first stage
 	// before asking OptionalCommands for the controller-specific follow-up.
 	c, err := ops.RunProbes(ctx, s.Session, s.dev, []ops.ProbeStage{{Dimension: wireless.DimensionClients, Commands: commands}})

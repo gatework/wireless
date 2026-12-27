@@ -5,13 +5,13 @@ import (
 	"context"
 	"os"
 
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 
 	"github.com/gatework/wireless/internal/cli"
 )
 
 func main() {
-	os.Exit(ncli.RunProcess(run))
+	os.Exit(ncli.RunBoundCommandProcess(cli.OperatorCommands, cli.BindResult, run))
 }
 
 func run(ctx context.Context) int {

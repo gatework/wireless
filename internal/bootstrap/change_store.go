@@ -10,15 +10,19 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/lease"
+	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/net-connector/vendors"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/lease"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -28,24 +32,61 @@ import (
 
 // SavePlans stores the ordered, reviewed station actions under their full digest.
 func SavePlans(ctx context.Context, root string, plans []*change.Plan[action.State], save bool, selection StationSelection) (string, error) {
+	id, _, err := IssueStationReview(ctx, root, plans, save, selection)
+	return id, err
+}
+
+// IssueStationReview returns the exact review that was durably issued. The
+// caller can present the frozen procedures without recomputing vendor data.
+func IssueStationReview(ctx context.Context, root string, plans []*change.Plan[action.State], save bool, selection StationSelection) (string, *StationReview, error) {
 	envs := make([]change.Envelope, 0, len(plans))
 	for _, p := range plans {
 		env, err := p.Envelope()
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		envs = append(envs, env)
 	}
-	review := StationReview{Save: save, Steps: envs, Selection: selection}
+	review := StationReview{Plans: plans, Save: save, Steps: envs, Selection: selection}
+	if save {
+		review.SavePolicy = 1
+		review.SaveProcedures = make(map[string]evidence.Digest)
+		registry := vendors.Builtin()
+		for _, p := range plans {
+			c, ok := action.Of(p)
+			if !ok {
+				return "", nil, action.ErrInvalid
+			}
+			if c.Action == action.KindKick {
+				continue
+			}
+			d := p.Target()
+			drv, err := registry.Lookup(d.Platform)
+			if err != nil {
+				return "", nil, err
+			}
+			digest, err := connector.SaveDigest(drv)
+			if err != nil {
+				return "", nil, err
+			}
+			review.SaveProcedures[d.ID] = digest
+		}
+		if len(review.SaveProcedures) == 0 {
+			return "", nil, action.ErrInvalid
+		}
+	}
 	id, err := review.digest()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	st, err := store.Open(root)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return id, issueReview(ctx, st, id, review)
+	if err := issueReview(ctx, st, id, review); err != nil {
+		return "", nil, err
+	}
+	return id, &review, nil
 }
 
 // StationSelection preserves the exact lookup and the records that identified each station.
@@ -96,10 +137,12 @@ func (c *Config) StationSelection(scope workflow.StationScope, inputs []string, 
 
 // StationReview binds resolution evidence, device envelopes and the persistence decision.
 type StationReview struct {
-	Plans     []*change.Plan[action.State] `json:"-"`
-	Selection StationSelection             `json:"selection"`
-	Save      bool                         `json:"save"`
-	Steps     []change.Envelope            `json:"steps"`
+	SavePolicy     int                          `json:"save_policy,omitempty"`
+	SaveProcedures map[string]evidence.Digest   `json:"save_procedures,omitempty"`
+	Plans          []*change.Plan[action.State] `json:"-"`
+	Selection      StationSelection             `json:"selection"`
+	Save           bool                         `json:"save"`
+	Steps          []change.Envelope            `json:"steps"`
 }
 
 func (p StationReview) digest() (string, error) {
@@ -170,15 +213,8 @@ func LoadPlans(ctx context.Context, root, id string, rd action.Renderer) (*Stati
 		if err != nil || renderErr != nil || !reflect.DeepEqual(script, c.Script) || !slices.Equal(rendered.Commands, p.Commands()) || !slices.Equal(rendered.Rollback, p.Script().Rollback) || p.Baseline() != action.Fingerprint(action.State{Present: c.Action != action.KindBlock}) {
 			return nil, fmt.Errorf("%w: station action script or baseline", action.ErrInvalid)
 		}
-		if c.Requires != "" {
-			parent := seen[c.Requires]
-			if parent == nil || parent.Target().ID != p.Target().ID || parent.Target().Mgmt != p.Target().Mgmt {
-				return nil, action.ErrInvalid
-			}
-			prev, _ := action.Of(parent)
-			if prev.Action != action.KindBlock || prev.MAC != c.MAC {
-				return nil, action.ErrInvalid
-			}
+		if c.Requires != "" && !action.LinkedKick(seen[c.Requires], p) {
+			return nil, action.ErrInvalid
 		}
 		seen[p.Meta().ID] = p
 		review.Plans = append(review.Plans, p)
@@ -188,13 +224,18 @@ func LoadPlans(ctx context.Context, root, id string, rd action.Renderer) (*Stati
 
 // AttemptReport records the outcomes and observation pairs of one application.
 type AttemptReport struct {
-	Previous  string                     `json:"previous_execution_id,omitempty"`
-	Execution string                     `json:"execution_id"`
-	Plan      string                     `json:"plan_id"`
-	Save      bool                       `json:"save_requested"`
-	Finished  bool                       `json:"finished"`
-	Readbacks map[string]StationReadback `json:"readbacks,omitempty"`
-	Outcomes  []ops.Outcome              `json:"outcomes"`
+	Preflight      *PreflightFailure          `json:"preflight_failure,omitempty"`
+	SavePolicy     int                        `json:"save_policy,omitempty"`
+	SaveProcedures map[string]evidence.Digest `json:"save_procedures,omitempty"`
+	Facts          map[string]StationFacts    `json:"facts,omitempty"`
+	Actor          string                     `json:"actor,omitempty"`
+	Previous       string                     `json:"previous_execution_id,omitempty"`
+	Execution      string                     `json:"execution_id"`
+	Plan           string                     `json:"plan_id"`
+	Save           bool                       `json:"save_requested"`
+	Finished       bool                       `json:"finished"`
+	Readbacks      map[string]StationReadback `json:"readbacks,omitempty"`
+	Outcomes       []ops.Outcome              `json:"outcomes"`
 }
 
 // StationReadback retains each successful read around a possible write.
@@ -220,10 +261,38 @@ func attemptFile(a *journal.Attempt, name string) string {
 }
 
 // ExecuteStations records the evidence around every write.
-func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview, rd action.Renderer, d ops.Dialer, now func() time.Time, locks *lease.Manager, actor string) (AttemptReport, error) {
-	rep := AttemptReport{Execution: a.ID, Plan: a.Plan, Save: review.Save}
-	if !review.matches(a.Plan) {
+func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview, rd action.Renderer, d ops.Dialer, now func() time.Time, locks *lease.Manager, actor string, policy governance.Policy) (AttemptReport, error) {
+	rep := newAttemptReport(a, review, actor)
+	if !review.matches(a.Plan) || review.Save && review.SavePolicy != 1 {
 		return rep, action.ErrInvalid
+	}
+	grant := stationAuthorization(ctx)
+	if grant == nil || actor == "" {
+		report, err := FailStationPreflight(ctx, st, a, review, actor, "authority")
+		return report, errors.Join(ops.ErrUnauthorized, err)
+	}
+	authorize := func(target device.Device) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !review.matches(a.Plan) {
+			return ops.ErrUnauthorized
+		}
+		for _, plan := range review.Plans {
+			if sameController(target, plan.Target()) {
+				return grant(target)
+			}
+		}
+		return ops.ErrUnauthorized
+	}
+	req := workflow.ApplyRequest{
+		Policy: policy, Authorize: authorize,
+		Leases: locks, Holder: lease.Holder{Tool: "wireless", Actor: actor, Purpose: a.ID},
+		Plans: review.Plans, Renderer: rd, Dialer: d, Save: review.Save, SaveProcedures: review.SaveProcedures, Now: now,
+	}
+	if _, err := req.CheckAuthority(ctx); err != nil {
+		report, writeErr := FailStationPreflight(ctx, st, a, review, actor, "authority")
+		return report, errors.Join(err, writeErr)
 	}
 	previous, err := claimStation(ctx, st, a, review)
 	rep.Previous = previous
@@ -233,11 +302,7 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 		}
 		return rep, err
 	}
-	req := workflow.ApplyRequest{
-		Authorize: stationAuthorization(ctx), Recheck: rep.Previous != "",
-		Leases: locks, Holder: lease.Holder{Tool: "wireless", Actor: actor, Purpose: a.ID},
-		Plans: review.Plans, Renderer: rd, Dialer: d, Save: review.Save, Now: now,
-	}
+	req.Recheck = rep.Previous != ""
 	if _, err := st.WriteJSON(ctx, attemptFile(a, "report.json"), rep); err != nil {
 		return rep, err
 	}
@@ -252,6 +317,7 @@ func ExecuteStations(ctx context.Context, st *store.Store, a *journal.Attempt, r
 	req.Journal = func(p *change.Plan[action.State]) apply.Journal { return a.Execution(p.Meta().ID, p.Target().ID) }
 	out, runErr := workflow.Apply(ctx, req)
 	rep.Outcomes = out
+	rep.setFacts(review)
 	rep.Finished = runErr == nil && len(out) == len(req.Plans)
 	return rep, errors.Join(runErr, persistReport(ctx, st, a, rep))
 }
@@ -265,8 +331,8 @@ func persistReport(ctx context.Context, st *store.Store, a *journal.Attempt, rep
 
 // ReadAttempt fills interrupted summaries from the independently durable per-step journal.
 func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview) (AttemptReport, error) {
-	rep := AttemptReport{Execution: a.ID, Plan: a.Plan, Save: review.Save}
-	if !review.matches(a.Plan) {
+	rep := newAttemptReport(a, review, "")
+	if !review.matches(a.Plan) || review.Save && review.SavePolicy != 1 {
 		return rep, action.ErrInvalid
 	}
 	err := st.ReadJSON(ctx, attemptFile(a, "report.json"), 0, &rep)
@@ -275,6 +341,11 @@ func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, revie
 	}
 	if rep.Execution != a.ID || rep.Plan != a.Plan || rep.Save != review.Save {
 		return rep, action.ErrInvalid
+	}
+	// Projections are always derived from the reviewed plan and the journal.
+	rep.SavePolicy, rep.SaveProcedures, rep.Facts = review.SavePolicy, review.SaveProcedures, nil
+	if rep.Preflight != nil {
+		return rep, checkPreflight(ctx, a, review, rep)
 	}
 	mode := apply.ModeExecute
 	if rep.Previous != "" {
@@ -303,6 +374,7 @@ func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, revie
 			return rep, err
 		} else {
 			o.Record.Unconfirmed = true
+			o.Record.SaveReceipt = nil
 		}
 		pair, err := storedReadback(ctx, st, a, o.Plan)
 		if err != nil {
@@ -316,6 +388,7 @@ func ReadAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, revie
 		o = workflow.StationOutcome(o, review.Save && c.Action != action.KindKick, mode == apply.ModeDryRun)
 		rep.Outcomes = append(rep.Outcomes, o)
 	}
+	rep.setFacts(review)
 	return rep, nil
 }
 
@@ -334,36 +407,51 @@ func storedReadback(ctx context.Context, st *store.Store, a *journal.Attempt, st
 // StationProof compares a live read with the observations of one recorded action.
 type StationProof struct {
 	StationReadback
-	Step    string        `json:"step"`
-	Status  string        `json:"status"`
-	Current *action.State `json:"current,omitempty"`
+	StationFacts
+	SaveReceipt *ops.SaveReceipt   `json:"save_receipt,omitempty"`
+	Step        string             `json:"step"`
+	Status      string             `json:"status"`
+	Reason      string             `json:"reason,omitempty"`
+	Diagnostics []apply.Diagnostic `json:"diagnostics,omitempty"`
+	Current     *action.State      `json:"current,omitempty"`
 }
 
 // VerifyAttempt observes each reviewed station through read commands only.
+// A cancellation or withdrawn authorization preserves only prior authorized proofs.
 func VerifyAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, review *StationReview, rd action.Renderer, d ops.Dialer) ([]StationProof, bool, error) {
 	rep, err := ReadAttempt(ctx, st, a, review)
 	if err != nil {
 		return nil, false, err
 	}
-	var result []StationProof
+	if rep.Preflight != nil {
+		return nil, false, ErrStationNotSent
+	}
+	result := make([]StationProof, 0, len(review.Plans))
 	all := true
 	read := workflow.ReadStation(rd)
 	authorize := stationAuthorization(ctx)
 	for i, p := range review.Plans {
-		step := p.Meta().ID
-		proof := StationProof{
-			Step:            step,
-			Status:          "unconfirmed",
-			StationReadback: rep.Readbacks[step],
+		if err := ctx.Err(); err != nil {
+			return result, false, err
 		}
-		c, _ := action.Of(p)
-		o := rep.Outcomes[i]
-		if proof.Before != nil {
-			if authorize != nil {
-				if err := authorize(p.Target()); err != nil {
-					return result, false, err
-				}
+		if authorize != nil {
+			if err := authorize(p.Target()); err != nil {
+				return result, false, err
 			}
+		}
+		step := p.Meta().ID
+		o := rep.Outcomes[i]
+		proof := StationProof{
+			Step: step, Status: "unconfirmed",
+			StationReadback: rep.Readbacks[step], StationFacts: rep.Facts[step],
+			SaveReceipt: o.SaveReceipt,
+		}
+		// Historical success alone does not verify the current state.
+		proof.RuntimeVerified = false
+		if proof.Before == nil {
+			proof.Reason = "missing_before"
+		} else {
+			c, _ := action.Of(p)
 			opErr, closeErr := d.Open(ctx, p.Target(), func(ctx context.Context, s ops.Session) error {
 				current, err := read(ctx, s, p)
 				if err == nil {
@@ -371,27 +459,45 @@ func VerifyAttempt(ctx context.Context, st *store.Store, a *journal.Attempt, rev
 				}
 				return err
 			})
-			if opErr == nil && closeErr == nil && proof.proves(c, o.Record) {
-				proof.Status = "verified"
-				if rep.Save && c.Action != action.KindKick && o.Record.Sent() && !o.Saved {
-					proof.Status = "save_unconfirmed"
-				}
-			}
+			proof.evaluate(c, o.Record, opErr, closeErr)
 		}
 		all = all && proof.Status == "verified"
 		result = append(result, proof)
 	}
-	return result, all, ctx.Err()
+	return result, all && ctx.Err() == nil, ctx.Err()
 }
 
-func (p StationProof) proves(c action.Change, rec apply.Record) bool {
-	if p.Current == nil || !p.confirms(c, rec) {
-		return false
+func (p *StationProof) evaluate(c action.Change, rec apply.Record, readErr, closeErr error) {
+	for _, code := range failure.Classify(readErr) {
+		p.Diagnostics = append(p.Diagnostics, apply.Diagnostic{Code: code, Stage: apply.StageVerify})
 	}
-	// Roaming can bring a previously kicked station back online. Verify
-	// that historical event from its own readbacks. Blacklists must still
-	// have the intended state at the time of this check.
-	return c.Action == action.KindKick && rec.Sent() || c.Satisfied(*p.Current)
+	for _, code := range failure.Classify(closeErr) {
+		p.Diagnostics = append(p.Diagnostics, apply.Diagnostic{Code: code, Stage: apply.StageClose})
+	}
+	switch {
+	case readErr != nil || p.Current == nil:
+		p.Reason = "read_failed"
+	case closeErr != nil:
+		p.Reason = "close_failed"
+	case rec.Sent() && p.After == nil:
+		p.Reason = "missing_after"
+	case !p.confirms(c, rec):
+		p.Reason = "execution_unconfirmed"
+	// Roaming can bring a kicked station back online. Its own readbacks
+	// prove that historical event. A blacklist must still be in effect.
+	case !(c.Action == action.KindKick && rec.Sent()) && !c.Satisfied(*p.Current):
+		p.Reason = "state_mismatch"
+	default:
+		p.RuntimeVerified = true
+		switch {
+		case p.SaveRequired && !p.SaveAcknowledged:
+			p.Status, p.Reason = "save_unconfirmed", "save_unconfirmed"
+		case p.SaveRequired && !p.StartupVerified:
+			p.Status, p.Reason = "startup_unverified", "startup_unverified"
+		default:
+			p.Status = "verified"
+		}
+	}
 }
 
 func (p StationReadback) confirms(c action.Change, rec apply.Record) bool {

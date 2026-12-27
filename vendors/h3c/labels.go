@@ -1,6 +1,6 @@
 package h3c
 
-import "github.com/gatework/netops/parse"
+import "github.com/gatework/netops/v2/parse"
 
 // Label tables map Comware labels to canonical fields. Several labels for
 // one field cover the spellings of different releases (R5474–R5814).

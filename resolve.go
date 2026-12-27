@@ -54,12 +54,12 @@ func (ix *Index) Resolve(q Query) []Target {
 	exact := func(name string) bool { return q.Textual() && name != "" && strings.EqualFold(name, q.String()) }
 	for _, s := range ix.snapshots {
 		for _, c := range s.Clients.Facts {
-			if q.MatchMAC(c.MAC) || q.MatchAddr(c.IPv4) || q.MatchAddr(c.IPv6) || exact(c.Username) {
+			if q.MatchMAC(c.MAC) || q.matchAddresses(c.IPv4, c.IPv6) || exact(c.Username) {
 				r.add(c.MAC, EvidenceClient)
 			}
 		}
 		for _, a := range s.Sessions() {
-			if q.MatchMAC(a.MAC) || q.MatchAddr(a.IPv4) || q.MatchAddr(a.IPv6) || exact(a.Username) {
+			if q.MatchMAC(a.MAC) || q.matchAddresses(a.IPv4, a.IPv6) || exact(a.Username) {
 				r.add(a.MAC, EvidenceSession)
 			}
 		}

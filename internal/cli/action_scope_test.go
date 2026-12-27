@@ -121,3 +121,38 @@ func TestChangeTypedBlockWithNoCache(t *testing.T) {
 		t.Fatalf("kick %d %s %s", code, out, diag)
 	}
 }
+
+func TestChangePlanFailureProjection(t *testing.T) {
+	t.Parallel()
+	source := snapshotRoot(t)
+	for _, tc := range []struct{ kind, target, reason string }{
+		{"block", "not-an-inventory-user", "no_candidate"},
+		{"block", "5e10", "multiple_candidates"},
+		{"kick", "0200-5e10-00ff", "no_online_association"},
+	} {
+		for _, flag := range []string{"--json", "--format=json"} {
+			dir := t.TempDir()
+			code, out, diag := run(t, "change", "--plan", "--action", tc.kind, tc.target, "--offline", "--cache-dir", cacheRoot(source), "--journal", dir, flag)
+			var d struct {
+				Status string
+				Issues []struct{ Code string }
+				Result struct {
+					Issues []struct {
+						Code string
+						Next string `json:"next"`
+					}
+				}
+			}
+			if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &d) != nil || d.Status != "failed" ||
+				len(d.Issues) != 1 || d.Issues[0].Code != tc.reason || len(d.Result.Issues) != 1 ||
+				d.Result.Issues[0].Code != tc.reason || d.Result.Issues[0].Next == "" ||
+				strings.Contains(out, "plan_id") || strings.Contains(out, "not-an-inventory-user") || strings.Contains(diag, "not-an-inventory-user") {
+				t.Fatalf("%v %s: exit=%d %s %s", tc, flag, code, out, diag)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 0 {
+				t.Fatalf("rejected plan wrote to journal: %v %v", files, err)
+			}
+		}
+	}
+}

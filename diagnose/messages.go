@@ -23,11 +23,13 @@ const (
 	CodeAccess            Code = "access"
 	CodeSharedKey         Code = "shared_key"
 	CodeAmbiguousSession  Code = "ambiguous_session"
+	CodeUnverifiedSession Code = "unverified_session"
 	CodeNoSession         Code = "no_session"
 	CodeVLANOverride      Code = "vlan_override"
 	CodeVLANMismatch      Code = "vlan_mismatch"
 	CodeLegacySecurity    Code = "legacy_security"
 	CodeNoIPv4            Code = "no_ipv4"
+	CodeIPv4Unknown       Code = "ipv4_unknown"
 	CodeLinkLocal         Code = "link_local"
 	CodeDuplicateIP       Code = "duplicate_ip"
 	CodeConflicts         Code = "conflicts"
@@ -59,11 +61,13 @@ var messages = map[Code]string{
 	CodeAccess:            "入网方式 %s：%s",
 	CodeSharedKey:         "仅预共享密钥接入，无用户身份可追溯",
 	CodeAmbiguousSession:  "多条认证会话与终端匹配，无法确定授权 VLAN",
+	CodeUnverifiedSession: "认证会话与终端观测冲突或证据不足，无法确定授权 VLAN",
 	CodeNoSession:         "入网方式需要认证，但未找到 %s 认证会话",
 	CodeVLANOverride:      "RADIUS 授权 VLAN %d（SSID 初始 VLAN %d）",
 	CodeVLANMismatch:      "终端 VLAN %d 与认证授权 VLAN %d 不一致",
 	CodeLegacySecurity:    "服务模板 %s 仍启用 TKIP/WPA，影响安全与速率",
 	CodeNoIPv4:            "已关联 %s 仍无 IPv4 地址：检查 DHCP、VLAN %d 网关与中继",
+	CodeIPv4Unknown:       "IPv4 数据缺失或无效，无法判断地址分配状态",
 	CodeLinkLocal:         "IPv4 %s 为自动私有地址，DHCP 未成功",
 	CodeDuplicateIP:       "其他终端也曾报告 IPv4 %s（%s），请核对 VLAN、路由域和观测时间后判断是否冲突",
 	CodeConflicts:         "IP 冲突记录 %d 条，最近一次 %s",

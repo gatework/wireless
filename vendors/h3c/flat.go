@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
 
 // flatSpec describes a list of "Label : value" records that each begin
@@ -52,6 +52,7 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 				r.sc.Issue("duplicate_online_time", e.Number)
 				e.value = ""
 			}
+			current.rememberAddress(key, e.Number)
 			current.set(spec.labels, e.label, e.value)
 			indent = e.indent
 		case entryText:
@@ -68,4 +69,13 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 
 func bssHeader(label string) bool {
 	return strings.EqualFold(label, "Max BSS number") || strings.EqualFold(label, "Bound BSS number")
+}
+
+func (r *record) rememberAddress(key string, line int) {
+	switch key {
+	case "ipv4":
+		r.ipv4.record(line)
+	case "ipv6":
+		r.ipv6.record(line)
+	}
 }

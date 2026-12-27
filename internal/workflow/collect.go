@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
@@ -53,8 +53,10 @@ type CollectRequest struct {
 	Timeout time.Duration
 	// MaxAge permits reuse of complete observations for this device and view. Zero forces a fresh collection.
 	MaxAge time.Duration
-	OnPlan func(devices int)
-	Events batch.Events[capture.Capture]
+	// Refresh overrides MaxAge with the cache command’s TTL and retry policy.
+	Refresh *cache.Policy
+	OnPlan  func(devices int)
+	Events  batch.Events[capture.Capture]
 	// Notify publishes collect.failed for controllers that failed.
 	Notify ops.Notify
 	Now    func() time.Time
@@ -69,10 +71,13 @@ type DimensionSummary struct {
 
 // Collected is the outcome of a collection.
 type Collected struct {
-	CollectionID string          `json:"collection_id,omitempty"`
-	Path         string          `json:"path,omitempty"`
-	Summary      batch.Summary   `json:"summary"`
-	Receipts     []cache.Receipt `json:"receipts"`
+	// Freshness feeds the CLI envelope. Keep the original skip decision and
+	// attempt separately from the projection of selected evidence.
+	Freshness    []ControllerFreshness `json:"-"`
+	CollectionID string                `json:"collection_id,omitempty"`
+	Path         string                `json:"path,omitempty"`
+	Summary      batch.Summary         `json:"summary"`
+	Receipts     []cache.Receipt       `json:"receipts"`
 	// Dimensions are keyed by device ID, for the devices that returned a
 	// capture.
 	Dimensions map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`
@@ -86,7 +91,7 @@ func Collect(ctx context.Context, r CollectRequest) (Collected, error) {
 	if r.MaxAge < 0 {
 		return out, fmt.Errorf("workflow: negative collection max age")
 	}
-	if r.MaxAge > 0 || r.Export != nil {
+	if r.MaxAge > 0 || r.Export != nil || r.Refresh != nil {
 		err := r.collectBounded(ctx, dims, &out)
 		return out, err
 	}
@@ -139,21 +144,13 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 		now = time.Now
 	}
 	policy := cache.Policy{Mode: cache.ModeAuto, DefaultTTL: r.MaxAge}
-	if r.MaxAge == 0 {
+	if r.Refresh != nil {
+		policy = *r.Refresh
+	} else if r.MaxAge == 0 {
 		policy.Mode, policy.DefaultTTL = cache.ModeLive, time.Minute
 	}
-	// The store merges observations by DeviceKey. Keep the identity of a
-	// tagged capture when refreshing only a subset of its dimensions.
-	dial := &collectionDialer{Dialer: r.Dialer}
-	if r.Dialer != nil {
-		r.Dialer = dial
-	}
+	// NetOps validates any asserted key before binding an untagged reply.
 	eligible := func(ctx context.Context, d device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
-		if c.DeviceKey != "" {
-			dial.tagged.Store(d.Mgmt, struct{}{})
-		} else {
-			dial.tagged.Delete(d.Mgmt)
-		}
 		decoded, err := r.Vendor.DecodeContext(ctx, c)
 		if err != nil {
 			return nil, err
@@ -214,31 +211,6 @@ func (r CollectRequest) observeFresh(ctx context.Context, d device.Device, fresh
 	return err
 }
 
-type collectionDialer struct {
-	ops.Dialer
-	tagged sync.Map // selected addresses whose stored observations carry a DeviceKey
-}
-
-func (dial *collectionDialer) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
-	if _, tagged := dial.tagged.Load(d.Mgmt); !tagged {
-		return dial.Dialer.Open(ctx, d, fn)
-	}
-	return dial.Dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
-		return fn(ctx, collectionSession{Session: s, key: cache.DeviceKey(d, d.Labels["view"])})
-	})
-}
-
-type collectionSession struct {
-	ops.Session
-	key string
-}
-
-func (s collectionSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
-	c, err := s.Session.Collect(ctx, commands)
-	c.DeviceKey = s.key
-	return c, err
-}
-
 // An address alone cannot attest an untagged observation. Require the same
 // ID, platform and view, plus every command's digest and observation time.
 func proveCollectedDimensions(valid map[evidence.Dimension]bool, stored *cache.Receipt, raw cache.Receipt) {
@@ -277,6 +249,10 @@ func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, d
 			out.Dimensions[fr.Device.ID] = summarize(snapshot, dims)
 		}
 		receipt := out.recordController(dims, fr, attempts[fr.Device.ID])
+		if r.Refresh != nil {
+			fr.Receipt, fr.Failure = &receipt, receipt.Failure
+			out.Freshness = append(out.Freshness, controllerFreshness(fr))
+		}
 		if r.Export != nil {
 			if err := r.Export(ctx, c, receipt); err != nil {
 				return err
@@ -345,7 +321,12 @@ func sightings(v Vendor, s Sightings) func(context.Context, device.Device, captu
 
 func recordSightings(ctx context.Context, d device.Device, snap *wireless.Snapshot, s Sightings) error {
 	if s != nil && snap.Clients.Status.Usable() {
-		if err := s.Append(ctx, roam.Observe(snap)); err != nil {
+		obs := roam.Observe(snap)
+		key := cache.DeviceKey(d, d.Labels["view"])
+		for i := range obs {
+			obs[i].DeviceKey = key
+		}
+		if err := s.Append(ctx, obs); err != nil {
 			return fmt.Errorf("workflow: sightings %s: %w", d.ID, err)
 		}
 	}

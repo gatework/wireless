@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
@@ -83,7 +83,7 @@ func TestParams_Sticky_area(t *testing.T) {
 		t.Errorf("area basis: %+v", st)
 	}
 	track := p.Analyze([]roam.Observation{
-		{At: time.Now().Add(-time.Hour), Host: "h", MAC: m, AP: "6FAP02", RSSI: 40},
+		{At: time.Now().Add(-time.Minute), Host: "h", MAC: m, AP: "6FAP02", RSSI: 40},
 		{At: time.Now(), Host: "h", MAC: m, AP: "6FAP01", RSSI: 18},
 	})
 	p.AreaPattern = ""

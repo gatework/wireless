@@ -4,14 +4,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/cli/settings"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/job"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/archive"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/cli/settings"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/job"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/archive"
+	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/conflict"
 	"github.com/gatework/wireless/health"
@@ -85,23 +84,22 @@ func workflowSchema(id string) map[string]any {
 	case "collect":
 		return op.ResultSchemaFor[workflow.Collected]()
 	case "collect.preview":
-		return op.ResultSchemaFor[struct {
-			Targets []device.Device `json:"targets"`
-		}]()
+		return op.ResultSchemaFor[collectPreview]()
 	case "watch":
 		return op.ResultSchemaFor[watchResult]()
 	case "status":
 		return op.ResultSchemaFor[struct {
-			Settings    string    `json:"settings"`
-			Credentials bool      `json:"credentials_configured"`
-			Targets     int       `json:"targets"`
-			CacheDir    string    `json:"cache_dir"`
-			Mode        string    `json:"mode"`
-			Timeout     string    `json:"timeout"`
-			RetryAfter  string    `json:"retry_after"`
-			Snapshot    string    `json:"snapshot"`
-			Days        []string  `json:"journal_days"`
-			Runs        []job.Run `json:"last_runs"`
+			Sources     bootstrap.Sources `json:"configuration_sources"`
+			Settings    string            `json:"settings"`
+			Credentials bool              `json:"credentials_configured"`
+			Targets     int               `json:"targets"`
+			CacheDir    string            `json:"cache_dir"`
+			Mode        string            `json:"mode"`
+			Timeout     string            `json:"timeout"`
+			RetryAfter  string            `json:"retry_after"`
+			Snapshot    string            `json:"snapshot"`
+			Days        []string          `json:"journal_days"`
+			Runs        []job.Run         `json:"last_runs"`
 			Controllers []struct {
 				Host     string               `json:"host"`
 				Name     string               `json:"name,omitempty"`
@@ -114,24 +112,22 @@ func workflowSchema(id string) map[string]any {
 			Devices int `json:"devices"`
 		}]()
 	case "change.plan":
-		return op.ResultSchemaFor[stationPlan]()
+		return alternatives(op.ResultSchemaFor[stationPlan](), op.ResultSchemaFor[stationRejection]())
 	case "change.show":
 		return alternatives(op.ResultSchemaFor[stationPlan](), op.ResultSchemaFor[bootstrap.AttemptReport]())
 	case "change.verify":
-		return op.ResultSchemaFor[struct {
-			Execution string                   `json:"execution_id"`
-			Plan      string                   `json:"plan_id"`
-			Steps     []bootstrap.StationProof `json:"steps"`
-		}]()
+		return op.ResultSchemaFor[stationVerification]()
 	}
 	return storageSchema(id)
 }
 
 type stationPlan struct {
-	ID        string                     `json:"plan_id"`
-	Steps     []planRow                  `json:"steps"`
-	Save      bool                       `json:"save"`
-	Selection bootstrap.StationSelection `json:"selection"`
+	SavePolicy     int                        `json:"save_policy,omitempty"`
+	SaveProcedures map[string]evidence.Digest `json:"save_procedures,omitempty"`
+	ID             string                     `json:"plan_id"`
+	Steps          []planRow                  `json:"steps"`
+	Save           bool                       `json:"save"`
+	Selection      bootstrap.StationSelection `json:"selection"`
 }
 
 func alternatives(envelopes ...map[string]any) map[string]any {

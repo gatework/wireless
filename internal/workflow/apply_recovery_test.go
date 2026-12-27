@@ -8,13 +8,18 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store"
-	njournal "github.com/gatework/netops/store/journal"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
+	njournal "github.com/gatework/netops/v2/store/journal"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -44,8 +49,8 @@ type stationFaultSession struct {
 	reads int
 }
 
-func (s *stationFaultSession) Collect(ctx context.Context, commands []string) (capture.Capture, error) {
-	c, err := s.session.Collect(ctx, commands)
+func (s *stationFaultSession) Collect(ctx context.Context, commands []string, b *budget.Budget) (capture.Capture, error) {
+	c, err := s.session.Collect(ctx, commands, b)
 	s.reads++
 	if s.port.fault == "revoke after precheck" && s.reads == 1 || s.port.fault == "revoke before save" && s.reads == 2 {
 		s.port.revoked.Store(true)
@@ -71,11 +76,19 @@ func (s *stationFaultSession) Write(ctx context.Context, cmd change.Command) err
 	return err
 }
 
-func (s *stationFaultSession) Save(ctx context.Context) error {
-	if s.port.fault == "rejected save" {
-		return errors.New("synthetic save failure")
+func (s *stationFaultSession) SaveReviewed(ctx context.Context, approved evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
+	if err := s.CheckSave(ctx, approved); err != nil {
+		return ops.SaveReceipt{}, err
 	}
-	return s.session.Save(ctx)
+	if err := beforeSend(ctx); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	if s.port.fault == "rejected save" {
+		return ops.SaveReceipt{Attempted: true, Sent: true}, errors.New("synthetic save failure")
+	}
+	receipt, err := s.Save(ctx)
+	receipt.StartupVerified = s.port.fault == "startup verified"
+	return receipt, err
 }
 
 type stationExecution struct {
@@ -89,9 +102,14 @@ type stationExecution struct {
 
 func executeStationFault(t *testing.T, fault string, save bool) stationExecution {
 	t.Helper()
+	return executeStationBatch(t, fault, save, 1)
+}
+
+func executeStationBatch(t *testing.T, fault string, save bool, count int) stationExecution {
+	t.Helper()
 	root := t.TempDir()
 	ctx := t.Context()
-	ds := acs(1)
+	ds := acs(count)
 	m := wireless.MAC{2, 0, 0, 0, 0, 1}
 	v := h3c.New(h3c.Options{})
 	plans, err := action.Batch(change.Meta{ID: "recovery", Created: t0}, action.KindBlock, m, ds, nil, v)
@@ -117,9 +135,12 @@ func executeStationFault(t *testing.T, fault string, save bool) stationExecution
 	t.Cleanup(func() { _ = at.Close() })
 	ac := newController(t)
 	port := &stationFaultPort{dialer: &dialer{acs: map[netip.Addr]*controller{ds[0].Mgmt: ac}}, fault: fault}
+	for _, d := range ds[1:] {
+		port.acs[d.Mgmt] = newController(t)
+	}
 	ctx = operator.Operation{}.WithDeviceAuthorization(ctx, func(string, device.Device) bool { return !port.revoked.Load() })
-	report, err := bootstrap.ExecuteStations(ctx, st, at, review, v, port, nil, nil, "ops")
-	if err != nil || len(report.Outcomes) != 1 {
+	report, err := bootstrap.ExecuteStations(ctx, st, at, review, v, port, nil, stationLeases(t), "ops", governance.Policy{})
+	if err != nil || len(report.Outcomes) != count {
 		t.Fatalf("execution %v: %+v", err, report)
 	}
 	return stationExecution{port, ac, st, at, review, report}
@@ -156,9 +177,10 @@ func TestStationVerificationRequiresExecutionEvidence(t *testing.T) {
 	}{
 		{"pending system view", false, "unconfirmed"},
 		{"missing observation", false, "unconfirmed"},
-		{"lost summary", true, "save_unconfirmed"},
+		{"lost summary", true, "startup_unverified"},
 		{"rejected save", true, "save_unconfirmed"},
-		{"complete", true, "verified"},
+		{"complete", true, "startup_unverified"},
+		{"startup verified", true, "verified"},
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
 			t.Parallel()
@@ -182,6 +204,12 @@ func TestStationVerificationRequiresExecutionEvidence(t *testing.T) {
 			prior, err := bootstrap.ReadAttempt(t.Context(), x.st, x.attempt, x.review)
 			if err != nil || prior.Outcomes[0].Succeeded() != (tc.want == "verified") {
 				t.Fatalf("stored outcome=%+v err=%v", prior.Outcomes, err)
+			}
+			if tc.want == "startup_unverified" {
+				r := prior.Outcomes[0].SaveReceipt
+				if r == nil || !r.Confirmed || !r.Sent || r.Uncertain || r.StartupVerified || prior.Outcomes[0].Saved {
+					t.Fatalf("save receipt %+v", r)
+				}
 			}
 			writes, saves := len(x.ac.writes), x.ac.saves
 			proofs, ok, err := bootstrap.VerifyAttempt(t.Context(), x.st, x.attempt, x.review, h3c.New(h3c.Options{}), x.port)
@@ -212,8 +240,86 @@ func TestStationReplayWithLostReadback(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = next.Close() })
 	sessions := x.port.opens
-	repeat, err := bootstrap.ExecuteStations(t.Context(), x.st, next, x.review, h3c.New(h3c.Options{}), x.port, nil, nil, "ops")
+	ctx := operator.Operation{}.WithDeviceAuthorization(t.Context(), func(string, device.Device) bool { return true })
+	repeat, err := bootstrap.ExecuteStations(ctx, x.st, next, x.review, h3c.New(h3c.Options{}), x.port, nil, stationLeases(t), "ops", governance.Policy{})
 	if !errors.Is(err, bootstrap.ErrStationPending) || x.port.opens != sessions || repeat.Previous != x.attempt.ID {
 		t.Fatalf("missing readback admitted replay, err=%v sessions=%d prior=%s", err, x.port.opens-sessions, repeat.Previous)
+	}
+}
+
+type verifyPort struct {
+	*stationFaultPort
+	after    func()
+	closeErr error
+}
+
+func (p verifyPort) Open(ctx context.Context, d device.Device, f func(context.Context, ops.Session) error) (error, error) {
+	err, closeErr := p.stationFaultPort.Open(ctx, d, f)
+	if p.after != nil {
+		p.after()
+	}
+	return err, errors.Join(closeErr, p.closeErr)
+}
+
+func TestStationPartialProofAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	x := executeStationBatch(t, "complete", false, 2)
+	v := h3c.New(h3c.Options{})
+	for _, cause := range []error{context.Canceled, ops.ErrUnauthorized} {
+		ctx, cancel := context.WithCancel(t.Context())
+		ctx = operator.Operation{}.WithDeviceAuthorization(ctx, func(_ string, d device.Device) bool {
+			return d.ID == x.review.Plans[0].Target().ID
+		})
+		port := verifyPort{stationFaultPort: x.port}
+		if errors.Is(cause, context.Canceled) {
+			port.after = cancel
+		}
+		prior := port.opens
+		proofs, ok, err := bootstrap.VerifyAttempt(ctx, x.st, x.attempt, x.review, v, port)
+		cancel()
+		if !errors.Is(err, cause) || ok || len(proofs) != 1 || !proofs[0].RuntimeVerified || prior+1 != port.opens {
+			t.Fatalf("unusable partial result: %v %+v %v", err, proofs, ok)
+		}
+	}
+	x.ac.unreachable = true
+	port := verifyPort{stationFaultPort: x.port, closeErr: failure.New(failure.CodeClosed, "device close")}
+	proofs, ok, err := bootstrap.VerifyAttempt(t.Context(), x.st, x.attempt, x.review, v, port)
+	if err != nil || ok || len(proofs) != 2 || proofs[0].Reason != "read_failed" || proofs[1].Reason != "close_failed" ||
+		len(proofs[0].Diagnostics) != 2 || proofs[0].Diagnostics[0].Code != failure.CodeUnreachable ||
+		proofs[0].Diagnostics[1].Stage != apply.StageClose || proofs[1].Diagnostics[0].Code != failure.CodeClosed {
+		t.Fatalf("missing stage diagnostics: %+v %v", proofs, err)
+	}
+	x.ac.unreachable = false
+	x.ac.blacklist = nil
+	proofs, ok, err = bootstrap.VerifyAttempt(t.Context(), x.st, x.attempt, x.review, v, x.port)
+	if err != nil || ok || proofs[0].Reason != "state_mismatch" || proofs[0].RuntimeVerified || !proofs[1].RuntimeVerified {
+		t.Fatalf("state mismatch: %+v %v", proofs, err)
+	}
+}
+
+func TestStationPreflightDurability(t *testing.T) {
+	t.Parallel()
+	x := executeStationFault(t, "complete", false)
+	if _, err := bootstrap.FailStationPreflight(t.Context(), x.st, x.attempt, x.review, "ops", "index"); !errors.Is(err, action.ErrInvalid) {
+		t.Fatalf("allowed local failure to conceal a write: %v", err)
+	}
+	at, err := njournal.StartAttempt(t.Context(), x.st.Root(), x.attempt.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = at.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := bootstrap.FailStationPreflight(ctx, x.st, at, x.review, "ops", "index"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := bootstrap.ReadAttempt(t.Context(), x.st, at, x.review)
+	if err != nil || !rep.Finished || rep.Preflight == nil || rep.Preflight.Sent || rep.Preflight.Stage != "index" || len(rep.Outcomes) != 0 {
+		t.Fatalf("lost preflight report: %+v %v", rep, err)
+	}
+	prior := x.port.opens
+	_, ok, err := bootstrap.VerifyAttempt(t.Context(), x.st, at, x.review, h3c.New(h3c.Options{}), x.port)
+	if ok || !errors.Is(err, bootstrap.ErrStationNotSent) || prior != x.port.opens {
+		t.Fatalf("unexpected device check: %v %v", ok, err)
 	}
 }

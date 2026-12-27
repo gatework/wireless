@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -25,7 +25,7 @@ func BenchmarkFixedAuthRead(b *testing.B) {
 	inv, _ := device.New([]device.Device{d})
 	src := b.TempDir()
 	c.DeviceKey = "" // bind the exported observations to the benchmark inventory
-	if err := snapshot.WriteDir(b.Context(), filepath.Join(src, c.Host.String()), c); err != nil {
+	if err := snapshot.WriteExport(b.Context(), filepath.Join(src, c.Host.String()), "benchmark", d, c); err != nil {
 		b.Fatal(err)
 	}
 	_, set, err := snapshot.ImportSet(b.Context(), b.TempDir(), "benchmark", inv, src, false)

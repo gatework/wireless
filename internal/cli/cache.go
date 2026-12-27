@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	native "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/snapshot"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	native "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/snapshot"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -40,6 +40,7 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 		return nil, err
 	}
 	a.fresh.Reconcile(ix)
+	a.indexed = true
 	return ix, nil
 }
 
@@ -167,7 +168,7 @@ func (a *app) cacheOnly(ctx context.Context, cfg *bootstrap.Config, st workflow.
 			continue
 		}
 		if !configured {
-			d, err = a.cachedIdentity(ctx, flat, host)
+			d, err = cachedIdentity(ctx, flat, host)
 			if err != nil {
 				return nil, err
 			}
@@ -180,16 +181,19 @@ func (a *app) cacheOnly(ctx context.Context, cfg *bootstrap.Config, st workflow.
 	return extra, nil
 }
 
-// cachedIdentity reads only the archived receipt when selectors need device metadata.
-func (a *app) cachedIdentity(ctx context.Context, flat *snapshot.Store, host netip.Addr) (device.Device, error) {
-	if !a.selector.Empty() {
-		st, ok, err := flat.Status(ctx, host)
-		if err != nil {
-			return device.Device{}, err
+// The archived device ID and view participate in DeviceKey even when the
+// caller supplied no selector. An address is only a fallback for legacy data.
+func cachedIdentity(ctx context.Context, flat *snapshot.Store, host netip.Addr) (device.Device, error) {
+	st, ok, err := flat.Status(ctx, host)
+	if err != nil {
+		return device.Device{}, err
+	}
+	if ok && st.Receipt != nil {
+		d := st.Receipt.Device
+		if d.Mgmt != host || d.Platform != h3c.Platform {
+			return device.Device{}, failure.New(failure.CodeDrifted, "wireless: cache identity").Because("foreign_controller")
 		}
-		if ok && st.Receipt != nil && st.Receipt.Device.Mgmt == host {
-			return st.Receipt.Device, nil
-		}
+		return d, nil
 	}
 	return device.Device{Mgmt: host, Platform: h3c.Platform}.Normalize(), nil
 }
@@ -345,4 +349,33 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// checkQuery runs after domain decoding. Only the requested dimensions in
+// the receipts count. A complete zero-row table is usable evidence.
+func (a *app) checkQuery() {
+	receipts := make([]cache.Receipt, 0, len(a.fresh.Controllers))
+	for _, c := range a.fresh.Controllers {
+		if c.Receipt == nil {
+			receipts = append(receipts, cache.Receipt{})
+			continue
+		}
+		receipts = append(receipts, *c.Receipt)
+	}
+	a.checkReceipts(receipts)
+}
+
+func (a *app) checkReceipts(receipts []cache.Receipt) {
+	usable, complete := false, true
+	for _, r := range receipts {
+		complete = complete && len(r.Dimensions) > 0 && r.Failure == ""
+		for _, d := range r.Dimensions {
+			usable = usable || d.Status.Usable()
+			complete = complete && d.Status.Complete()
+		}
+	}
+	a.unavailable = !usable
+	if !complete && a.partialRead == nil {
+		a.partialRead = errIncomplete
+	}
 }

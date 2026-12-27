@@ -1,13 +1,14 @@
 package diagnose_test
 
 import (
+	"encoding/json"
 	"math"
 	"net/netip"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
@@ -63,5 +64,47 @@ func TestDiagnoserOwnsProfile(t *testing.T) {
 	opts.Thresholds.EchoLoss = math.NaN()
 	if _, err := diagnose.New(opts); err == nil {
 		t.Fatal("accepted NaN")
+	}
+}
+
+func TestChannelUsageJSON(t *testing.T) {
+	t.Parallel()
+	d, _ := diagnose.New(diagnose.DefaultOptions())
+	for _, tc := range []struct {
+		name         string
+		up, unknown  bool
+		usage        int
+		status, want string
+	}{
+		{"missing", false, false, 0, "missing", "null"},
+		{"down", false, false, 0, "down", "null"},
+		{"unknown", true, true, 0, "unknown", "null"},
+		{"measured zero", true, false, 0, "measured", "0"},
+		{"measured full", true, false, 100, "measured", "100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1, Online: time.Hour, IPv4State: wireless.AddressInvalid, AKM: "802.1x", Username: "alice"}
+			ix, v := station(c, func(s *wireless.Snapshot) {
+				s.Dot1X = complete(wireless.DimensionDot1X, wireless.AuthSession{Kind: wireless.AuthDot1X, MAC: c.MAC, Username: "bob", InitialVLAN: 1, AuthorizedVLAN: 42})
+				s.AccessPoints.Facts[0].Radios = []wireless.Radio{{ID: 1, Up: tc.up, Usage: tc.usage, UsageUnknown: tc.unknown}}
+				if tc.name == "missing" {
+					s.AccessPoints.Facts = nil
+				}
+			})
+			r := d.Client(ix, &v, nil)
+			got := codes(r)
+			if !slices.Contains(got, diagnose.CodeIPv4Unknown) || slices.Contains(got, diagnose.CodeNoIPv4) || slices.Contains(got, diagnose.CodeVLANOverride) || slices.Contains(got, diagnose.CodeNoSession) || !slices.Contains(got, diagnose.CodeUnverifiedSession) {
+				t.Fatalf("unsupported conclusion: %v", got)
+			}
+			b, err := json.Marshal(r.Signal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sig map[string]json.RawMessage
+			if err := json.Unmarshal(b, &sig); err != nil || string(sig["channel_usage_percent"]) != tc.want || r.Signal.ChannelUsageStatus != tc.status {
+				t.Fatalf("signal=%s error=%v", b, err)
+			}
+		})
 	}
 }

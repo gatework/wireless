@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay/replaytest"
-	"github.com/gatework/netops/store/artifact"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay/replaytest"
+	"github.com/gatework/netops/v2/store/artifact"
 )
 
 func TestManagedCollectionBindsControllerAddresses(t *testing.T) {
@@ -54,7 +54,7 @@ func TestCatalogCapabilities(t *testing.T) {
 		}
 		f, _ := item.InputSchema["properties"].(map[string]any)
 		rounds, _ := f["rounds"].(map[string]any)
-		if _, ok := rounds["minimum"]; ok || f["environment"] == nil {
+		if rounds["minimum"] != 1 || rounds["default"] != 1 || f["environment"] == nil {
 			t.Fatal("stdio watch lost its session contract")
 		}
 	}
@@ -142,7 +142,7 @@ func TestPartialCollectionPublishesReplayDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := map[string]any{"result": json.RawMessage(result), "status": "incomplete"}
+	doc := map[string]any{"result": json.RawMessage(result), "status": "partial"}
 	if completedExport(doc["result"], c.files.WorkDir()) {
 		t.Fatal("unfinished collection marked publishable")
 	}
@@ -153,7 +153,7 @@ func TestPartialCollectionPublishesReplayDirectory(t *testing.T) {
 	}
 	rep, _ := got["result"].(map[string]any)
 	dir, _ := rep["path"].(string)
-	if !artifact.ValidRef(dir) || got["status"] != "incomplete" {
+	if !artifact.ValidRef(dir) || got["status"] != "partial" {
 		t.Fatal(got)
 	}
 	for _, f := range []string{"collection.json", "capture.txt"} {
@@ -227,6 +227,27 @@ func TestTimelineIsHistoryOnly(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("missing timeline operation")
+		}
+	}
+}
+
+func TestLinkedChangeOnlyHandsOffToCLI(t *testing.T) {
+	t.Parallel()
+	for _, catalog := range [][]op.Operation{Operations(), OperationsForEnvironment("lab", t.TempDir())} {
+		found := false
+		for _, item := range catalog {
+			if review, execute := item.ManagedChange(); review != nil || execute != nil {
+				t.Fatalf("linked callbacks on %s", item.ID)
+			}
+			if item.ID == "wireless.change.apply" {
+				found = true
+				if item.Effect != "operator_cli" {
+					t.Fatalf("effect %s", item.Effect)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing change handoff")
 		}
 	}
 }

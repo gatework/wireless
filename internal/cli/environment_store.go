@@ -9,11 +9,12 @@ import (
 	"slices"
 	"time"
 
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/environment"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/observations"
@@ -41,6 +42,9 @@ func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg 
 	})
 	if err == nil {
 		res.CollectionID = c.ID
+		for i := range res.Freshness {
+			res.Freshness[i].PublishedAt = c.Finished
+		}
 	}
 	return err
 }
@@ -103,7 +107,7 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 	var captures []capture.Capture
 	var devices []device.Device
 	excluded := map[netip.Addr]bool{}
-	failures := map[netip.Addr]*environment.Member{}
+	latest := map[netip.Addr]*observations.Latest{}
 	for i := range members {
 		m := &members[i]
 		if a.exclude && a.selector.Excludes(m.Device, sysnameOf(m.Capture.Prompt)) {
@@ -111,15 +115,25 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 			delete(a.selected, m.Device.Mgmt)
 			continue
 		}
+		// Standalone replay can see a replacement controller or a different
+		// view at the same address. The domain index is address-based, so
+		// require inventory selection before constructing ambiguous rows.
+		if prev := latest[m.Device.Mgmt]; prev != nil && prev.Receipt.DeviceKey() != m.Receipt.DeviceKey() {
+			return nil, workflow.Freshness{}, true, failure.New(failure.CodeDrifted, "wireless: select an inventory identity for replay").Because("ambiguous_controller")
+		}
+		latest[m.Device.Mgmt] = m
 		devices = append(devices, m.Device)
+	}
+	for i := range members {
+		m := &members[i]
+		if excluded[m.Device.Mgmt] {
+			continue
+		}
 		if !m.Capture.Empty() {
 			if a.station != nil {
 				a.station.inspect(ctx, m.Capture)
 			}
 			captures = append(captures, m.Capture)
-		}
-		if m.Receipt.Failure != "" {
-			failures[m.Device.Mgmt] = m
 		}
 	}
 	if len(targets) > 0 {
@@ -128,7 +142,12 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 	f := workflow.SnapshotFreshness(a.readVendor(cfg), cfg.Cache, devices, captures, dims, a.env.Now())
 	for i := range f.Controllers {
 		row := &f.Controllers[i]
-		if m := failures[row.Device.Mgmt]; m != nil {
+		if m := latest[row.Device.Mgmt]; m != nil {
+			row.LastAttempt, row.PublishedAt = m.LastAttempt, m.PublishedAt
+			row.Receipt.LastAttempt = m.LastAttempt
+			if m.Receipt.Failure == "" {
+				continue
+			}
 			row.Failure = m.Receipt.Failure
 			row.Receipt.Failure = m.Receipt.Failure
 		}

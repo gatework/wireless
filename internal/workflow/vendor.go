@@ -3,8 +3,8 @@ package workflow
 import (
 	"context"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
 )

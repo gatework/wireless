@@ -8,10 +8,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/parse"
 )
 
 // reply ties every issue to its command and raw digest. A partial transport
@@ -139,7 +139,7 @@ func observe[T any](dim evidence.Dimension, r *reply, facts []T) evidence.Observ
 	switch {
 	case r.rejected || status == evidence.StatusFailed || !r.output.OK() && len(facts) == 0:
 		status, facts = evidence.StatusFailed, nil
-	case len(issues) == 1 && issues[0].Code == codeCountDrift:
+	case r.output.OK() && !slices.ContainsFunc(issues, blocksTable):
 		status = evidence.StatusComplete
 	}
 	obs, err := evidence.NewObservation(dim, status, r.output.RecordedAt, facts, issues, []evidence.SourceRef{r.source})
@@ -147,6 +147,16 @@ func observe[T any](dim evidence.Dimension, r *reply, facts []T) evidence.Observ
 		return evidence.Failed[T](dim, "invalid_observation", r.source)
 	}
 	return obs
+}
+
+// Invalid address fields carry their own state and cannot establish either
+// an address or its absence. They do not invalidate other clients or fields.
+func blocksTable(issue evidence.Issue) bool {
+	switch issue.Code {
+	case codeCountDrift, "invalid_ipv4", "invalid_ipv6", "duplicate_ipv4", "duplicate_ipv6":
+		return false
+	}
+	return true
 }
 
 const (

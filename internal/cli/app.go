@@ -11,11 +11,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	native "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/snapshot"
-	"github.com/gatework/netops/term"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	native "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/snapshot"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -33,13 +33,13 @@ const (
 	ExitInterrupted = term.ExitInterrupted
 )
 
-// errNotFound marks a query that matched nothing; it exits 1.
 var errFindings = errors.New("cli: findings above threshold")
 
 var errNotFound = errors.New("cli: not found")
 
 // Env is the process context the command runs in.
 type Env struct {
+	linked              bool
 	OperatorEnvironment string
 	Stdin               io.Reader
 	Stdout, Stderr      io.Writer
@@ -50,33 +50,36 @@ type Env struct {
 	Configure func(*bootstrap.Options)
 }
 
-// app holds global flags and lazily built resources for one invocation.
+// Command flags and mutable query state are owned by a single invocation.
+// Each linked request constructs its own tree, including for concurrent calls.
+type commandOptions struct {
+	noSettings, live, offline, verbose                   bool
+	configPath, envPath, environment, snapshot, cacheDir string
+	controllers                                          []string
+	limit                                                int
+}
+
+type queryState struct {
+	selected             map[netip.Addr]device.Device
+	selector             device.Selector
+	exclude              bool
+	station              *stationRead
+	trackWindow          bool
+	journalTracks        map[wireless.MAC]roam.Track
+	partialRead          error
+	indexed, unavailable bool
+}
+
 type app struct {
-	invocation    *ncli.Invocation
-	env           Env
-	noSettings    bool
-	configPath    string
-	envPath       string
-	environment   string
-	snapshot      string
-	json          bool
-	live          bool
-	offline       bool
-	cacheDir      string
-	limit         int
-	verbose       bool
-	controllers   []string
-	exclude       bool
-	selector      device.Selector
-	selected      map[netip.Addr]device.Device
-	known         map[netip.Addr]device.Device
-	cfg           *bootstrap.Config
-	station       *stationRead
-	trackWindow   bool
-	journalTracks map[wireless.MAC]roam.Track
-	partialRead   error
-	delivery      *ncli.Delivery
-	fresh         *workflow.Freshness
+	commandOptions
+	queryState
+	env               Env
+	invocation        *ncli.Invocation
+	delivery          *ncli.Delivery
+	json, resultReady bool
+	cfg               *bootstrap.Config
+	known             map[netip.Addr]device.Device
+	fresh             *workflow.Freshness
 }
 
 // Run executes the command line and returns the exit code.
@@ -96,6 +99,8 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
+	BindResult(cmd)
+	err = queryIssue(a.queryError(cmd, err))
 	ncli.ConfigureFailure(output, cmd, args, err)
 	if errors.Is(err, errChangeUndecided) {
 		return term.ExitUndecided
@@ -105,7 +110,7 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 		return ncli.ExitCode(writeErr)
 	}
 	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
-		ncli.ConfigureFailure(output, cmd, args, a.partialRead)
+		ncli.ConfigureFailure(output, cmd, args, queryIssue(a.partialRead))
 		fmt.Fprintln(env.Stderr, output.Diagnostic(ExitIncomplete, errText(a.partialRead)))
 		err = errIncomplete
 	}
@@ -116,6 +121,12 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 		return ncli.ExitCode(context.Canceled)
 	case errors.Is(err, ncli.ErrNoData):
 		fmt.Fprintln(a.env.Stderr, output.Diagnostic(ExitIncomplete, term.SingleLine(err.Error())))
+		output.ReportStatus("failed")
+		if a.resultReady {
+			// Finish applies the explicit status and its exit code to the
+			// pending typed result. No evidence must not look like a match.
+			return ExitOK
+		}
 		return ExitIncomplete
 	case errors.Is(err, errFindings):
 		return ExitFindings
@@ -150,6 +161,17 @@ func (a *app) root() *cobra.Command {
 			return nil
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			BindResult(cmd)
+			if cmd.Flags().Changed("cache-dir") && strings.TrimSpace(a.cacheDir) == "" {
+				return ncli.WithIssue(ncli.ErrUsage, "cache-dir", "invalid_value")
+			}
+			if cmd.Name() != "watch" {
+				ctx, err := bootstrap.LocalRequest(cmd.Context())
+				if err != nil {
+					return err
+				}
+				cmd.SetContext(ctx)
+			}
 			var err error
 			a.selector, err = ncli.DeviceSelector(cmd)
 			a.exclude = cmd.Flags().Changed("exclude")
@@ -266,13 +288,9 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 		return nil, err
 	}
 	if a.cacheDir != "" {
-		cfg.CacheDir = bootstrap.DataPath(a.cacheDir)
-	}
-	switch {
-	case opts.Offline:
-		cfg.Cache.Mode = workflow.ModeOffline
-	case a.live:
-		cfg.Cache.Mode = workflow.ModeLive
+		if err := cfg.SetCacheDirectory(a.cacheDir); err != nil {
+			return nil, err
+		}
 	}
 	a.cfg = cfg
 	return cfg, nil
@@ -322,10 +340,13 @@ func (a *app) selects(host, name string) bool {
 // emitJSON writes {"freshness": ..., "result": v}. Freshness is present
 // whenever the result was computed from the cache.
 func (a *app) emitJSON(v any) error {
-	if a.fresh == nil {
-		return a.invocation.WriteResult(v, nil)
+	var fresh any
+	if a.fresh != nil {
+		fresh = a.fresh
 	}
-	return a.invocation.WriteResult(v, a.fresh)
+	err := a.invocation.WriteResult(v, fresh)
+	a.resultReady = err == nil
+	return err
 }
 
 func (a *app) printf(format string, args ...any) {
@@ -348,9 +369,21 @@ func errText(err error) string {
 		return errNoLogin
 	case errors.Is(err, bootstrap.ErrConfig):
 		return errConfigPrefix + err.Error()
-	case strings.Contains(err.Error(), "unknown flag") || strings.Contains(err.Error(), "unknown shorthand") ||
-		strings.Contains(err.Error(), "invalid argument") || strings.Contains(err.Error(), "accepts "):
+	case errors.Is(err, ncli.ErrUsage):
 		return errUsagePrefix + err.Error() + errUsageHint
 	}
 	return errPrefix + err.Error()
+}
+
+func (a *app) queryError(cmd *cobra.Command, err error) error {
+	if a.indexed && cmd != nil && cmd.Name() != "change" {
+		a.checkQuery()
+		if errors.Is(err, errNotFound) && a.partialRead == nil && !a.unavailable {
+			err = nil
+		}
+	}
+	if a.unavailable && (err == nil || errors.Is(err, errIncomplete) || errors.Is(err, errNotFound) || errors.Is(err, errFindings)) {
+		err = ncli.ErrNoData
+	}
+	return err
 }

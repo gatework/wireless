@@ -10,10 +10,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // History limits private member replay to the selected immutable device keys.
@@ -38,7 +38,8 @@ SELECT collection_id,device_key,started_at
 FROM v1_collections JOIN v1_members USING(collection_id)
 WHERE module='wireless'
 AND rtrim(coalesce(nullif(finished_at,''),started_at),'Z')>=rtrim(?,'Z')
-AND rtrim(started_at,'Z')<rtrim(?,'Z')`
+AND rtrim(started_at,'Z')<rtrim(?,'Z')
+AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))`
 
 // Walk pins the reference list once and verifies one member at a time.
 func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error) error {
@@ -77,7 +78,11 @@ func (h History) references(ctx context.Context, start, end time.Time) ([]batchM
 	keys := deviceKeys(h.Targets)
 	var members []batchMember
 	err := environment.Read(ctx, h.Path, func(db *sql.DB) error {
-		rows, err := db.QueryContext(ctx, historySQL, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
+		encoded, err := selectionJSON(keys)
+		if err != nil {
+			return err
+		}
+		rows, err := db.QueryContext(ctx, historySQL, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano), encoded, encoded)
 		if err != nil {
 			return fmt.Errorf("history: query: %w", err)
 		}

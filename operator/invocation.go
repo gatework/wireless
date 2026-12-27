@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/bootstrap"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/artifact"
+	"github.com/gatework/netops/v2/bootstrap"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/artifact"
 	"github.com/gatework/wireless/internal/cli"
 )
 
@@ -49,8 +49,8 @@ func (s scope) invocation(ctx context.Context, args map[string]any) (*invocation
 	return &invocation{files: artifact.New(filepath.Join(layout.EnvironmentDir(name), "artifacts"), "wireless", artifact.Options{PreserveTimes: true})}, nil
 }
 
-func (c *invocation) prepare(ctx context.Context, id string, args map[string]any, bound bool) error {
-	if id == "watch" && bound {
+func (c *invocation) prepare(ctx context.Context, id string, args map[string]any) error {
+	if id == "watch" {
 		if _, ok := args["rounds"]; !ok {
 			args["rounds"] = 1
 		}
@@ -173,7 +173,7 @@ func (c *invocation) finish(ctx context.Context, doc map[string]any) (map[string
 		return doc, nil
 	}
 	ref := ""
-	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "incomplete") && completedExport(doc["result"], c.files.WorkDir()) {
+	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "partial") && completedExport(doc["result"], c.files.WorkDir()) {
 		name, files, err := c.files.PublishDirectory(ctx)
 		if err != nil {
 			return nil, err
@@ -196,4 +196,8 @@ func completedExport(result any, work string) bool {
 	}
 	info, err := os.Stat(filepath.Join(r.Path, "collection.json"))
 	return err == nil && info.Mode().IsRegular()
+}
+
+func resultErrorSchema(id string) string {
+	return fmt.Sprintf("wireless.%s.error.v%d", id, cli.ResultVersion(id))
 }

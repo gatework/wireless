@@ -3,8 +3,8 @@ package action_test
 import (
 	"testing"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/change"
 	"github.com/gatework/wireless/action"
 )
 

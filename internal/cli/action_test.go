@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/apply"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/apply"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -103,5 +105,29 @@ func TestStationFailedSaveRendering(t *testing.T) {
 	}}}
 	if err := a.renderAttempt("show", rep); err != nil || !strings.Contains(stdout.String(), msgStationUnconfirmed) {
 		t.Fatalf("failed save rendered as a confirmed change: %q %v", stdout.String(), err)
+	}
+}
+
+func TestStationPartialVerificationRendering(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []error{context.Canceled, ops.ErrUnauthorized, context.DeadlineExceeded} {
+		var out bytes.Buffer
+		delivery := ncli.NewDelivery(&out, &bytes.Buffer{})
+		a := &app{env: Env{Stdout: delivery.Output}, json: true}
+		report := stationVerification{Execution: "one", Plan: "two", NotChecked: 2, Steps: []bootstrap.StationProof{{Step: "prior", Status: "verified"}}}
+		err := a.renderVerification(report, false, cause)
+		if !errors.Is(err, errChangeUndecided) || !errors.Is(err, cause) {
+			t.Fatalf("missing unresolved status: %v", err)
+		}
+		code := term.ExitUndecided
+		delivery.Finish(&code)
+		var doc struct {
+			Status string
+			Result stationVerification
+		}
+		if json.Unmarshal(out.Bytes(), &doc) != nil || code != term.ExitUndecided || doc.Status != "needs_review" || doc.Result.NotChecked != 2 ||
+			doc.Result.Stopped == "" || len(doc.Result.Steps) != 1 || doc.Result.Steps[0].Step != "prior" {
+			t.Fatalf("partial evidence lost: %d %s", code, out.String())
+		}
 	}
 }

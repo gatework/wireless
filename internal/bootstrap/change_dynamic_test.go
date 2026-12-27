@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -45,6 +45,7 @@ func TestStationNetdiscoRechecksWithoutCache(t *testing.T) {
   allow_insecure_http: true
   cache_mode: %s
   cache_directory: cache
+  cache_namespace: fixture
   host_overrides: {"192.0.2.10": h3c_wireless}
 `, server.URL, mode), 0600)
 		cfg, err := bootstrap.Load(t.Context(), bootstrap.Options{Home: dir, ConfigPath: settings, Environ: []string{"ND_API_KEY=fixture"}})
@@ -61,7 +62,7 @@ func TestStationNetdiscoRechecksWithoutCache(t *testing.T) {
 	scope := workflow.StationScope{Index: wireless.NewIndex(), Controllers: ds}
 	m := wireless.MAC{2, 0, 0, 0, 0, 1}
 	targets := []wireless.Target{{MAC: m}}
-	plans, err := scope.StationPlans(action.KindBlock, targets, cfg.Vendor(), time.Now().UTC(), "test")
+	plans, err := scope.StationPlans(action.KindBlock, targets, cfg.Vendor(), time.Now().UTC(), "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}

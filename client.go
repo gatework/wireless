@@ -9,10 +9,12 @@ import (
 // fact record: fields hold what the device printed, normalized, and zero
 // values mean "not reported".
 type Client struct {
-	MAC      MAC        `json:"mac"`
-	IPv4     netip.Addr `json:"ipv4,omitzero"`
-	IPv6     netip.Addr `json:"ipv6,omitzero"`
-	Username string     `json:"username,omitempty"`
+	MAC       MAC          `json:"mac"`
+	IPv4      netip.Addr   `json:"ipv4,omitzero"`
+	IPv6      netip.Addr   `json:"ipv6,omitzero"`
+	IPv4State AddressState `json:"ipv4_state,omitempty"`
+	IPv6State AddressState `json:"ipv6_state,omitempty"`
+	Username  string       `json:"username,omitempty"`
 
 	APID    int    `json:"ap_id,omitempty"`
 	APName  string `json:"ap_name"`

@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/environment"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 	"github.com/gatework/wireless/internal/cli"

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -17,27 +17,27 @@ var errInventory = fmt.Errorf("%w: wireless controller inventory is required", E
 
 // readSettings selects the service's environment before admitting settings
 // scoped to a network. A foreign document can contain its own cache and journal.
-func (o Options) readSettings(ctx context.Context, layout nboot.Env) (file, string, *nboot.Environment, error) {
+func (o Options) readSettings(ctx context.Context, layout nboot.Env) (file, nboot.SettingsFile, *nboot.Environment, error) {
 	doc, err := layout.ReadSettings(ctx, o.ConfigPath, o.NoSettings)
 	if err != nil {
-		return file{}, "", nil, err
+		return file{}, nboot.SettingsFile{}, nil, err
 	}
 	var f file
 	if doc.Path != "" {
 		if err := nboot.DecodeYAML(doc.Body, &f); err != nil {
-			return file{}, "", nil, fmt.Errorf("bootstrap: %s: %w", doc.Path, err)
+			return file{}, nboot.SettingsFile{}, nil, fmt.Errorf("bootstrap: %s: %w", doc.Path, err)
 		}
 	}
 	if bound := o.OperatorEnvironment; bound != "" && f.Environment != "" && f.Environment != bound {
 		f = file{}
-		doc.Path = ""
+		doc = nboot.SettingsFile{}
 	}
 	name := cmp.Or(o.OperatorEnvironment, o.Environment)
 	profile, err := layout.ReadEnvironment(ctx, name, f.Environment)
 	if o.OperatorEnvironment == "default" && errors.Is(err, fs.ErrNotExist) {
 		err = nil // A fresh service can describe settings before an inventory is configured.
 	}
-	return f, doc.Path, profile, err
+	return f, doc, profile, err
 }
 
 // AcceptsSnapshot reports whether every manifest member belongs to the

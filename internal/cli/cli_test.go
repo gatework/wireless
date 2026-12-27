@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/adapter/sightings"
@@ -72,7 +72,7 @@ func TestRun_queries(t *testing.T) {
 		want []string
 	}{
 		{[]string{"find", "192.0.2.10"}, cli.ExitOK, []string{"AP-1F-01", "Corp", "alice", "802.1X"}},
-		{[]string{"find", "nobody-here"}, cli.ExitIncomplete, []string{"未找到"}},
+		{[]string{"find", "nobody-here"}, cli.ExitOK, []string{"未找到"}},
 		{[]string{"client", "0200-5e10-0001"}, cli.ExitOK, []string{"授权VLAN 120", "corp-domain", "信道 44", "诊断", "利用率 82%"}},
 		{[]string{"client", "0600-5e10-0002"}, cli.ExitOK, []string{"PSK+MAC", "本地管理地址，可能启用了随机 MAC", "冲突"}},
 		{[]string{"ap", "AP-1F-01"}, cli.ExitOK, []string{"WA6330", "0200-5e20-0022", "终端（1"}},
@@ -178,7 +178,7 @@ func TestLookupMissingJSON(t *testing.T) {
 	id := importRuntime(t, home, snapshotRoot(t))
 	for _, args := range [][]string{{"nobody-here"}, {"find", "nobody-here"}, {"client", "nobody-here"}} {
 		code, out, _ := labRun(t, home, append(args, "--json", "--snapshot", id)...)
-		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) {
+		if code != cli.ExitOK || !json.Valid([]byte(out)) || !strings.Contains(out, `"status":"ok"`) {
 			t.Errorf("%v: exit %d, JSON %q", args, code, out)
 		}
 	}
@@ -243,11 +243,12 @@ func TestFindReportsUncachedTarget(t *testing.T) {
 	id := importRuntime(t, home, snapshotRoot(t), "--select", "id=ac1")
 	code, out, diag := labRun(t, home, "find", "alice", "--snapshot", id, "--offline", "--json")
 	var doc struct {
+		Status    string
 		Freshness struct {
 			Controllers []cache.Freshness
 		}
 	}
-	if code != cli.ExitOK || json.Unmarshal([]byte(out), &doc) != nil || len(doc.Freshness.Controllers) != 2 {
+	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &doc) != nil || doc.Status != "partial" || len(doc.Freshness.Controllers) != 2 {
 		t.Fatalf("exit %d: %s %s", code, diag, out)
 	}
 	want := map[string]cache.Source{"ac1": cache.SourceStored, "ac2": cache.SourceUnavailable}
@@ -288,8 +289,9 @@ func TestRun_roamTimeline(t *testing.T) {
 	m, _ := wireless.ParseMAC("0200-5e10-0001")
 	now := time.Now().UTC().Truncate(time.Minute)
 	var obs []roam.Observation
+	key := cache.DeviceKey(device.Device{Mgmt: netip.MustParseAddr("198.51.100.1"), Platform: h3c.Platform}, "")
 	for i, ap := range []string{"AP-1F-01", "AP-1F-02", "AP-1F-01", "AP-1F-02"} {
-		obs = append(obs, roam.Observation{At: now.Add(time.Duration(i-4) * 2 * time.Minute), Host: "198.51.100.1", MAC: m, AP: ap, Channel: 44, RSSI: 20, Online: time.Minute})
+		obs = append(obs, roam.Observation{DeviceKey: key, SSID: "Corp", At: now.Add(time.Duration(i-4) * 2 * time.Minute), Host: "198.51.100.1", MAC: m, AP: ap, Channel: 44, RSSI: 20, Online: time.Minute})
 	}
 	if err := sightings.Open(root, 0, nil).Append(t.Context(), obs); err != nil {
 		t.Fatal(err)
@@ -370,8 +372,8 @@ func TestRun_roamTimeline(t *testing.T) {
 
 func TestCacheImportOutputFailure(t *testing.T) {
 	t.Parallel()
-	src := snapshotRoot(t)
 	home := labHome(t, ac1)
+	src := labExport(t, home, snapshotRoot(t))
 	for _, format := range [][]string{nil, {"--json"}} {
 		reader, writer := io.Pipe()
 		_ = reader.Close()
@@ -465,7 +467,7 @@ func TestOfflineImportPreview(t *testing.T) {
 	src := snapshotRoot(t)
 	home := labHome(t, ac1)
 	dst := (nboot.Env{Home: home}).EnvironmentDir("lab")
-	args := []string{"cache", "import", src, "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--json"}
+	args := []string{"cache", "import", labExport(t, home, src), "--offline", "--env-file", filepath.Join(t.TempDir(), "absent"), "--json"}
 	var id string
 	check := func(want int, flags ...string) {
 		t.Helper()
@@ -574,7 +576,7 @@ func TestEnvironmentFiltersSnapshotByInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	src := snapshotRoot(t)
+	src := labExport(t, home, snapshotRoot(t))
 	var id string
 	importSource := func(want int, flags ...string) {
 		t.Helper()

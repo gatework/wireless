@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
@@ -78,6 +78,10 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 		return cmp.Or(cmp.Compare(b.Sticky.Confidence, a.Sticky.Confidence), cmp.Compare(a.RSSI, b.RSSI))
 	})
 	if a.json {
+		if cmd.Flags().Changed("top") {
+			bouncing = bouncing[:min(top, len(bouncing))]
+			sticky = sticky[:min(top, len(sticky))]
+		}
 		return a.emitJSON(map[string]any{"ping_pong": bouncing, "sticky": sticky, "history": tracks != nil})
 	}
 	if tracks == nil {

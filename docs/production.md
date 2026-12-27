@@ -18,8 +18,8 @@
 从验收通过的提交构建候选包。命令只读取指定 Git 提交，忽略工作区中未提交的文件。示例使用候选版本号。若提交已有对应正式标签，可传入标签名作为版本和 `--ref`。
 
 ```sh
-python3 scripts/package.py v0.18.0-rc.1 --ref HEAD
-(cd dist/v0.18.0-rc.1 && shasum -a 256 -c SHA256SUMS)
+python3 scripts/package.py v0.22.0-rc.1 --ref HEAD
+(cd dist/v0.22.0-rc.1 && shasum -a 256 -c SHA256SUMS)
 ```
 
 工具在 `dist/<版本>` 只生成 macOS arm64 和 Linux amd64 两个压缩包及校验清单。核对构建输出中的提交 ID。解压后以 `./wireless --version` 确认实际版本。构建不会自动推送、发布或安装。保留上一版二进制及校验清单。
@@ -27,8 +27,8 @@ python3 scripts/package.py v0.18.0-rc.1 --ref HEAD
 ## 服务与存储
 
 1. 先准备专用用户 `netops`、已核对的主机密钥文件和[设置](../examples/wireless.yml)。在实际生效的 SSH 配置中指定 `host_key_policy: strict` 和可读的 `known_hosts`。使用共享环境时核对环境文件中的 SSH 设置及清单。凭据文件 `/etc/wireless/.env` 归服务用户所有，权限 0600。确认没有旧进程变量覆盖它。
-2. [systemd 示例](../examples/wireless-watch.service)为新安装设置 `GATEWORK_DATA_HOME=/var/lib/wireless`，由 StateDirectory 创建 0700 目录。服务、值班 CLI 和读取该环境的 MCP 要使用相同的数据根、配置与环境名。独立模式通常写入根下的 `default.sqlite`，指定 lab 环境则写入 `lab.sqlite`。仅允许写入工具缓存子目录会导致环境历史发布失败。
-3. 原有部署应保留共享数据根或安排停写迁移。核对 `WIRELESS_CACHE`、自定义日志、事件文件和环境路径在服务沙箱中可写。不要让 systemd 接管其他工具拥有的目录。确认旧历史可读后再切换。快照、位置、变更证据和备份按敏感数据保护。
+2. [systemd 示例](../examples/wireless-watch.service)为新安装设置 `GATEWORK_DATA_HOME=/var/lib/wireless`，由 StateDirectory 创建 0700 目录。服务、值班 CLI 和读取该环境的 MCP 要使用相同的数据根、配置与环境名。独立模式通常写入`/var/lib/wireless/v2/default.sqlite`，指定 lab 环境则写入 `/var/lib/wireless/v2/lab.sqlite`。仅允许写入工具缓存子目录会导致环境历史发布失败。
+3. 原有部署应保留共享数据根或安排停写迁移。核对 `WIRELESS_CACHE`、自定义日志、事件文件和环境路径在服务沙箱中可写。不要让 systemd 接管其他工具拥有的目录。旧历史只用原版本只读查看，v2 使用新目录重新采集，详见[迁移说明](migration-v2.md)。快照、位置、变更证据和备份按敏感数据保护。
 4. 同一范围只运行一个采集实例。进程内的终端采样和全量采集串行，其他进程或主机上的调度任务仍可能重叠。使用可信的本地文件系统，留出 SQLite 临时文件、采集和备份空间。位置日志的 `history_days` 不限制环境库、事件和变更日志的大小。
 
 在 macOS 上可用 [launchd 样例](../examples/com.gatework.wireless-watch.plist)。安装前将日志路径改为服务用户专有目录中的绝对路径，设置目录权限 0700。
@@ -44,7 +44,7 @@ wireless collect --settings "$settings" --select id=ac1 --dry-run
 wireless status --settings "$settings" --offline --json
 ```
 
-首次采集前，`status` 可返回退出码 1 和 `status: incomplete`。此时应能看到所选设备，`recorded_at` 为空。自动化需分别检查退出码和标准输出中的 JSON。采集后仍为空时，核对环境、数据根与采集回执。
+首次采集前，`status` 可返回退出码 1 和 `status: partial`。此时应能看到所选设备，`recorded_at` 为空。自动化需分别检查退出码和标准输出中的 JSON。采集后仍为空时，核对环境、数据根与采集回执。
 
 ## 只读试运行
 

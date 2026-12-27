@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/term"
 )
 
 // A child process exercises the real signal handlers with no controller
 // settings, credentials or external jobs. Signal only after the first job.
 func TestWatchSIGTERM(t *testing.T) {
 	if os.Getenv("WIRELESS_TEST_WATCH_CHILD") == "1" {
-		os.Args = []string{"wireless", "watch", "--no-settings", "--json"}
+		os.Args = []string{"wireless", "watch", "--no-settings", "--json", "--rounds", "2"}
 		main()
 		return
 	}

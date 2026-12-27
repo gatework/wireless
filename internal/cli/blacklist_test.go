@@ -10,16 +10,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/ops"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
 type blacklistDialer map[string]string
 
-func (blacklistDialer) CanConnect(context.Context, device.Device) bool { return true }
+func (blacklistDialer) CheckCredentials(context.Context, device.Device) error { return nil }
 func (d blacklistDialer) Open(ctx context.Context, dev device.Device, run func(context.Context, ops.Session) error) (error, error) {
 	raw, ok := d[dev.ID]
 	if !ok {

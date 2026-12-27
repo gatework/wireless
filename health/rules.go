@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 )
@@ -86,7 +86,7 @@ func rules() []assess.Rule[Controller] {
 		}, recentConflicts),
 		assess.Check(assess.Meta{
 			ID: RuleDuplicateMAC, Title: "同一 MAC 出现在多台控制器", Severity: assess.SeverityLow,
-			Category: assess.CategoryConsistency, Requires: clientRequired, Verify: clientRequired,
+			Category: assess.CategoryConsistency, Requires: []evidence.Dimension{wireless.DimensionClients, DimensionFleetClients}, Verify: clientRequired,
 		}, duplicateMAC),
 		assess.Check(assess.Meta{
 			ID: RuleClientNoSession, Title: "需认证的终端没有认证会话", Severity: assess.SeverityLow,
@@ -200,8 +200,9 @@ func coverageHole(in assess.Input[Controller]) []assess.Finding {
 	type tally struct{ total, weak int }
 	per := map[string]*tally{}
 	var order []string
-	for _, c := range in.Model.Snapshot.Clients.Facts {
-		if c.RSSI <= 0 {
+	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
+		c := v.Client
+		if v.AP == nil || c.RSSI <= 0 {
 			continue
 		}
 		t, ok := per[c.APName]
@@ -295,10 +296,11 @@ func clientNoIPv4(in assess.Input[Controller]) []assess.Finding {
 	grace := time.Duration(in.Params.Integer("grace_seconds")) * time.Second
 	var out []assess.Finding
 	for _, c := range in.Model.Snapshot.Clients.Facts {
-		if c.IPv4.IsValid() && !c.MAC.IsZero() {
+		state := c.IPv4Status()
+		if state == wireless.AddressPresent && !c.MAC.IsZero() {
 			in.Model.evaluated(RuleClientNoIPv4, in.Model.client(c.MAC))
 		}
-		if !c.IPv4.IsValid() && c.Online >= grace {
+		if state == wireless.AddressAbsent && c.Online >= grace {
 			out = append(out, assess.Finding{Subject: in.Model.client(c.MAC),
 				Detail: fmt.Sprintf(detailNoIPv4, c.APName, c.SSID, c.VLAN, c.Online.Round(time.Second))})
 		}
@@ -333,35 +335,20 @@ func recentConflicts(in assess.Input[Controller]) []assess.Finding {
 	return []assess.Finding{{Subject: in.Model.subject(), Actual: strconv.Itoa(len(ips)), Detail: sample(top)}}
 }
 
-func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
-	var out []assess.Finding
-	for _, c := range in.Model.Snapshot.Clients.Facts {
-		elsewhere := in.Model.Index.Controllers(c.MAC)
-		if len(elsewhere) < 2 || elsewhere[0].Host != in.Model.Snapshot.Controller.Host {
-			continue // reported once, by the first controller
-		}
-		labels := make([]string, len(elsewhere))
-		for i, e := range elsewhere {
-			labels[i] = e.Label()
-		}
-		out = append(out, assess.Finding{Subject: in.Model.client(c.MAC), Actual: strings.Join(labels, ", ")})
-	}
-	return out
-}
-
 func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 	var out []assess.Finding
 	for v := range in.Model.Index.ClientsOn(in.Model.Snapshot.Controller.Host) {
-		if sessions := v.MatchingSessions(); len(sessions) > 0 {
-			if _, required := v.Access.Authenticator(); required && len(sessions) == 1 {
-				in.Model.evaluated(RuleClientNoSession, in.Model.client(v.Client.MAC))
-			}
+		if _, required := v.Access.Authenticator(); !required {
 			continue
 		}
-		if _, ok := v.Access.Authenticator(); ok {
+		switch v.SessionStatus {
+		case wireless.SessionUnique:
+			in.Model.evaluated(RuleClientNoSession, in.Model.client(v.Client.MAC))
+		case wireless.SessionAbsent:
 			out = append(out, assess.Finding{Subject: in.Model.client(v.Client.MAC), Actual: v.Access.String(),
 				Detail: fmt.Sprintf(detailNoSession, v.Client.SSID, v.Client.APName)})
-
+		case wireless.SessionConflict, wireless.SessionAmbiguous, wireless.SessionUnverified:
+			continue
 		}
 	}
 	return out

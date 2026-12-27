@@ -31,6 +31,12 @@ parallel: 8
 # "clock timezone" line.
 timezone: Asia/Shanghai
 
+# Limits apply to all controllers in one reviewed change, across every round.
+changes:
+  max_controllers: 16
+  require_ticket: false
+  # windows: ["Mon,Tue,Wed,Thu,Fri 01:00-05:00"]
+
 controllers:
   - {id: ac1, host: 192.0.2.10, name: AC-HQ, site: hq, role: wlc}
   - {host: 192.0.2.20, name: AC-BRANCH}

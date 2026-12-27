@@ -8,11 +8,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/job"
-	"github.com/gatework/netops/ops"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/job"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -32,6 +32,9 @@ func (a *app) watchCommand() *cobra.Command {
 		Use: "watch", Short: shortWatch, Args: cobra.NoArgs,
 		Example: "  wireless watch --interval 2m          # Ctrl-C 结束\n  wireless watch --select site=hq --interval 1m",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if a.json && rounds <= 0 {
+				return fmt.Errorf("%w: --json requires positive --rounds", ncli.ErrUsage)
+			}
 			if interval != 0 && !bootstrap.ValidWatchInterval(interval) {
 				return fmt.Errorf("%w: invalid --interval (minimum %s)", ncli.ErrUsage, bootstrap.MinWatchInterval)
 			}

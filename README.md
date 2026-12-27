@@ -18,7 +18,7 @@
 
 模块路径 `github.com/gatework/wireless`，要求 Go 1.27+。[设计说明](docs/design.md)介绍领域模型和诊断依据。[工程审查](docs/engineering-review.md)列出风险、修正和回归验证。部署前请核对[上线、监控与回退说明](docs/production.md)。
 
-通过 MCP 按固定采集批次关联终端、AP 和认证会话，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
+由 v0.21.0 升级时，请先核对 [NetOps v2 迁移说明](docs/migration-v2.md)和[验收清单](docs/acceptance-v2.md)。通过 MCP 按固定采集批次关联终端、AP 和认证会话，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
 
 ## 构建
 
@@ -37,7 +37,7 @@ YAML 中的相对路径以设置文件所在目录为基准。`WIRELESS_CACHE` �
 
 旧脚本的 `wireless kick` 通过 `wireless change --plan --action kick MAC_OR_IP` 生成计划。用 `wireless change --show PLAN_ID` 审阅目标和回读命令后，使用 `wireless change --apply PLAN_ID --confirm PLAN_ID` 执行。
 
-以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
+以 `lab` 环境为例，工具数据目录为 `~/.local/share/gatework/v2/environments/lab/tools/wireless`。运行快照保存于所选环境，固定回放只使用快照内的控制器回显。Wireless 持续采集的本地漫游轨迹可通过普通缓存查询查看。
 
 ## 按采集 ID 复核无线终端
 
@@ -72,7 +72,8 @@ wireless rf --band 5g                    # 信道规划、终端质量最差的 
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless timeline 0200-5e10-0001 --since 24h --json  # 跨批次关联、认证与冲突记录
-wireless watch --interval 2m             # 积累漫游轨迹
+wireless watch --interval 2m             # 持续采样，人读输出和事件记录
+wireless watch --interval 2m --rounds 3 --json  # 三轮结束后输出一份结果
 wireless trend                           # 站点容量与体验，近 24 小时对比前 24 小时
 wireless trend --group-by ssid --since 6h --top 10 --json
 wireless trend --group-by ap --select id=ac1
@@ -93,25 +94,25 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 - `--snapshot ID` 回放该环境内已导入的运行回显。上例的 `SNAPSHOT_ID` 和 `PLAN_ID` 分别取自导入和规划输出。
 - `--cache-dir DIR` 覆盖 Wireless 本地缓存和轨迹目录。环境中的控制器回显存入该环境的共享缓存。
 - `--offline` 仅读本地证据。`--live` 联机刷新本次查询所需的数据。
-- `--limit N` 限制文本列表的显示条数，默认 50，0 表示全部。
+- `--limit N` 限制文本列表的显示条数，默认 50，0 表示全部。显式指定时也限制 AP 列表 JSON。射频与漫游排行的 JSON 仅在显式指定 `--top` 时截断。
 - `--verbose` 在终端诊断面板中显示正常项。
 - `--select`、`--exclude` 按清单身份、IP、网段或标签筛选控制器，例如 `--select site=hq`。在本地 `controllers` 条目中也可以填写 `id`、`site`、`role`、`model`、`labels`。
-- `--json` 或 `--format json` 输出机器可读的 JSON。
+- `--json` 或 `--format json` 在标准输出写入一份 `gatework.operation.v2`。脚本按 `operation` 和 `result_version` 选择载荷类型，再读取 `status`、`issues`、`result` 和 `evidence`。日志走标准错误，可用 `request_id` 关联。
 
 退出码：
 
 | 退出码 | 含义 |
 | --- | --- |
-| 0 | 成功 |
-| 1 | 未找到、数据不完整或已取消 |
-| 2 | 错误 |
+| 0 | 成功，包含证据完整的零匹配查询 |
+| 1 | 数据不完整、证据不可用或执行失败。JSON 根据证据区分 partial 和 failed |
+| 2 | 参数或配置无效 |
 | 3 | 发现达到指定级别 |
 | 4 | 变更执行结论待复核 |
 | 130 | 中断 |
 
 ## 缓存与刷新
 
-终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect` 再查询。要按有效期补采，可运行 `wireless cache refresh`。
+终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect` 再查询。要按有效期补采，可运行 `wireless cache refresh`。刷新发布新的环境批次，已发布的历史观测保持不变。
 
 `wireless watch` 定期采集终端列表、记录终端位置。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
@@ -126,6 +127,8 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 `trend` 只读环境中已有的 collect/watch 记录。可按站点、SSID 或 AP 比较终端峰值、P95、弱覆盖、质量、忙碌、拥塞及漫游率。默认 watch 只有终端采样，缺少射频或对照窗口时返回已知指标、缺测原因和退出码 1。无分母时比率为 null。详见[指标口径与功能路线图](docs/operations-roadmap.md)。
 
 `change --plan` 根据 IP、账号或 MAC 片段定位时要求终端和两类认证证据完整。同一 MAC 出现在多台 AC 的终端或认证表中，即使账号和 IP 一致，也会列出候选与来源并停止推断。其他身份矛盾或缺测同样会阻止推断，`--all` 仅允许明确的多目标。先用 `--select` 缩小范围，或核对后指定完整单播 MAC。单个输入文件最多 1 MiB，展开后最多 500 个不同 MAC。未知在线状态不会生成踢线步骤。执行结论不明时用原执行 ID 复核，避免重复执行。
+
+**受审保存**只适用于封禁和解封。执行与复核分别报告运行态、保存应答和启动配置证据。当前 H3C 驱动只能确认保存应答，缺独立启动证据时整单 `needs_review`，退出 4。若封禁运行态已核实且收到确定保存应答，仅允许继续原计划中依赖该封禁且同控制器、同终端、在线身份复核通过的踢线。禁止根据退出 4 自动重试。
 
 同一份计划首次执行时绑定执行 ID。并发申请或重复提交不能再次写设备。原执行成功后重复提交只读核对。升级前缺少一次性执行记录的计划需重新生成并确认。由 Netdisco 提供的目标必须在线核对当前清单，缓存不可代替。
 
@@ -171,7 +174,7 @@ for _, view := range ix.Find(q).Clients {
 
 ## 工具运行设置
 
-设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.26.0/docs/cli-contract.md)。
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/main/docs/cli-contract.md)。
 
 `wireless settings show --json` 显示配置路径及来源。`wireless settings validate FILE` 校验设置文件的字段与类型。
 

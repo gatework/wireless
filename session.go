@@ -14,9 +14,11 @@ type AuthSession struct {
 	Username string   `json:"username,omitempty"`
 	Domain   string   `json:"domain,omitempty"`
 	// Method is the protocol toward RADIUS, for example "EAP" or "PAP".
-	Method string     `json:"method,omitempty"`
-	IPv4   netip.Addr `json:"ipv4,omitzero"`
-	IPv6   netip.Addr `json:"ipv6,omitzero"`
+	Method    string       `json:"method,omitempty"`
+	IPv4      netip.Addr   `json:"ipv4,omitzero"`
+	IPv6      netip.Addr   `json:"ipv6,omitzero"`
+	IPv4State AddressState `json:"ipv4_state,omitempty"`
+	IPv6State AddressState `json:"ipv6_state,omitempty"`
 
 	APName  string `json:"ap_name,omitempty"`
 	RadioID int    `json:"radio_id,omitempty"`

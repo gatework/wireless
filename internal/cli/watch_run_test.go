@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,10 +13,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/event"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/job"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/event"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/job"
 
 	"github.com/gatework/wireless/internal/bootstrap"
 )
@@ -126,6 +128,74 @@ func TestWatchTwoDays(t *testing.T) {
 	})
 }
 
+func TestWatchJobBudgets(t *testing.T) {
+	t.Parallel()
+	host := netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct {
+		name    string
+		managed bool
+	}{{"local", false}, {"managed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				sink := new(watchSink)
+				log := &watchLog{History: sink, events: sink, stderr: io.Discard}
+				sweep, err := job.Every(time.Minute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := bootstrap.Watch{Interval: 40 * time.Second, Sweep: &sweep, SweepTimeout: time.Minute}
+				ctx := t.Context()
+				if tc.managed {
+					b, err := budget.New(budget.Limits{Device: 10})
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx = budget.WithContext(ctx, b)
+				}
+				var runs int
+				got, err := runWatch(ctx, cfg, 3, log, time.Now, func(ctx context.Context, _ string) (string, error) {
+					runs++
+					b := budget.FromContext(ctx)
+					if b == nil {
+						t.Error("missing job budget")
+						return "", errIncomplete
+					}
+					if runs == 1 {
+						if err := b.Charge(ctx, host, b.Remaining(host)); err != nil {
+							t.Error(err)
+						}
+					}
+					return "", b.Charge(ctx, host, 1)
+				})
+				wantFailed, wantSweeps := 1, 0
+				if tc.managed {
+					wantFailed, wantSweeps = 3, 1
+				}
+				if !errors.Is(err, errIncomplete) || got.Rounds != 3 || got.Sweeps != 1 || got.Failed != wantFailed || got.FailedSweeps != wantSweeps {
+					t.Fatalf("unexpected budget result: %+v, %v", got, err)
+				}
+			})
+		})
+	}
+}
+
+func TestWatchRequiresFiniteJSON(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"watch", "--json"}, {"watch", "--rounds", "0", "--json"}, {"watch", "--rounds", "-1", "--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			env := Env{Home: t.TempDir(), Stdout: &stdout, Stderr: &stderr}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if code := Run(ctx, args, env); code != ExitError || !strings.Contains(stdout.String(), "invalid_arguments") {
+				t.Fatalf("exit %d: %s / %s", code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
 func TestWatchShutdown(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -140,4 +210,29 @@ func TestWatchShutdown(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	})
+}
+
+func TestWatchCountsFailedFinalClient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, string) (string, error)
+	}{
+		{"child cancelled", func(context.Context, string) (string, error) { return "", context.Canceled }},
+		{"callback panic", func(context.Context, string) (string, error) { panic("test callback") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				sink := new(watchSink)
+				log := &watchLog{History: sink, events: sink, stderr: io.Discard}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				defer cancel()
+				got, err := runWatch(ctx, bootstrap.Watch{Interval: time.Minute}, 1, log, time.Now, tc.run)
+				if !errors.Is(err, errIncomplete) || got.Rounds != 1 || got.Failed != 1 || sink.events.Load() != 1 {
+					t.Fatalf("last round %+v: %v", got, err)
+				}
+			})
+		})
+	}
 }

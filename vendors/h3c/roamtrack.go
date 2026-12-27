@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/v2/capture"
 
 	"github.com/gatework/wireless"
 )

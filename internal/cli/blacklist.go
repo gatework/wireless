@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -45,9 +45,12 @@ func (a *app) listBlacklist(ctx context.Context) error {
 func (a *app) blacklist(ctx context.Context, targets []device.Device, dialer ops.Dialer, vendor *h3c.Vendor) error {
 	answered := make(map[string][]wireless.MAC, len(targets))
 	for _, d := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var entries []wireless.BlockedMAC
 		opErr, closeErr := dialer.Open(ctx, d, func(ctx context.Context, s ops.Session) error {
-			c, err := s.Collect(ctx, []string{h3c.CommandStaticBlacklist})
+			c, err := ops.RunProbes(ctx, s, d, []ops.ProbeStage{{Dimension: wireless.DimensionBlocked, Commands: []string{h3c.CommandStaticBlacklist}}})
 			if err != nil {
 				return err
 			}
@@ -180,6 +183,7 @@ func (a *app) renderBlacklist(targets []device.Device, answered map[string][]wir
 			return err
 		}
 	}
+	a.unavailable = len(read) == 0
 	if len(unknown) > 0 {
 		return errIncomplete
 	}

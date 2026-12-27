@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -24,12 +24,15 @@ func TestEmptyQueryResults(t *testing.T) {
 				query = append(query, "--json")
 			}
 			code, out, diag := labRun(t, home, query...)
-			if code != cli.ExitIncomplete {
+			if code != cli.ExitOK {
 				t.Fatalf("%v: exit %d stdout %q stderr %q", query, code, out, diag)
 			}
 			if jsonMode {
-				var body struct{ Result json.RawMessage }
-				if err := json.Unmarshal([]byte(out), &body); err != nil || string(body.Result) != "[]" {
+				var body struct {
+					Status string
+					Result json.RawMessage
+				}
+				if err := json.Unmarshal([]byte(out), &body); err != nil || body.Status != "ok" || string(body.Result) != "[]" {
 					t.Fatalf("%v: expected empty JSON array, got %s", query, out)
 				}
 			} else if !strings.Contains(out, "未找到") {

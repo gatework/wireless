@@ -3,7 +3,7 @@ package trend
 import (
 	"context"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
@@ -16,32 +16,20 @@ type servingRadio struct {
 
 // A history member describes exactly one AC. Aggregate the same radio load
 // as Index without building reverse lookups for MACs, addresses or sessions.
-type radioLoads map[servingRadio]wireless.RadioLoad
+type radioLoads = *wireless.ServingRadios
 
 func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool) (radioLoads, error) {
 	snap := s.Snapshot
-	aps := map[string]*wireless.AccessPoint{}
+	var aps []wireless.AccessPoint
 	if paired {
-		for i := range snap.AccessPoints.Facts {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			ap := &snap.AccessPoints.Facts[i]
-			aps[ap.Name] = ap
-		}
+		aps = snap.AccessPoints.Facts
 	}
-	loads := radioLoads{}
+	loads := wireless.NewServingRadios(aps)
 	for i := range snap.Clients.Facts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		c := &snap.Clients.Facts[i]
-		key := servingRadio{c.APName, c.RadioID}
-		load := loads[key]
-		load.Clients++
-		load.RxKbps += c.RxKbps
-		load.TxKbps += c.TxKbps
-		loads[key] = load
+		loads.Add(&snap.Clients.Facts[i])
 	}
 	type sharedRadio struct {
 		radio servingRadio
@@ -54,21 +42,26 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 		}
 		c := &snap.Clients.Facts[i]
 		key := servingRadio{c.APName, c.RadioID}
-		v := wireless.ClientView{Controller: snap.Controller, Client: c, AP: aps[c.APName]}
+		v := wireless.ClientView{Controller: snap.Controller, Client: c}
+		loads.Bind(&v, snap.Clients.Status == evidence.StatusComplete)
+		if v.APConflict {
+			p.note("ambiguous_ap")
+			if a.opts.GroupBy == ByAP {
+				continue
+			}
+		}
 		group := ""
 		if v.AP != nil {
-			v.Radio, _ = v.AP.Radio(c.RadioID)
 			group = v.AP.Group
-		}
-		if snap.Clients.Status == evidence.StatusComplete {
-			v.RadioLoad = loads[key]
 		}
 		k := a.group(s, c.APName, group, c.SSID)
 		total, grade := a.opts.Quality.Rating(quality.InputOf(&v))
 		for _, count := range p.at(k, s.ClientsAt) {
 			count.client(s.Collection, c.RSSI, total, grade)
 		}
-		p.observe(s.Controller, s.ClientsAt, k, &v)
+		if !v.APConflict {
+			p.observe(s.Controller, s.ClientsAt, k, &v)
+		}
 		rk := sharedRadio{key, c.SSID}
 		if a.opts.GroupBy == BySSID && v.Radio != nil && v.Radio.Measured() && !radios[rk] {
 			radios[rk] = true
@@ -87,7 +80,7 @@ func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioL
 		}
 		ap := &s.Snapshot.AccessPoints.Facts[i]
 		k := a.group(s, ap.Name, ap.Group, "")
-		if loads != nil {
+		if loads != nil && !loads.Conflicting(ap.Name) {
 			for _, c := range p.at(k, s.ClientsAt) {
 				c.sample(s.Collection)
 			}
@@ -97,9 +90,9 @@ func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioL
 			if !r.Measured() {
 				continue
 			}
-			load := loads[servingRadio{ap.Name, r.ID}]
+			load, known := loads.Load(ap.Name, r.ID)
 			for _, c := range p.at(k, s.APsAt) {
-				c.radio(r.Usage, load.Clients, a.opts.Quality.BusyClients, loads != nil)
+				c.radio(r.Usage, load.Clients, a.opts.Quality.BusyClients, known)
 			}
 		}
 	}

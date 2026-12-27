@@ -10,11 +10,11 @@ import (
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
 
-	nboot "github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/cli/settings"
-	operation "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/cli/settings"
+	operation "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 
@@ -33,7 +33,7 @@ func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int
 // RunOperatorEnvironment pins configuration and inventory for one linked invocation.
 func RunOperatorEnvironment(ctx context.Context, network string, args []string, out, errOut io.Writer) int {
 	home, _ := os.UserHomeDir()
-	return Run(ctx, args, Env{OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
+	return Run(ctx, args, Env{linked: true, OperatorEnvironment: network, Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, Environ: os.Environ(), Home: home})
 }
 
 func (a *app) loadStationReview(ctx context.Context, cfg *bootstrap.Config, root, id string, live bool) (*bootstrap.StationReview, error) {

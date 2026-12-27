@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/v2/capture"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"

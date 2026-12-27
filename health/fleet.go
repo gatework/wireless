@@ -1,0 +1,98 @@
+package health
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/wireless"
+)
+
+// DimensionFleetClients is complete only when the selected client tables
+// can be compared. It gates the cross-AC rule independently of local rules.
+const DimensionFleetClients evidence.Dimension = "fleet_clients"
+
+// ClientWitness identifies the independently collected client table of one AC.
+type ClientWitness struct {
+	DeviceKey     string
+	ObservationID string
+	ObservedAt    time.Time
+}
+
+// RunWitnessed evaluates an immutable collection. Witnesses are keyed by
+// controller host. A missing or reused client receipt cannot corroborate a
+// duplicate or establish that the selected fleet had no duplicates.
+func (in *Inspector) RunWitnessed(ctx context.Context, ix *wireless.Index, witnesses map[string]ClientWitness) (Report, error) {
+	if witnesses == nil {
+		witnesses = map[string]ClientWitness{}
+	}
+	return in.run(ctx, ix, nil, true, witnesses)
+}
+
+type participant struct {
+	ClientWitness
+	snapshot *wireless.Snapshot
+}
+
+func fleetClients(snapshots []*wireless.Snapshot, witnesses map[string]ClientWitness) (map[string]participant, evidence.Status) {
+	fleet := make(map[string]participant, len(snapshots))
+	keys := make(map[string]bool, len(snapshots))
+	for _, s := range snapshots {
+		host := s.Controller.Host
+		w := ClientWitness{DeviceKey: host, ObservedAt: s.Clients.ObservedAt}
+		if witnesses != nil {
+			w = witnesses[host]
+			if w.ObservationID == "" || w.ObservedAt.IsZero() || !w.ObservedAt.Equal(s.Clients.ObservedAt) {
+				return nil, evidence.StatusPartial
+			}
+		}
+		if host == "" || fleet[host].snapshot != nil || w.DeviceKey == "" || keys[w.DeviceKey] || !s.Clients.Status.Complete() || s.AmbiguousIdentity(wireless.DimensionClients) {
+			return nil, evidence.StatusPartial
+		}
+		keys[w.DeviceKey] = true
+		fleet[host] = participant{w, s}
+	}
+	return fleet, evidence.StatusComplete
+}
+
+func duplicateMAC(in assess.Input[Controller]) []assess.Finding {
+	model := in.Model
+	var out []assess.Finding
+	for _, c := range model.Snapshot.Clients.Facts {
+		claims := model.Index.Controllers(c.MAC)
+		if len(claims) < 2 {
+			continue
+		}
+		slices.SortFunc(claims, func(a, b wireless.Controller) int {
+			return cmp.Compare(model.fleet[a.Host].DeviceKey, model.fleet[b.Host].DeviceKey)
+		})
+		// Save a private object on each contributing AC with its own receipt.
+		// Only the stable first device emits the combined, user-facing finding.
+		if model.observed != nil {
+			model.observed[RuleDuplicateMAC][model.object(model.client(c.MAC))] = "fail"
+		}
+		if claims[0].Host != model.Snapshot.Controller.Host {
+			continue
+		}
+		f := assess.Finding{Subject: model.client(c.MAC)}
+		labels := make([]string, 0, len(claims))
+		for _, claim := range claims {
+			p := model.fleet[claim.Host]
+			labels = append(labels, claim.Label())
+			for _, source := range p.snapshot.Clients.Sources {
+				source.Device = p.DeviceKey
+				f.Evidence = append(f.Evidence, source)
+			}
+			if p.ObservationID != "" {
+				f.Fields = append(f.Fields, evidence.Field{Key: "observation_id", Value: p.ObservationID})
+			}
+		}
+		f.Actual = strings.Join(labels, ", ")
+		out = append(out, f)
+	}
+	return out
+}

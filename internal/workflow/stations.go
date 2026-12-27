@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -159,7 +159,7 @@ func (s StationScope) StationPlans(
 	targets []wireless.Target,
 	v action.Renderer,
 	now time.Time,
-	author string,
+	author, ticket string,
 ) ([]*change.Plan[action.State], error) {
 	var plans []*change.Plan[action.State]
 	for _, t := range targets {
@@ -172,7 +172,7 @@ func (s StationScope) StationPlans(
 		}
 		meta := change.Meta{
 			ID:     fmt.Sprintf("%s-%s-%s", kind, now.Format("20060102T150405Z"), t.MAC.Hex()),
-			Author: author, Reason: string(kind), Created: now,
+			Author: author, Ticket: ticket, Reason: string(kind), Created: now,
 		}
 		batch, err := action.Batch(meta, kind, t.MAC, controllers, online, v)
 		if err != nil {
