@@ -285,3 +285,45 @@ func TestReviewProtectsCommittedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLive_configurationRetry(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	broken := append(login(), connectortest.Hangup(h3c.CommandConfiguration+"\n"))
+	recovered := session(answer(t, h3c.CommandConfiguration, "config.txt"))
+	args := []string{"collect", "--all", "--dimension", "configuration", "--parallel", "50", "--quiet", "--output", t.TempDir()}
+	got := decode[workflow.Collected](t, l.run(cli.ExitOK, [][]step{broken, recovered}, args...)).Result
+	if got.Retry == nil || got.EffectiveSummary == nil || got.Summary.Counts[batch.StateFailed] != 1 || got.EffectiveSummary.Counts[batch.StateSucceeded] != 1 || got.CollectionID == got.Retry.CollectionID || got.Path == got.Retry.Path || got.Retry.ConfigurationIndex != "published" {
+		t.Fatalf("first=%v retry=%v effective=%v", got.Summary.Counts, got.Retry, got.EffectiveSummary)
+	}
+}
+
+func TestLive_configurationRetryBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		retry bool
+	}{
+		{name: "twice closed", retry: true},
+		{name: "age limited", extra: []string{"--max-age", "1m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, true)
+			broken := func() []step { return append(login(), connectortest.Hangup(h3c.CommandConfiguration+"\n")) }
+			scripts := [][]step{broken()}
+			if tc.retry {
+				scripts = append(scripts, broken())
+			}
+			args := append([]string{"collect", "--all", "--dimension", "configuration", "--quiet"}, tc.extra...)
+			got := decode[workflow.Collected](t, l.run(cli.ExitIncomplete, scripts, args...)).Result
+			if (got.Retry != nil) != tc.retry || got.Summary.Counts[batch.StateFailed] != 1 {
+				t.Fatal("wrong retry scope")
+			}
+			if tc.retry && (got.Retry.CollectionID == "" || got.Retry.CollectionID == got.CollectionID || got.EffectiveSummary == nil || got.EffectiveSummary.Counts[batch.StateFailed] != 1) {
+				t.Fatal("lost failed retry")
+			}
+		})
+	}
+}

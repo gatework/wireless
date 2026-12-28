@@ -34,7 +34,7 @@ func checkAssociation(_ *Diagnoser, s *subject) []Finding {
 	}
 	if v.Client.MAC.LocallyAdministered() {
 		switch v.Access {
-		case wireless.AccessPSKMAC, wireless.AccessMAC, wireless.AccessMACPortal:
+		case wireless.AccessPSKMAC, wireless.AccessMAC, wireless.AccessMACPortal, wireless.AccessPSKMACPortal:
 			out = append(out, newFinding(LayerAssociation, LevelWarn, CodeRandomizedMACAuth))
 		case wireless.AccessUnknown, wireless.AccessDot1X, wireless.AccessPSK, wireless.AccessPortal, wireless.AccessOpen:
 			out = append(out, newFinding(LayerAssociation, LevelInfo, CodeRandomizedMAC))

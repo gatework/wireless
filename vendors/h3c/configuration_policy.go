@@ -112,12 +112,23 @@ func radioSetting(p *wireless.RadioPolicy, line string) bool {
 }
 
 func stickySetting(p *wireless.RadioPolicy, line string) bool {
-	if p.AntiSticky || p.AntiStickyDisabled {
+	if p.AntiStickyDisabled {
+		return false
+	}
+	// Some controllers print the parameters as separate lines in the same
+	// radio view. They do not, on their own, turn the feature on.
+	if value, ok := strings.CutPrefix(line, "sacp anti-sticky interval "); ok {
+		return stickyInterval(p, value)
+	}
+	if value, ok := strings.CutPrefix(line, "sacp anti-sticky rssi "); ok {
+		return p.AntiStickyRSSI == 0 && setRSSI(&p.AntiStickyRSSI, value)
+	}
+	if p.AntiSticky {
 		return false
 	}
 	if line == "sacp anti-sticky disable" {
 		p.AntiStickyDisabled = true
-		return true
+		return p.AntiStickyInterval == 0 && p.AntiStickyRSSI == 0
 	}
 	m := antiSticky.FindStringSubmatch(line)
 	if m == nil {
@@ -125,8 +136,12 @@ func stickySetting(p *wireless.RadioPolicy, line string) bool {
 	}
 	p.AntiSticky = true
 	p.AntiStickyForced = m[3] != ""
-	return (m[1] == "" || setRSSI(&p.AntiStickyRSSI, m[1])) &&
-		(m[2] == "" || setCount(&p.AntiStickyInterval, m[2]) && p.AntiStickyInterval <= 10)
+	return (m[1] == "" || p.AntiStickyRSSI == 0 && setRSSI(&p.AntiStickyRSSI, m[1])) &&
+		(m[2] == "" || stickyInterval(p, m[2]))
+}
+
+func stickyInterval(p *wireless.RadioPolicy, value string) bool {
+	return p.AntiStickyInterval == 0 && setCount(&p.AntiStickyInterval, value) && p.AntiStickyInterval <= 10
 }
 
 func rejectSetting(p *wireless.RadioPolicy, line string) bool {

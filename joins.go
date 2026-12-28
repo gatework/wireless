@@ -103,7 +103,8 @@ func (j snapshotJoins) admission(s *Snapshot, v *ClientView) {
 	}
 	v.Template = &t
 	v.AdmissionGap = ""
-	if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen {
+	if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen ||
+		v.Access == AccessPSKMAC && t.Access() == AccessPSKMACPortal {
 		if a := t.Access(); a != AccessUnknown {
 			v.Access = a
 		}
@@ -121,6 +122,9 @@ func compatibleAccess(t ServiceTemplate, akm, auth string) bool {
 	}
 	// The controller reports MAC before it discloses the link security or
 	// a portal redirect. Those refinements do not select another authenticator.
+	if configured == AccessPSKMACPortal {
+		return observed == AccessPSKMAC || observed == AccessMAC
+	}
 	return observed == AccessMAC && (configured == AccessPSKMAC || configured == AccessMACPortal) ||
 		observed == AccessOpen && configured == AccessPortal
 }
@@ -295,7 +299,7 @@ func (a AccessMethod) Authenticator() (AuthKind, bool) {
 	switch a {
 	case AccessDot1X:
 		return AuthDot1X, true
-	case AccessPSKMAC, AccessMAC, AccessMACPortal:
+	case AccessPSKMAC, AccessMAC, AccessMACPortal, AccessPSKMACPortal:
 		return AuthMAC, true
 	case AccessUnknown, AccessPSK, AccessPortal, AccessOpen:
 	}

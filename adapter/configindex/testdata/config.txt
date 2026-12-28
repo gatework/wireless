@@ -1,0 +1,39 @@
+#
+ sysname LAB
+#
+ clock timezone test add 08:00:00
+#
+wlan service-template corp
+ ssid Corporate
+ akm mode psk
+ preshared-key pass-phrase cipher SENTINEL
+ client-security authentication-mode mac
+ mac-authentication domain staff
+ service-template enable
+#
+wlan ap-group floor
+ ap AP1
+ radio 5g
+  max-power 15
+ ap-model M
+  radio 1
+   service-template corp vlan 100
+#
+wlan ap AP1 model M
+ radio 1
+  sacp anti-sticky interval 2
+  service-template corp
+#
+domain staff
+ authentication default radius-scheme rad
+#
+radius scheme rad
+ primary authentication 192.0.2.7 key cipher SENTINEL
+ key authentication cipher SENTINEL
+#
+portal web-server web
+ url https://portal.example.com/login?token=SENTINEL
+#
+ wlan static-blacklist mac-address 0200-0000-0001
+#
+return

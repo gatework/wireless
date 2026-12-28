@@ -50,7 +50,7 @@ func (a *app) collectCommand() *cobra.Command {
 			if dryRun {
 				return a.previewCollect(cmd.Context(), selected, flags.parallel, maxAge)
 			}
-			res, err := a.collect(cmd.Context(), selected, flags.parallel, quiet, maxAge, ops.Notify{}, output)
+			res, err := a.collectSelected(cmd.Context(), selected, flags.parallel, quiet, maxAge, output)
 			return a.finishCollect(res, err, selected, quiet)
 		},
 	}
@@ -68,7 +68,8 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 	if err != nil && len(res.Summary.Devices) == 0 {
 		return err
 	}
-	a.checkReceipts(res.Receipts)
+	effective := effectiveCollection(res)
+	a.checkReceipts(effective.Receipts)
 	if slices.Contains(failure.Classify(err), failure.CodeStorage) {
 		_ = term.Printf(a.env.Stderr, msgCollectionStorage)
 	}
@@ -80,20 +81,18 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 		if len(selected) == 0 {
 			selected = wireless.Dimensions()
 		}
-		if err := writeCollectSummary(a.env.Stderr, res, selected, quiet); err != nil {
+		if err := writeCollectSummary(a.env.Stderr, effective, selected, quiet); err != nil {
 			return err
 		}
-		if err := renderCollect(a, res); err != nil {
+		if err := renderCollect(a, effective); err != nil {
 			return err
 		}
 		if res.CollectionID != "" && !quiet {
 			a.printf(msgPublishedBatch, res.CollectionID)
 		}
-		if res.Path != "" {
-			a.printf(msgCollectPath, res.Path)
-		}
+		a.printCollectionPaths(res, quiet)
 	}
-	if err != nil || res.Summary.Interrupted || res.Summary.Counts[batch.StateSucceeded] != res.Summary.Requested {
+	if err != nil || effective.Summary.Interrupted || effective.Summary.Counts[batch.StateSucceeded] != effective.Summary.Requested {
 		return errIncomplete
 	}
 	return nil
@@ -143,22 +142,35 @@ func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel i
 }
 
 func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string, refresh *cache.Policy) (res workflow.Collected, err error) {
-	cfg, err := a.loadConfig(ctx, bootstrap.Options{Reuse: maxAge > 0})
+	cfg, plan, err := a.prepareCollection(ctx, dims, parallel, maxAge)
 	if err != nil {
 		return workflow.Collected{}, err
 	}
-	if cfg.Cache.Mode == workflow.ModeOffline {
-		return workflow.Collected{}, bootstrap.ErrOffline
-	}
-	plan, err := a.collectionPlan(ctx, cfg, dims, parallel, maxAge, false)
-	if err != nil {
-		return workflow.Collected{}, err
-	}
-	targets := plan.Targets
 	dialer, err := cfg.Dialer(ctx)
 	if err != nil {
 		return workflow.Collected{}, err
 	}
+	req := workflow.CollectRequest{Dialer: dialer, MaxAge: maxAge, Refresh: refresh, Notify: n}
+	return a.executeCollection(ctx, cfg, plan, req, quiet, output)
+}
+
+func (a *app) prepareCollection(ctx context.Context, dims []evidence.Dimension, parallel int, maxAge time.Duration) (*bootstrap.Config, collectPreview, error) {
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Reuse: maxAge > 0})
+	if err != nil {
+		return nil, collectPreview{}, err
+	}
+	if cfg.Cache.Mode == workflow.ModeOffline {
+		return nil, collectPreview{}, bootstrap.ErrOffline
+	}
+	plan, err := a.collectionPlan(ctx, cfg, dims, parallel, maxAge, false)
+	if err != nil {
+		return nil, collectPreview{}, err
+	}
+	return cfg, plan, nil
+}
+
+func (a *app) executeCollection(ctx context.Context, cfg *bootstrap.Config, plan collectPreview, req workflow.CollectRequest, quiet bool, output string) (res workflow.Collected, err error) {
+	targets := plan.Targets
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return workflow.Collected{}, err
@@ -166,10 +178,8 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	if err := nbootstrap.PrepareFileLimit(ctx, plan.Plan.Parallel); err != nil {
 		return workflow.Collected{}, err
 	}
-	req := workflow.CollectRequest{
-		Targets: targets, Dimensions: plan.Plan.Requested, Vendor: cfg.Vendor(), Dialer: dialer,
-		MaxAge: maxAge, Refresh: refresh, Store: st, Workers: plan.Plan.Parallel, Now: a.env.Now, Notify: n,
-	}
+	req.Targets, req.Dimensions, req.Vendor = targets, plan.Plan.Requested, cfg.Vendor()
+	req.Store, req.Workers, req.Now = st, plan.Plan.Parallel, a.env.Now
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	var export *bootstrap.CollectionExport
 	if output != "" {
@@ -198,6 +208,9 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	}
 	if writeErr := a.publishCollection(ctx, layout, cfg, collection, &spool, &res); writeErr != nil {
 		res.Publication = "failed"
+		if slices.Contains(res.Plan.Requested, wireless.DimensionConfiguration) {
+			res.ConfigurationIndex = "failed"
+		}
 		err = errors.Join(err, failure.Wrap(failure.CodeStorage, "publish collection", writeErr))
 		if export != nil {
 			err = errors.Join(err, export.Discard())
@@ -209,6 +222,9 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 		for i := range res.Receipts {
 			res.Receipts[i].BatchStored = true
 		}
+	}
+	if slices.Contains(res.Plan.Requested, wireless.DimensionConfiguration) {
+		res.ConfigurationIndex = res.Publication
 	}
 	err = errors.Join(err, projectCollection(ctx, cfg, &spool, export, len(targets), &res))
 	return res, err

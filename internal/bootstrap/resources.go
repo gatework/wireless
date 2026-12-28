@@ -337,3 +337,16 @@ func (p *overridePort) resolve(ctx context.Context) (ops.Dialer, error) {
 	p.port, err = cfg.Dialer(ctx)
 	return p.port, err
 }
+
+// ConfigurationDialer delegates the one retry to the collector so every
+// connection attempt gets its own batch and the same transport settings.
+func (c *Config) ConfigurationDialer(ctx context.Context) (ops.Dialer, error) {
+	single := *c
+	single.SSH.ConnectRetries = 0
+	if c.Environment != nil {
+		profile := *c.Environment
+		profile.SSH.ConnectRetries = 0
+		single.Environment = &profile
+	}
+	return single.Dialer(ctx)
+}

@@ -80,10 +80,15 @@ type CollectionPlan struct {
 
 // Collected is the outcome of a collection.
 type Collected struct {
-	SightingsStatus string         `json:"sightings_status,omitempty"`
-	Plan            CollectionPlan `json:"plan"`
-	Publication     string         `json:"publication"`
-	ExportStatus    string         `json:"export_status,omitempty"`
+	// Retry is a separate publication. The original summary and receipts
+	// always describe the first collection, including recovered failures.
+	Retry              *ConfigurationRetry `json:"retry,omitempty"`
+	EffectiveSummary   *batch.Summary      `json:"effective_summary,omitempty"`
+	ConfigurationIndex string              `json:"configuration_index,omitempty"`
+	SightingsStatus    string              `json:"sightings_status,omitempty"`
+	Plan               CollectionPlan      `json:"plan"`
+	Publication        string              `json:"publication"`
+	ExportStatus       string              `json:"export_status,omitempty"`
 	// Freshness feeds the CLI envelope. Keep the original skip decision and
 	// attempt separately from the projection of selected evidence.
 	Freshness    []ControllerFreshness `json:"-"`
@@ -94,6 +99,20 @@ type Collected struct {
 	// Dimensions are keyed by device ID, for the devices that returned a
 	// capture.
 	Dimensions map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`
+}
+
+// ConfigurationRetry is the single targeted live retry, with its own
+// receipts, publication status and optional export.
+type ConfigurationRetry struct {
+	Plan               CollectionPlan                                     `json:"plan"`
+	CollectionID       string                                             `json:"collection_id,omitempty"`
+	Publication        string                                             `json:"publication"`
+	ConfigurationIndex string                                             `json:"configuration_index,omitempty"`
+	Path               string                                             `json:"path,omitempty"`
+	ExportStatus       string                                             `json:"export_status,omitempty"`
+	Summary            batch.Summary                                      `json:"summary"`
+	Receipts           []cache.Receipt                                    `json:"receipts"`
+	Dimensions         map[string]map[evidence.Dimension]DimensionSummary `json:"dimensions"`
 }
 
 // Collect collects the dimensions into the store and summarizes how each

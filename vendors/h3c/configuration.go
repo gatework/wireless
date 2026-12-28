@@ -33,6 +33,10 @@ type section struct {
 // "display current-configuration". Only names, addresses and modes are
 // read; key, password and pre-shared-key lines are skipped unread.
 func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.Observation[wireless.Configuration], *time.Location) {
+	return decodeConfiguration(ctx, o, nil)
+}
+
+func decodeConfiguration(ctx context.Context, o capture.Output, src *ConfigSources) (evidence.Observation[wireless.Configuration], *time.Location) {
 	r := newReply(o)
 	if r.sc.Status(true) == evidence.StatusFailed || r.cancelled(ctx) {
 		return observe[wireless.Configuration](wireless.DimensionConfiguration, r, nil), nil
@@ -61,7 +65,10 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 			r.sc.Issue("invalid_wireless_configuration", admission.IssueLine)
 		}
 	}
-	cfg, loc := configuration(ctx, content, admission, r.sc)
+	if src != nil {
+		src.wlan(admission)
+	}
+	cfg, loc := configuration(ctx, content, admission, r.sc, src)
 	decoder := policyDecoder{content: content, sc: r.sc}
 	for _, profile := range admission.Profiles {
 		decoder.applyProfile(&cfg, profile)
@@ -82,7 +89,7 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 	return observe(wireless.DimensionConfiguration, r, []wireless.Configuration{cfg}), loc
 }
 
-func configuration(ctx context.Context, content *parse.Content, admission comware.WLAN, sc *parse.Scanner) (wireless.Configuration, *time.Location) {
+func configuration(ctx context.Context, content *parse.Content, admission comware.WLAN, sc *parse.Scanner, src *ConfigSources) (wireless.Configuration, *time.Location) {
 	cfg := wireless.Configuration{
 		StaticBlacklist: []wireless.MAC{},
 		Templates:       map[string]wireless.ServiceTemplate{},
@@ -105,6 +112,9 @@ func configuration(ctx context.Context, content *parse.Content, admission comwar
 	}
 	var loc *time.Location
 	for s := range sections(ctx, content.Cursor()) {
+		if src != nil {
+			src.section(s)
+		}
 		global := s.header == "" || configuredBlacklist(&cfg, s.header)
 		for _, line := range s.lines {
 			if configuredBlacklist(&cfg, line) && !global {
@@ -247,15 +257,22 @@ func sections(ctx context.Context, c *parse.Cursor) func(yield func(section) boo
 				}
 				cur.header, cur.line = text, line.Number
 			default:
-				trimmed := strings.TrimSpace(text)
-				if sensitiveSetting(trimmed) {
-					continue
-				}
-				cur.lines = append(cur.lines, trimmed)
+				cur.appendSetting(text, line.Number)
 			}
 		}
 		flush()
 	}
+}
+
+func (s *section) appendSetting(text string, line int) {
+	trimmed := strings.TrimSpace(text)
+	if sensitiveSetting(trimmed) {
+		return
+	}
+	if s.line == 0 {
+		s.line = line
+	}
+	s.lines = append(s.lines, trimmed)
 }
 
 func sensitiveSetting(text string) bool {

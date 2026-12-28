@@ -8,6 +8,7 @@ declared:
   - .
   - ./action
   - ./trend
+  - ./adapter/configindex
   - ./adapter/observations
   - ./adapter/sightings
   - ./adapter/associations
@@ -47,7 +48,7 @@ rules:
     deny: [./internal/cli/..., ./internal/bootstrap/..., ./adapter/..., ./vendors/..., github.com/gatework/net-connector/..., github.com/spf13/...,
            github.com/gatework/netops/v2/store/..., github.com/gatework/netops/v2/inventory]
   - name: the sightings adapter stays transport free
-    packages: [./adapter/sightings/..., ./adapter/observations/...]
+    packages: [./adapter/sightings/..., ./adapter/observations/..., ./adapter/configindex/...]
     deny: [github.com/gatework/expect/..., github.com/gatework/net-connector/...]
   - name: the retired kernels are not used
     packages: [./...]

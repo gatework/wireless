@@ -55,6 +55,10 @@ YAML 中的相对路径以设置文件所在目录为基准。旧 `WIRELESS_CACH
 
 定位轨迹保存到 `data/observations/wireless/sightings/`，任务回执写入 `data/jobs/wireless/`，业务事件写入 `data/events/wireless/events.jsonl`。保留 `watch.events.file: "-"` 可关闭文件事件。处置计划、执行记录和证据保存在 `data/changes/wireless/`。清理缓存不会删除漫游轨迹。
 
+## 配置采集
+
+`wireless collect --all --dimension configuration --parallel 50 --json` 只读采集配置。连接瞬时失败时定向补采一次，两轮各自保留回执。配置对象与原始证据在私有环境库中一同入库。详见[配置采集、私有索引与旧批次回放](docs/configuration-index.md)。
+
 ## 按采集 ID 复核无线终端
 
 Go 调用方可使用 `adapter/associations.Read(ctx, database, collectionID, subject, selector)`。传入 `collect --json` 返回的 `result.collection_id` 和完整 IP 或 MAC。结果的 `controllers` 包含本次选中的控制器、客户端维度状态和采集失败原因。`candidates` 保留每个有证据的 AP、观测 ID 和时间。私有环境库还可按相同控制器与 MAC 对照接入 VLAN 和认证授权 VLAN。无线关联本身无法证明 VRF。

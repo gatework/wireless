@@ -15,11 +15,12 @@ import (
 
 // sweep holds only the verified dimensions requested by this operation.
 type sweep struct {
-	key      string
-	snapshot *wireless.Snapshot
-	byAP     map[string]*wireless.AccessPoint
-	refs     map[evidence.Dimension]ObservationRef
-	gaps     []string
+	recoveredConfiguration bool
+	key                    string
+	snapshot               *wireless.Snapshot
+	byAP                   map[string]*wireless.AccessPoint
+	refs                   map[evidence.Dimension]ObservationRef
+	gaps                   []string
 }
 
 func (s *sweep) ids(dims ...evidence.Dimension) []string {
@@ -38,7 +39,13 @@ func (s *sweep) verified(d evidence.Dimension) bool {
 
 func (p *Page[T]) record(s *sweep, dims []evidence.Dimension) {
 	for _, d := range dims {
-		p.Observations = append(p.Observations, s.refs[d])
+		ref := s.refs[d]
+		if d == configDim && s.recoveredConfiguration {
+			// Retain the historical coverage even for recovered declarations.
+			ref.Status = evidence.StatusPartial
+			p.gap("incomplete_configuration")
+		}
+		p.Observations = append(p.Observations, ref)
 	}
 	for _, gap := range s.gaps {
 		p.gap(gap)
@@ -46,7 +53,7 @@ func (p *Page[T]) record(s *sweep, dims []evidence.Dimension) {
 }
 
 // A proof must refer to exactly one physical output in the original order.
-func command(m *environment.VerifiedMember, d evidence.Dimension, commands []string, fresh bool) (int, bool) {
+func command(m *environment.VerifiedMember, d evidence.Dimension, commands []string, mode readMode) (int, bool) {
 	if len(commands) != 1 || m.Receipt.IdentityConflict() {
 		return 0, false
 	}
@@ -64,6 +71,7 @@ func command(m *environment.VerifiedMember, d evidence.Dimension, commands []str
 		return 0, false
 	}
 	proof := m.Proofs[index]
+	fresh := mode == collected || mode == corroborate
 	if proof.Identity == cache.IdentityMismatch || proof.Failure != "" || proof.ObservedAt.IsZero() || proof.ObservedAt.After(time.Now()) ||
 		!proof.Source.Available() || proof.Source == cache.SourceFallback || fresh && proof.Source != cache.SourceCollected {
 		return 0, false
@@ -73,7 +81,10 @@ func command(m *environment.VerifiedMember, d evidence.Dimension, commands []str
 		if v.Dimension != d {
 			continue
 		}
-		if seen || v.Identity == cache.IdentityMismatch || !v.Status.Complete() || !v.MatchesCommand(commands[0]) || v.Commands[0] != proof {
+		if seen || v.Identity == cache.IdentityMismatch || !v.MatchesCommand(commands[0]) || v.Commands[0] != proof {
+			return 0, false
+		}
+		if !v.Status.Complete() && (mode != declarations || !controller.ReplayableConfiguration(m.Receipt, v)) {
 			return 0, false
 		}
 		seen = true
@@ -85,6 +96,9 @@ type readMode uint8
 
 const (
 	allowReuse readMode = iota
+	// Only standalone discovery can recover declarations. All joined checks
+	// and assessments require complete original coverage.
+	declarations
 	collected
 	corroborate
 )
@@ -107,8 +121,11 @@ func (r *Reader) load(ctx context.Context, id, key string, dims []evidence.Dimen
 				ref.Status = rec.Status
 			}
 		}
-		if i, ok := command(&m, d, profile.CollectCommands(d), mode != allowReuse); ok {
+		if i, ok := command(&m, d, profile.CollectCommands(d), mode); ok {
 			o := m.Capture.Outputs[i]
+			if mode == declarations && ref.Status == evidence.StatusPartial {
+				s.recoveredConfiguration = true
+			}
 			ref.Identity = m.Proofs[i].Identity
 			if !ref.Identity.Valid() {
 				ref.Identity = evidence.IdentityUnavailable
@@ -181,8 +198,12 @@ func facts[T any](ctx context.Context, r *Reader, q Query, dims []evidence.Dimen
 			return p, err
 		}
 		p.Scope.Devices = len(keys)
+		mode := allowReuse
+		if len(dims) == 1 && dims[0] == configDim {
+			mode = declarations
+		}
 		for _, key := range keys {
-			s, err := r.load(ctx, q.CollectionID, key, dims, allowReuse)
+			s, err := r.load(ctx, q.CollectionID, key, dims, mode)
 			if err != nil {
 				return Page[T]{}, err
 			}

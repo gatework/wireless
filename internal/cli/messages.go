@@ -78,6 +78,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	msgChooseControllers   = "请用 --select 选择控制器，或用 --all 明确选择所有授权控制器"
 	msgSnapshotCollection  = "采集与 --snapshot 不可同用"
 	msgCollectionPlan      = "采集维度 %s，并发 %d，复用时限 %s\n"
+	msgRetryBatch          = "配置补采批次 %s（%d 台）\n"
 	msgPublishedBatch      = "采集批次 %s\n"
 
 	flagDetail = "在文本报告中逐条列出发现，默认按规则汇总"

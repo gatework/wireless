@@ -3,6 +3,8 @@ package inspect
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"time"
 
 	"github.com/gatework/netops/v2/store/environment"
 )
@@ -16,14 +18,29 @@ func guarded[T any](ctx context.Context, r *Reader, read func(context.Context) (
 	if outer, _ := ctx.Value(guardKey{}).(*Reader); outer == r {
 		return read(ctx)
 	}
-	var page Page[T]
-	err := environment.ReadSQLite(ctx, r.Path, func(*sql.DB) error {
-		var err error
-		page, err = read(context.WithValue(ctx, guardKey{}, r))
-		return err
-	})
-	if err != nil {
-		return Page[T]{}, err
+	// A writer in any module can advance the shared database. Only restart
+	// the outermost operation, discarding every row from the previous read.
+	for _, delay := range [...]time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 900 * time.Millisecond} {
+		if delay != 0 {
+			select {
+			case <-ctx.Done():
+				return Page[T]{}, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		var page Page[T]
+		err := environment.ReadSQLite(ctx, r.Path, func(*sql.DB) error {
+			var err error
+			page, err = read(context.WithValue(ctx, guardKey{}, r))
+			return err
+		})
+		if errors.Is(err, environment.ErrGenerationChanged) {
+			continue
+		}
+		if err != nil {
+			return Page[T]{}, err
+		}
+		return page, nil
 	}
-	return page, nil
+	return Page[T]{}, environment.ErrGenerationChanged
 }
