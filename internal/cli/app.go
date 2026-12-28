@@ -296,6 +296,7 @@ func (a *app) loadConfig(ctx context.Context, opts bootstrap.Options) (*bootstra
 			return nil, err
 		}
 	}
+	cfg.Parallel = native.LimitParallel(ctx, cfg.Parallel, cfg.Parallel)
 	a.cfg = cfg
 	return cfg, nil
 }

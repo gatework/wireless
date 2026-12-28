@@ -1,6 +1,6 @@
 # wireless 开发说明
 
-遵循 [gatework Go 工程规范（go-standards/STANDARD.md）](https://github.com/gatework/go-standards/blob/v1.3.0/STANDARD.md)；提交前运行 `make check`。
+遵循 [gatework Go 工程规范（go-standards/STANDARD.md）](https://github.com/gatework/go-standards/blob/v1.4.0/STANDARD.md)；提交前运行 `make check`。
 
 本模块面向无线网络管理员：汇聚多台无线控制器的 AP、射频、BSS、终端、802.1X/MAC 认证会话、IP 冲突与黑名单，提供跨控制器定位、分层诊断、全局巡检和受控处置（踢下线、静态黑名单）。设计与方法论见 [docs/design.md](docs/design.md)，术语见 [GLOSSARY.md](GLOSSARY.md)。
 

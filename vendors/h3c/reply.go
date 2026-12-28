@@ -1,8 +1,8 @@
 package h3c
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,11 +43,7 @@ func newReply(o capture.Output) *reply {
 }
 
 func (r *reply) inputError(err error) {
-	if errors.Is(err, parse.ErrLimit) {
-		r.sc.Fail("input_limit")
-		return
-	}
-	r.sc.Fail(string(failure.CodeCancelled))
+	r.sc.Fail(string(cmp.Or(capture.ParseFailure(err), failure.CodeInvalid)))
 }
 
 // parse.New checks cancellation while indexing the raw text. Keep checking
@@ -57,7 +53,7 @@ func (r *reply) cancelled(ctx context.Context) bool {
 		return false
 	}
 	if r.sc.Status(true) != evidence.StatusFailed {
-		r.sc.Fail(string(failure.CodeCancelled))
+		r.inputError(ctx.Err())
 	}
 	return true
 }

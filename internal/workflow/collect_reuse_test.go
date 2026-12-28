@@ -214,3 +214,74 @@ func TestRefreshRejectsMismatchedSessionOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestConflictedControllerHasNoSuccessOrSightings(t *testing.T) {
+	t.Parallel()
+	targets := acs(1)
+	d := targets[0]
+	ac := newController(t)
+	dial := conflictingStationPort{&dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}}
+	st, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	var exported bool
+	got, err := workflow.Collect(t.Context(), workflow.CollectRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients},
+		Vendor: h3c.New(h3c.Options{}), Dialer: dial, Store: st, Sightings: rec,
+		Now: func() time.Time { return t0 },
+		Export: func(_ context.Context, c capture.Capture, rc cache.Receipt) error {
+			exported = true
+			if !c.Empty() || rc.Failure != failure.CodeDrifted {
+				t.Errorf("published untrusted controller: %+v", rc)
+			}
+			return nil
+		},
+	})
+	if !exported || len(got.Receipts) != 1 || got.Receipts[0].Failure != failure.CodeDrifted ||
+		got.Summary.Counts[batch.StateFailed] != 1 || len(rec.obs) != 0 || len(got.Dimensions) != 0 {
+		t.Fatalf("unexpected result: %+v err=%v", got, err)
+	}
+	status, ok, err := st.Status(t.Context(), d.Mgmt)
+	if err != nil || !ok || !status.LastSuccess.IsZero() || !status.LastAttempt.Equal(t0) {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+}
+
+func TestControllerConflictPreservesVerifiedSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	targets := acs(1)
+	d := targets[0]
+	ac := newController(t)
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := capture.Output{
+		Command: h3c.CommandClients, Raw: ac.answers[h3c.CommandClients], RecordedAt: t0.Add(-time.Minute),
+		Identity: cache.IdentityMatched, CollectionID: "verified",
+	}
+	if err := store.Save(ctx, capture.Capture{
+		Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, ""), Outputs: []capture.Output{verified},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workflow.Collect(ctx, workflow.CollectRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients},
+		Vendor: h3c.New(h3c.Options{}), Store: store, Now: func() time.Time { return t0 },
+		Dialer: conflictingStationPort{&dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}},
+		Export: func(context.Context, capture.Capture, cache.Receipt) error { return nil },
+	})
+	if len(got.Receipts) != 1 || got.Receipts[0].Failure != failure.CodeDrifted {
+		t.Fatalf("expected drifted attempt, err=%v", err)
+	}
+	after, ok, err := store.Load(ctx, d.Mgmt)
+	if err != nil || !ok {
+		t.Fatalf("verified snapshot missing, err=%v", err)
+	}
+	if row, ok := after.Output(verified.Command); !ok || !row.SameObservation(verified) {
+		t.Fatal("conflicting attempt changed the verified snapshot")
+	}
+}

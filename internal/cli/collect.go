@@ -58,6 +58,7 @@ func (a *app) collectCommand() *cobra.Command {
 	flags.bind(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "隐藏采集进度及成功摘要")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, flagCollectPreview)
+	ncli.SetPreviewSchema(cmd, resultSchema("collect.preview"))
 	cmd.Flags().StringVarP(&output, "output", "o", "", flagCollectOutput)
 
 	return cmd

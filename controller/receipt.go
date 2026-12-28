@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 )
 
@@ -16,7 +17,7 @@ func ReceiptFailure(r cache.Receipt) failure.Code {
 	}
 	var incomplete bool
 	for _, dim := range r.Dimensions {
-		if !dim.Status.Complete() || dim.Source == cache.SourceFallback || dim.Source == cache.SourceUnavailable {
+		if dim.Status != evidence.StatusNotRequested && (!dim.Status.Complete() || dim.HasFallback() || dim.Source == cache.SourceUnavailable) {
 			incomplete = true
 		}
 	}

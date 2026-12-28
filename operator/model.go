@@ -7,6 +7,7 @@ import (
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/operator/replay"
 
@@ -181,6 +182,11 @@ func decodeTable(ctx context.Context, req replay.Request, p controller.Profile, 
 // never establish a unique association, even in a different projection.
 func tableEvidence(snap *wireless.Snapshot, dim evidence.Dimension) (evidence.Status, int, string) {
 	status, n, issues := snap.Observed(dim)
+	for _, issue := range issues {
+		if issue.Code == string(failure.CodeLimit) {
+			return status, n, issue.Code
+		}
+	}
 	switch {
 	case snap.AmbiguousIdentity(dim):
 		return evidence.StatusPartial, n, "ambiguous_identity"

@@ -8,10 +8,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/v2/batch"
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/operator"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -56,6 +58,9 @@ func (f *collectionFlags) resolve(a *app, preview bool) ([]evidence.Dimension, e
 // Build exactly the same ordered plan for preview and execution. A preview
 // cannot resolve dynamic inventory, open credentials or promise a cache hit.
 func (a *app) collectionPlan(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension, parallel int, maxAge time.Duration, preview bool) (collectPreview, error) {
+	if parallel < 0 || parallel > batch.MaxWorkers {
+		return collectPreview{}, fmt.Errorf("%w: --parallel 必须在 1 到 %d 之间", ncli.ErrUsage, batch.MaxWorkers)
+	}
 	targets, err := a.targets(ctx, cfg)
 	if preview && errors.Is(err, bootstrap.ErrNoTargets) {
 		targets = []device.Device{}
@@ -73,6 +78,7 @@ func (a *app) collectionPlan(ctx context.Context, cfg *bootstrap.Config, dims []
 	if parallel == 0 {
 		parallel = cfg.Parallel
 	}
+	parallel = operator.LimitParallel(ctx, parallel, cfg.Parallel)
 	plan := workflow.CollectionPlan{Requested: dims, Parallel: min(parallel, len(targets)), MaxAge: maxAge.String(), Scope: "controller"}
 	return collectPreview{Targets: targets, DynamicPending: preview && cfg.DynamicInventory(), Plan: plan}, nil
 }

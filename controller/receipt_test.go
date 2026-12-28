@@ -20,6 +20,7 @@ func TestReceiptFailure(t *testing.T) {
 		want failure.Code
 	}{
 		{"unavailable_identity", cache.Receipt{Identity: cache.IdentityUnavailable}, ""},
+		{"skipped_placeholder", cache.Receipt{Failure: failure.CodeTimeout, Dimensions: []cache.DimensionReceipt{{Status: evidence.StatusNotRequested}}}, failure.CodeTimeout},
 		{"command_timeout", cache.Receipt{Failure: failure.CodeTimeout, Dimensions: []cache.DimensionReceipt{complete, failed}}, ""},
 		{"unexplained_timeout", cache.Receipt{Failure: failure.CodeTimeout, Dimensions: []cache.DimensionReceipt{complete}}, failure.CodeTimeout},
 		{"controller_error", cache.Receipt{Failure: failure.CodeStorage, Dimensions: []cache.DimensionReceipt{complete, failed}}, failure.CodeStorage},
