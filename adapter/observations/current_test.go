@@ -294,3 +294,58 @@ func TestCurrentLateMismatchWithoutFailureCode(t *testing.T) {
 		t.Fatalf("late mismatch lost: failure=%s recorded=%v", got.Receipt.Failure, got.Capture.RecordedAt())
 	}
 }
+
+func TestCurrentUnscopedPlaceholderFailure(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	for _, tc := range []struct {
+		name  string
+		prior bool
+	}{
+		{"first attempt", false},
+		{"previous answer", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			if tc.prior {
+				publish(t, root, "good", epoch, member(d, epoch, wireless.DimensionClients))
+			}
+			failed := cache.Receipt{Device: d, Source: cache.SourceUnavailable, Failure: failure.CodeTimeout,
+				Dimensions: []cache.DimensionReceipt{{Dimension: wireless.DimensionDot1X, Status: evidence.StatusNotRequested, Source: cache.SourceUnavailable}}}
+			path := publish(t, root, "timeout", epoch.Add(time.Minute), environment.Member{Device: d, Receipt: failed})
+			got := current(t, path, d)
+			if got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != failure.CodeTimeout || !got.Capture.Empty() {
+				t.Fatalf("device timeout hidden: %+v", got.Receipt)
+			}
+			if tc.prior && (len(got.States) != 1 || got.States[0].CollectionID != "good" || !got.States[0].Fallback) {
+				t.Fatalf("lost last trusted answer: %+v", got.States)
+			}
+		})
+	}
+}
+
+func TestCurrentMixedCommandFallback(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	prior := member(d, epoch, wireless.DimensionClients)
+	path := publish(t, root, "good", epoch, prior)
+	at := epoch.Add(time.Minute)
+	m := member(d, at, wireless.DimensionClients, wireless.DimensionDot1X)
+	old := prior.Capture.Outputs[0]
+	old.Command = "previous client details"
+	m.Capture.Outputs = append(m.Capture.Outputs, old)
+	cmd := cache.CommandReceipt{Command: old.Command, Digest: old.Digest(), ObservedAt: epoch, Source: cache.SourceFallback}
+	dr := &m.Receipt.Dimensions[0]
+	*dr = cache.SummarizeCommands(dr.Dimension, append(dr.Commands, cmd))
+	m.Receipt.Failure = failure.CodeTimeout
+	publish(t, root, "mixed", at, m)
+	got := current(t, path, d)
+	if got.FailureFor([]evidence.Dimension{wireless.DimensionClients}) != failure.CodeTimeout || got.FailureFor([]evidence.Dimension{wireless.DimensionDot1X}) != "" {
+		t.Fatalf("wrong failure scope: %+v", got.Receipt)
+	}
+	if _, ok := got.Capture.Answer(h3c.CommandDot1X); !ok || len(got.Capture.Outputs) != 1 {
+		t.Fatal("only unaffected authentication evidence should remain")
+	}
+}

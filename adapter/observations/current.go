@@ -158,7 +158,8 @@ func replayCurrent(ctx context.Context, path string, ref environment.CollectionR
 	latest := Latest{Member: head.Member, LastAttempt: head.Receipt.LastAttempt, States: states}
 	latest.Receipt.Dimensions = nil
 	latest.Capture.Outputs = nil
-	if len(head.Receipt.Dimensions) > 0 {
+	// An inventory of skipped probes is still a device-wide failure.
+	if head.Receipt.HasRequestedDimension() {
 		latest.Receipt.Failure = ""
 	}
 	loaded := map[string]environment.Member{ref.ID: head.Member}
@@ -240,7 +241,7 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 		latest.recordFailure(state.Dimension, failure.CodeDrifted)
 		return nil
 	}
-	if len(m.Receipt.Dimensions) == 0 && m.Receipt.Failure != "" {
+	if !m.Receipt.HasRequestedDimension() && m.Receipt.Failure != "" {
 		latest.recordFailure(state.Dimension, m.Receipt.Failure)
 		return nil
 	}
@@ -249,6 +250,11 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 		return failure.New(failure.CodeStorage, "wireless: missing dimension receipt")
 	}
 	d := m.Receipt.Dimensions[i]
+	// The selected state names the effective source, whereas the immutable
+	// receipt can summarize a mix of live and fallback commands as collected.
+	if d.HasFallback() {
+		d.Source = cache.SourceFallback
+	}
 	if id == state.AttemptID && (state.Source != d.Source || state.Status != d.Status) || id == state.CollectionID && (!d.ObservedAt.Equal(state.ObservedAt) || !d.Status.Complete()) {
 		return failure.New(failure.CodeStorage, "wireless: dimension receipt mismatch")
 	}

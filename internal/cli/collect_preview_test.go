@@ -11,6 +11,7 @@ import (
 
 	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/operator"
 
 	"github.com/gatework/wireless/internal/cli"
 )
@@ -37,6 +38,17 @@ func TestCollectPreviewUsesOnlyConfiguredControllers(t *testing.T) {
 			t.Fatal(err)
 		}
 		targets := result.Result.Targets
+		var doc map[string]any
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["operation"] != "wireless.collect.preview" || doc["result_version"] != float64(3) {
+			t.Fatalf("wrong preview operation: %s", &out)
+		}
+		preview, err := collection.DecodePreview(doc)
+		if (err == nil) != (address == "192.0.2.1") || len(preview.Targets) != len(targets) {
+			t.Fatalf("admission for %s: %+v, %v", address, preview, err)
+		}
 		if address == "192.0.2.222" {
 			if targets == nil || len(targets) != 0 {
 				t.Fatalf("unconfigured address yielded %v", targets)
@@ -124,6 +136,35 @@ func TestGuardRunsBeforeDialer(t *testing.T) {
 		code := cli.Run(ctx, args, cli.Env{Home: home, Stdout: &out, Stderr: &diag})
 		if !checked || code == cli.ExitOK {
 			t.Fatalf("%v guard=%t status=%d %s %s", op, checked, code, &out, &diag)
+		}
+	}
+}
+
+func TestLinkedCollectionParallelBudget(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	settings := filepath.Join(home, "wireless.yml")
+	body := "controllers:\n  - {id: ac-1, host: 192.0.2.1, name: AC-1}\n  - {id: ac-2, host: 192.0.2.2, name: AC-2}\n"
+	for _, tc := range []struct {
+		config      string
+		limit, want int
+	}{
+		{"parallel: 1\n", 2, 1},
+		{"parallel: 1\n", 0, 2},
+		{"", 1, 1},
+	} {
+		if err := os.WriteFile(settings, []byte(tc.config+body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := operator.WithParallelLimit(t.Context(), tc.limit)
+		var out, diag bytes.Buffer
+		args := []string{"collect", "--settings", settings, "--parallel", "4", "--dry-run", "--json"}
+		code := cli.Run(ctx, args, cli.Env{Stdout: &out, Stderr: &diag, Home: home})
+		var result struct {
+			Result struct{ Plan struct{ Parallel int } }
+		}
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil || code != cli.ExitOK || result.Result.Plan.Parallel != tc.want {
+			t.Errorf("%+v: got %d %s %s (%v)", tc, code, &out, &diag, err)
 		}
 	}
 }

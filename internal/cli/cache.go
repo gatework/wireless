@@ -410,6 +410,13 @@ func (a *app) checkQuery() {
 		receipts = append(receipts, *c.Receipt)
 	}
 	a.checkReceipts(receipts)
+	// A cached identity conflict is a diagnostic finding. Preserve the
+	// typed partial result with its negative proof and no matching facts.
+	if a.unavailable && a.fresh.Mode == workflow.ModeOffline && slices.ContainsFunc(receipts, func(r cache.Receipt) bool {
+		return r.IdentityConflict()
+	}) {
+		a.unavailable = false
+	}
 }
 
 func (a *app) checkReceipts(receipts []cache.Receipt) {
