@@ -38,6 +38,7 @@ Radio 1:
 Radio 2:
     Basic BSSID               : 0200-5e20-0022
     Admin state               : Up
+    State                     : Up
     Radio type                : 802.11ax(2.4GHz)
     Channel                   : 6(auto)
     Channel usage(%)          : 40

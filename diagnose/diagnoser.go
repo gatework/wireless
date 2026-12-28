@@ -78,11 +78,13 @@ func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *ro
 	if mismatch {
 		track = nil
 	}
-	s := &subject{index: ix, view: v, track: track}
+	s := &subject{index: ix, track: track}
 	s.snapshot, _ = ix.ClientSnapshot(v.Client)
 	if s.snapshot != nil {
 		s.coverage = s.snapshot.Coverage()
+		v = s.alignedView(v)
 	}
+	s.view = v
 	s.quality = d.quality.Assess(quality.InputOf(v))
 	if track != nil && !track.Insufficient {
 		s.sticky = d.roaming.StickyTrack(ix, v, track)
@@ -112,12 +114,35 @@ func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *ro
 	return r
 }
 
+// A merged capture can contain several observation windows. Apply the
+// same time check before scoring, roaming analysis and individual findings.
+// Keep client measurements and the caller's unfiltered view intact.
+func (s *subject) alignedView(v *wireless.ClientView) *wireless.ClientView {
+	at := s.snapshot.Clients.ObservedAt
+	unverifiedAP := v.AP != nil && !v.AP.Running() ||
+		s.snapshot.AccessPoints.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.AccessPoints.ObservedAt)
+	unverifiedBlock := s.snapshot.Blocked.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.Blocked.ObservedAt)
+	if !unverifiedAP && !unverifiedBlock {
+		return v
+	}
+	view := *v
+	if unverifiedAP {
+		view.AP, view.Radio = nil, nil
+		s.missing(wireless.DimensionAccessPoints)
+	}
+	if unverifiedBlock {
+		view.Blocked = nil
+		s.missing(wireless.DimensionBlocked)
+	}
+	return &view
+}
+
 func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
 	s := Signal{RSSI: v.Client.RSSI, ChannelUsageStatus: "missing"}
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
 		switch {
-		case v.Radio.StateUnknown:
+		case !v.Radio.OperationalKnown():
 			s.ChannelUsageStatus = "unknown"
 		case !v.Radio.Up:
 			s.ChannelUsageStatus = "down"

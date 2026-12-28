@@ -11,6 +11,7 @@ import (
 // Keep structured operands separate from localized descriptions. Only the
 // witnessed read path needs drill-down data, never a stored historical pass.
 type findingDetail struct {
+	policyGap    bool
 	count, total int
 	affected     []assess.Subject
 }
@@ -83,9 +84,22 @@ func (r ControllerReport) APCoverage(id assess.RuleID, ap *wireless.AccessPoint)
 	case RuleRadioBusy, RuleRadioDown:
 		return radioCoverage(id, ap)
 	case RulePolicyConflict:
+		if ap.State == wireless.APIdle {
+			return "not_applicable"
+		}
+		d := o.details[subject.ObjectKey("controller")]
+		if !ap.Running() || len(ap.Radios) == 0 || d != nil && d.policyGap {
+			return "not_assessed"
+		}
 		return ""
 	case RuleBandImbalance:
-		if !dualBand(*ap) && len(ap.Radios) > 0 && !slices.ContainsFunc(ap.Radios, func(v wireless.Radio) bool { return v.StateUnknown }) {
+		if ap.State == wireless.APIdle {
+			return "not_applicable"
+		}
+		if !dualBand(*ap) {
+			if !ap.Running() || len(ap.Radios) == 0 || slices.ContainsFunc(ap.Radios, func(v wireless.Radio) bool { return !v.OperationalKnown() }) {
+				return "not_assessed"
+			}
 			return "not_applicable"
 		}
 	}
@@ -103,15 +117,15 @@ func (c Controller) downRadio(b wireless.Band, name string, id int) {
 }
 
 func radioCoverage(id assess.RuleID, ap *wireless.AccessPoint) string {
-	if id == RuleRadioDown && ap.State.Known() && !ap.Running() {
+	if ap.State == wireless.APIdle {
 		return "not_applicable"
 	}
-	if len(ap.Radios) == 0 || id == RuleRadioDown && !ap.Running() {
+	if len(ap.Radios) == 0 || !ap.Running() {
 		return "not_assessed"
 	}
 	applicable := false
 	for _, v := range ap.Radios {
-		if v.StateUnknown {
+		if !v.OperationalKnown() {
 			return "not_assessed"
 		}
 		if id == RuleRadioBusy {

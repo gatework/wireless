@@ -1,6 +1,7 @@
 package h3c
 
 import (
+	"math"
 	"regexp"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 )
 
 var (
-	antiSticky = regexp.MustCompile(`^sacp anti-sticky enable(?: rssi (\d+))?(?: interval (\d+))?$`)
+	antiSticky = regexp.MustCompile(`^sacp anti-sticky enable(?: rssi (\d+))?(?: interval (\d+))?( forced-logoff)?$`)
 	// Some releases append a numeric option after the RSSI. Keep the
 	// threshold and check the option syntax without assigning it a meaning.
 	roamNavigate = regexp.MustCompile(`^option roam-navigation enable rssi (\d+)(?: [a-z][a-z0-9-]* (\d+))?$`)
@@ -72,7 +73,7 @@ func (d policyDecoder) configuredRadio(r comware.Radio) wireless.RadioPolicy {
 		}
 		if !radioSetting(&policy, strings.Join(strings.Fields(l.Text), " ")) {
 			d.sc.Issue("invalid_radio_policy", n)
-			return wireless.RadioPolicy{}
+			return wireless.RadioPolicy{Invalid: true}
 		}
 	}
 	return policy
@@ -84,41 +85,105 @@ func radioSetting(p *wireless.RadioPolicy, line string) bool {
 	switch {
 	case line == "radio enable", line == "radio disable":
 		p.Enabled = new(line == "radio enable")
-	case strings.HasPrefix(line, "sacp anti-sticky enable"):
-		m := antiSticky.FindStringSubmatch(line)
-		if m == nil {
-			return false
-		}
-		p.AntiSticky = true
-		return (m[1] == "" || setCount(&p.AntiStickyRSSI, m[1])) && (m[2] == "" || setCount(&p.AntiStickyInterval, m[2]))
-	case strings.HasPrefix(line, "option client reject enable rssi "):
-		return setCount(&p.RejectRSSI, strings.TrimPrefix(line, "option client reject enable rssi "))
-	case strings.HasPrefix(line, "option roam-navigation enable rssi "):
-		m := roamNavigate.FindStringSubmatch(line)
-		if m == nil {
-			return false
-		}
-		if _, ok := parseCount(m[2]); m[2] != "" && !ok {
-			return false
-		}
-		return setCount(&p.RoamNavigationRSSI, m[1])
+	case line == "sacp anti-sticky" || strings.HasPrefix(line, "sacp anti-sticky "):
+		return stickySetting(p, line)
+	case line == "option client reject" || strings.HasPrefix(line, "option client reject "):
+		return rejectSetting(p, line)
+	case line == "option roam-navigation" || strings.HasPrefix(line, "option roam-navigation "):
+		return navigationSetting(p, line)
 	case strings.HasPrefix(line, "max-power "):
-		return setCount(&p.MaxPower, strings.TrimPrefix(line, "max-power "))
+		return setCount(&p.MaxPower, strings.TrimPrefix(line, "max-power ")) && p.MaxPower <= math.MaxInt8
 	case strings.HasPrefix(line, "channel band-width "):
-		return setCount(&p.Bandwidth, strings.TrimPrefix(line, "channel band-width "))
-	case line == "option client reject enable rssi", line == "option roam-navigation enable rssi", line == "max-power", line == "channel band-width":
+		return widthSetting(p, strings.TrimPrefix(line, "channel band-width "))
+	case line == "channel", line == "channel band-width", line == "max-power":
 		return false
-	case strings.HasPrefix(line, "channel "):
-		if value := strings.TrimPrefix(line, "channel "); value != "" && value[0] >= '0' && value[0] <= '9' {
-			return setCount(&p.Channel, value)
+	case line == "channel auto", line == "channel auto lock", line == "channel auto unlock":
+		if p.Channel != 0 || p.ChannelAuto {
+			return false
 		}
+		p.ChannelAuto = true
+	case strings.HasPrefix(line, "channel auto-select "):
+		// A channel list constrains selection. It does not set a fixed channel.
+		return true
+	case strings.HasPrefix(line, "channel "):
+		return !p.ChannelAuto && setCount(&p.Channel, strings.TrimPrefix(line, "channel ")) && p.Channel <= math.MaxUint8
 	}
 	return true
 }
 
+func stickySetting(p *wireless.RadioPolicy, line string) bool {
+	if p.AntiSticky || p.AntiStickyDisabled {
+		return false
+	}
+	if line == "sacp anti-sticky disable" {
+		p.AntiStickyDisabled = true
+		return true
+	}
+	m := antiSticky.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	p.AntiSticky = true
+	p.AntiStickyForced = m[3] != ""
+	return (m[1] == "" || setRSSI(&p.AntiStickyRSSI, m[1])) &&
+		(m[2] == "" || setCount(&p.AntiStickyInterval, m[2]) && p.AntiStickyInterval <= 10)
+}
+
+func rejectSetting(p *wireless.RadioPolicy, line string) bool {
+	if p.RejectDisabled || p.RejectDefault || p.RejectRSSI != 0 {
+		return false
+	}
+	switch line {
+	case "option client reject disable":
+		p.RejectDisabled = true
+	case "option client reject enable":
+		p.RejectDefault = true
+	default:
+		value, ok := strings.CutPrefix(line, "option client reject enable rssi ")
+		return ok && setRSSI(&p.RejectRSSI, value)
+	}
+	return true
+}
+
+func navigationSetting(p *wireless.RadioPolicy, line string) bool {
+	if p.RoamNavigationDisabled || p.RoamNavigationRSSI != 0 {
+		return false
+	}
+	if line == "option roam-navigation disable" {
+		p.RoamNavigationDisabled = true
+		return true
+	}
+	m := roamNavigate.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	if _, ok := parseCount(m[2]); m[2] != "" && !ok {
+		return false
+	}
+	return setCount(&p.RoamNavigationRSSI, m[1]) && p.RoamNavigationRSSI <= 50
+}
+
+func widthSetting(p *wireless.RadioPolicy, value string) bool {
+	switch value {
+	case "40 auto-switch":
+		if p.Bandwidth != 0 {
+			return false
+		}
+		p.BandwidthAuto = true
+		return true
+	case "20", "40", "80", "160", "320":
+		return !p.BandwidthAuto && setCount(&p.Bandwidth, value)
+	}
+	return false
+}
+
+func setRSSI(dst *int, value string) bool {
+	return setCount(dst, value) && *dst >= 5 && *dst <= 100
+}
+
 func setCount(dst *int, value string) bool {
 	n, ok := parseCount(value)
-	if !ok || *dst != 0 && *dst != n {
+	if !ok || n == 0 || *dst != 0 && *dst != n {
 		return false
 	}
 	*dst = n

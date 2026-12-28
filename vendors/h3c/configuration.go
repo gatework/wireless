@@ -3,7 +3,6 @@ package h3c
 import (
 	"bytes"
 	"context"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,6 +24,7 @@ var timezone = regexp.MustCompile(`^clock timezone (\S+) (add|minus) (\d{1,2}):(
 // section is one top-level configuration block: its header line and the
 // indented lines below it, up to the next "#" or top-level line.
 type section struct {
+	line   int
 	header string
 	lines  []string
 }
@@ -61,7 +61,7 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 			r.sc.Issue("invalid_wireless_configuration", admission.IssueLine)
 		}
 	}
-	cfg, loc := configuration(ctx, content, admission)
+	cfg, loc := configuration(ctx, content, admission, r.sc)
 	decoder := policyDecoder{content: content, sc: r.sc}
 	for _, profile := range admission.Profiles {
 		decoder.applyProfile(&cfg, profile)
@@ -82,7 +82,7 @@ func parseConfigurationContext(ctx context.Context, o capture.Output) (evidence.
 	return observe(wireless.DimensionConfiguration, r, []wireless.Configuration{cfg}), loc
 }
 
-func configuration(ctx context.Context, content *parse.Content, admission comware.WLAN) (wireless.Configuration, *time.Location) {
+func configuration(ctx context.Context, content *parse.Content, admission comware.WLAN, sc *parse.Scanner) (wireless.Configuration, *time.Location) {
 	cfg := wireless.Configuration{
 		StaticBlacklist: []wireless.MAC{},
 		Templates:       map[string]wireless.ServiceTemplate{},
@@ -93,6 +93,7 @@ func configuration(ctx context.Context, content *parse.Content, admission comwar
 		APs:             map[string]wireless.APConfig{},
 	}
 	cfg.DefaultDomain = admission.DefaultDomain
+	cfg.Bindings = serviceBindings(admission.Bindings)
 	for _, t := range admission.Templates {
 		cfg.Templates[t.Name] = wireless.ServiceTemplate{
 			Name: t.Name, SSID: t.SSID, VLAN: t.VLAN, Enabled: t.Enabled,
@@ -113,12 +114,10 @@ func configuration(ctx context.Context, content *parse.Content, admission comwar
 			}
 		}
 		switch kind, name := sectionName(s.header); kind {
-		case "domain":
-			cfg.Domains[name] = domain(name, s.lines)
-		case "radius scheme":
-			cfg.Radius[name] = radiusScheme(name, s.lines)
-		case "portal web-server":
-			cfg.PortalServers[name] = portalURL(firstValue(s.lines, "url "))
+		case "domain", "radius scheme", "portal web-server", "wlan service-template":
+			if !serviceSection(&cfg, kind, name, s.lines) {
+				sc.Issue("invalid_service_configuration", s.line)
+			}
 		case "wlan global-configuration":
 			rrm(&cfg.RRM, s.lines)
 		case "other":
@@ -242,7 +241,7 @@ func sections(ctx context.Context, c *parse.Cursor) func(yield func(section) boo
 				if !flush() {
 					return
 				}
-				cur.header = text
+				cur.header, cur.line = text, line.Number
 			default:
 				trimmed := strings.TrimSpace(text)
 				if sensitiveSetting(trimmed) {
@@ -272,6 +271,9 @@ func sectionName(header string) (kind, name string) {
 	if header == "" {
 		return "", ""
 	}
+	if strings.ContainsAny(header, "\t") || strings.Contains(header, "  ") {
+		header = strings.Join(strings.Fields(header), " ")
+	}
 	if strings.HasPrefix(header, "domain default enable ") {
 		return "other", ""
 	}
@@ -287,49 +289,6 @@ func sectionName(header string) (kind, name string) {
 		}
 	}
 	return "other", ""
-}
-
-// domain reads "authentication <service> radius-scheme <name>" lines.
-func domain(name string, lines []string) wireless.Domain {
-	d := wireless.Domain{Name: name, Authentication: map[string]string{}}
-	for _, l := range lines {
-		f := strings.Fields(l)
-		if len(f) >= 4 && f[0] == "authentication" && f[2] == "radius-scheme" {
-			d.Authentication[f[1]] = f[3]
-		}
-	}
-	return d
-}
-
-// radiusScheme reads server addresses. The address is the token after
-// the role; any key material that follows on the line is never read.
-func radiusScheme(name string, lines []string) wireless.RadiusScheme {
-	r := wireless.RadiusScheme{Name: name}
-	for _, l := range lines {
-		// Stop before any inline key material, including on secondary servers.
-		var f [3]string
-		i := 0
-		for field := range strings.FieldsSeq(l) {
-			f[i] = field
-			i++
-			if i == len(f) {
-				break
-			}
-		}
-		if f[0] == "nas-ip" && i == 2 {
-			r.NASIP = f[1]
-		}
-		if i < 3 || f[0] != "primary" && f[0] != "secondary" {
-			continue
-		}
-		switch f[1] {
-		case "authentication":
-			r.Authentication = append(r.Authentication, f[2])
-		case "accounting":
-			r.Accounting = append(r.Accounting, f[2])
-		}
-	}
-	return r
 }
 
 func globals(cfg *wireless.Configuration, lines []string, loc **time.Location) {
@@ -364,27 +323,4 @@ func zone(line string) (*time.Location, bool) {
 		offset = -offset
 	}
 	return time.FixedZone(m[1], offset), true
-}
-
-func firstValue(lines []string, prefix string) string {
-	for _, l := range lines {
-		if v, ok := strings.CutPrefix(l, prefix); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
-// Portal URLs are copied into diagnoses and terminal reports. Keep the
-// endpoint but never relay embedded credentials, parameters or fragments.
-func portalURL(text string) string {
-	if strings.ContainsAny(text, " \t") {
-		return ""
-	}
-	u, err := url.Parse(text)
-	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" {
-		return ""
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
 }

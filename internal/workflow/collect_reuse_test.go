@@ -285,3 +285,70 @@ func TestControllerConflictPreservesVerifiedSnapshot(t *testing.T) {
 		t.Fatal("conflicting attempt changed the verified snapshot")
 	}
 }
+
+func TestRefreshRepairsIncompleteTableWithinTTL(t *testing.T) {
+	t.Parallel()
+	targets := acs(1)
+	d := targets[0]
+	ac := newController(t)
+	dial := &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := h3c.New(h3c.Options{})
+	before := t0.Add(-time.Second)
+	truncated := strings.Replace(ac.answers[h3c.CommandClients], "Total number of clients: 2", "Total number of clients: 100", 1)
+	c := capture.Capture{Host: d.Mgmt, DeviceKey: cache.DeviceKey(d, ""), Outputs: []capture.Output{
+		{Command: h3c.CommandClients, Raw: truncated, RecordedAt: before},
+		{Command: h3c.CommandMAC, Raw: h3c.CommandMAC + "\nTotal connections: 0\n<AC-1>", RecordedAt: before},
+	}}
+	if err := store.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	delete(ac.answers, h3c.CommandMAC)
+	req := workflow.RefreshRequest{Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionMAC}, Vendor: v, Dialer: dial, Cache: store, Policy: workflow.DefaultPolicy(), Now: func() time.Time { return t0 }}
+	caps, f, err := workflow.Refresh(t.Context(), req)
+	if err != nil || len(caps) != 1 || dial.opens != 1 || len(f.Controllers) != 1 || f.Controllers[0].Receipt == nil {
+		t.Fatalf("refresh: captures=%d opens=%d err=%v", len(caps), dial.opens, err)
+	}
+	snap := v.Decode(caps[0])
+	dims := f.Controllers[0].Receipt.Dimensions
+	if !snap.Clients.Status.Complete() || !snap.MAC.Status.Complete() || !snap.MAC.ObservedAt.Equal(before) ||
+		len(dims) != 2 || dims[0].Source != cache.SourceCollected || dims[1].Source != cache.SourceReused {
+		t.Fatalf("clients=%s MAC=%s dimensions=%+v", snap.Clients.Status, snap.MAC.Status, dims)
+	}
+}
+
+func TestRefreshBacksOffAfterIncompleteDecode(t *testing.T) {
+	t.Parallel()
+	targets := acs(1)
+	d := targets[0]
+	ac := newController(t)
+	ac.answers[h3c.CommandClients] = strings.Replace(ac.answers[h3c.CommandClients], "Total number of clients: 2", "Total number of clients: 100", 1)
+	dial := &dialer{acs: map[netip.Addr]*controller{d.Mgmt: ac}}
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := h3c.New(h3c.Options{})
+	now := t0
+	req := workflow.RefreshRequest{Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: v, Dialer: dial, Cache: store, Policy: workflow.DefaultPolicy(), Now: func() time.Time { return now }}
+	caps, f, err := workflow.Refresh(t.Context(), req)
+	if err != nil || len(caps) != 1 || len(f.Controllers) != 1 || f.Controllers[0].Failure != failure.CodeIncomplete {
+		t.Fatalf("expected incomplete attempt: captures=%d freshness=%+v err=%v", len(caps), f.Controllers, err)
+	}
+	if got := v.Decode(caps[0]).Clients; got.Status != evidence.StatusPartial || len(got.Facts) != 2 {
+		t.Fatalf("incomplete response lost valid rows: %s (%d)", got.Status, len(got.Facts))
+	}
+	now = now.Add(time.Second)
+	_, f, err = workflow.Refresh(t.Context(), req)
+	if err != nil || dial.opens != 1 || len(f.Controllers) != 1 || f.Controllers[0].Skipped != workflow.SkipBackoff {
+		t.Fatalf("expected backoff: opens=%d freshness=%+v err=%v", dial.opens, f.Controllers, err)
+	}
+	req.Policy.Mode = workflow.ModeOffline
+	caps, _, err = workflow.Refresh(t.Context(), req)
+	if err != nil || dial.opens != 1 || len(caps) != 1 || v.Decode(caps[0]).Clients.Status != evidence.StatusPartial {
+		t.Fatalf("offline replay: captures=%d opens=%d err=%v", len(caps), dial.opens, err)
+	}
+}

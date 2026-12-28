@@ -22,7 +22,7 @@ func ValidateQuery(name string, q Query) error {
 		}
 	}
 	if q.Target != "" {
-		if _, err := ExactTarget(q.Target, name == "auth.sessions"); err != nil || len(q.Target) > 64 {
+		if _, err := ExactTarget(q.Target, name == "auth.sessions" || name == "service.check"); err != nil || len(q.Target) > 64 {
 			return ErrQuery
 		}
 	}
@@ -60,37 +60,54 @@ func allowedFilters(name string, q Query) error {
 			return ErrQuery
 		}
 		accepted.CollectionID = q.CollectionID
-		switch name {
-		case "controller.get":
-			if q.DeviceKey == "" {
-				return ErrQuery
-			}
-		case "ap.list":
-		case "ap.get":
-			if q.APKey == "" || q.DeviceKey == "" {
-				return ErrQuery
-			}
-			accepted.APKey = q.APKey
-		case "client.list":
-			accepted.Target, accepted.Weak = q.Target, q.Weak
-			accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
-		case "radio.list", "bss.list":
-			accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
-		case "client.associations", "client.diagnose", "auth.sessions":
-			if name != "auth.sessions" && q.Target == "" {
-				return ErrQuery
-			}
-			accepted.Target = q.Target
-		case "risk.list":
-			if q.APKey != "" && q.Rule != "" && !health.AppliesToAP(assess.RuleID(q.Rule)) {
-				return ErrQuery
-			}
-			accepted.APKey, accepted.Rule, accepted.Severity = q.APKey, q.Rule, q.Severity
-		default:
-			return ErrQuery
+		if err := collectionFilters(name, q, &accepted); err != nil {
+			return err
 		}
 	}
 	if accepted != q {
+		return ErrQuery
+	}
+	return nil
+}
+
+func collectionFilters(name string, q Query, accepted *Query) error {
+	switch name {
+	case "controller.get", "config.aps", "config.services":
+		if q.DeviceKey == "" {
+			return ErrQuery
+		}
+	case "ap.list":
+	case "radio.check":
+		if q.DeviceKey == "" || q.APKey == "" {
+			return ErrQuery
+		}
+		accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
+	case "service.check":
+		if q.DeviceKey == "" || q.Target == "" {
+			return ErrQuery
+		}
+		accepted.Target = q.Target
+	case "ap.get":
+		if q.APKey == "" || q.DeviceKey == "" {
+			return ErrQuery
+		}
+		accepted.APKey = q.APKey
+	case "client.list":
+		accepted.Target, accepted.Weak = q.Target, q.Weak
+		accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
+	case "radio.list", "bss.list":
+		accepted.APKey, accepted.RadioID = q.APKey, q.RadioID
+	case "client.associations", "client.diagnose", "auth.sessions":
+		if name != "auth.sessions" && q.Target == "" {
+			return ErrQuery
+		}
+		accepted.Target = q.Target
+	case "risk.list":
+		if q.APKey != "" && q.Rule != "" && !health.AppliesToAP(assess.RuleID(q.Rule)) {
+			return ErrQuery
+		}
+		accepted.APKey, accepted.Rule, accepted.Severity = q.APKey, q.Rule, q.Severity
+	default:
 		return ErrQuery
 	}
 	return nil

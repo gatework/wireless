@@ -7,6 +7,7 @@ import "github.com/gatework/wireless"
 type Neighbourhood struct {
 	params   Params
 	snapshot *wireless.Snapshot
+	policies *wireless.RadioPolicies
 	byName   map[string]apLocation
 	groups   map[string]int
 	areas    map[string]int
@@ -25,6 +26,9 @@ func (p Params) Neighbourhood(s *wireless.Snapshot) *Neighbourhood {
 	n := &Neighbourhood{params: p, snapshot: s}
 	if s == nil || !s.AccessPoints.Status.Complete() {
 		return n
+	}
+	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
+		n.policies = cfg.RadioPolicies()
 	}
 	n.byName = make(map[string]apLocation, len(s.AccessPoints.Facts))
 	n.groups = make(map[string]int)

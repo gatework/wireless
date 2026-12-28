@@ -223,19 +223,28 @@ func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wirele
 		if reply.cancelled(ctx) {
 			break
 		}
+		// Unlike signal levels, these identifiers never carry units. A
+		// numeric prefix alone cannot establish a radio or VLAN binding.
+		radio, _ := parseCount(r.str("radio"))
 		b := wireless.BSS{
 			APName:   r.str("ap_name"),
-			RadioID:  r.num("radio"),
+			RadioID:  radio,
 			BSSID:    r.mac("bssid"),
 			Template: r.str("template"),
 			SSID:     r.str("ssid"),
-			VLAN:     r.num("vlan"),
 			AKM:      r.akm("akm"),
 			UserAuth: r.lower("user_auth"),
 		}
 		if b.APName == "" || b.BSSID.IsZero() || !b.BSSID.Unicast() || b.RadioID <= 0 {
 			reply.sc.Issue("invalid_bss", r.line)
 			continue
+		}
+		if v := r.str("vlan"); v != "" {
+			if vlan, ok := parseCount(v); ok && vlan >= 1 && vlan <= 4094 {
+				b.VLAN = vlan
+			} else {
+				reply.sc.Issue("invalid_bss_vlan", r.line)
+			}
 		}
 		out = append(out, b)
 	}

@@ -126,7 +126,8 @@ func TestModelMeasurementGaps(t *testing.T) {
 	var s wireless.Snapshot
 	s.AccessPoints.Facts = []wireless.AccessPoint{{State: wireless.APRun, Radios: []wireless.Radio{
 		{ID: 1, StateUnknown: true}, {ID: 2, Up: true, UsageUnknown: true}, {ID: 3, Up: true}, {ID: 4},
-	}}}
+		{ID: 5, Up: true, AdministrativeOnly: true, Usage: 88},
+	}}, {State: wireless.APIdle, Radios: []wireless.Radio{{ID: 6, Up: true, Usage: 99}}}}
 	s.Capacity = wireless.APCapacity{Licenses: 64, LicensesRemainingUnknown: true}
 	s.Clients.Facts = []wireless.Client{{RSSI: 0}, {RSSI: 20}, {RSSI: 19}}
 	page := func(table string, f modelFilter) replay.Page[wirelessRow] {
@@ -140,6 +141,14 @@ func TestModelMeasurementGaps(t *testing.T) {
 	if radios.Rows[0].RadioUp != nil || radios.Rows[1].UsagePercent != nil || radios.Rows[2].UsagePercent == nil || *radios.Rows[2].UsagePercent != 0 || *radios.Rows[3].RadioUp {
 		t.Fatal(radios)
 	}
+	if radios.Total != 6 {
+		t.Fatalf("lost radio inventory: %d", radios.Total)
+	}
+	for _, row := range radios.Rows[4:] {
+		if row.RadioUp != nil || row.UsagePercent != nil {
+			t.Fatalf("unverified operational state yielded a measurement: %+v", row)
+		}
+	}
 	busy := page("radios", modelFilter{MinUsage: new(0)})
 	if busy.Total != 1 || busy.Rows[0].RadioID != 3 || !slices.Contains(busy.Gaps, "radio_state_unknown") || !slices.Contains(busy.Gaps, "usage_unknown") {
 		t.Fatal(busy)
@@ -149,7 +158,7 @@ func TestModelMeasurementGaps(t *testing.T) {
 		t.Fatal(weak)
 	}
 	ac := page("controller", modelFilter{})
-	if a := ac.Rows[0].Controller; a.Remaining != nil || a.RadiosDown != 1 || a.RadiosUnknown != 1 || *a.MaxUsage != 0 || !slices.Contains(ac.Gaps, "license_capacity_unknown") {
+	if a := ac.Rows[0].Controller; a.Remaining != nil || a.RadiosDown != 1 || a.RadiosUnknown != 3 || a.RadiosUp != 2 || a.MeasuredRadios != 1 || *a.MaxUsage != 0 || !slices.Contains(ac.Gaps, "license_capacity_unknown") {
 		t.Fatal(ac)
 	}
 }

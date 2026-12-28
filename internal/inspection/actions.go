@@ -9,6 +9,8 @@ var relatedRead = map[string]string{
 	"controller.get":      "ap.list",
 	"ap.list":             "radio.list",
 	"ap.get":              "radio.list",
+	"radio.list":          "radio.check",
+	"bss.list":            "service.check",
 	"client.list":         "client.associations",
 	"client.associations": "client.diagnose",
 	"client.diagnose":     "auth.sessions",
@@ -99,6 +101,13 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 			}
 		}
 		return q, q.CollectionID != ""
+	case inspect.Radio:
+		q.DeviceKey, q.APKey, q.RadioID = v.Object.DeviceKey, v.Object.APKey, v.Object.RadioID
+		return q, q.APKey != "" && q.RadioID > 0 && len(out.gaps) == 0
+	case inspect.BSS:
+		q.DeviceKey, q.Target = v.Object.DeviceKey, v.BSSID
+		_, err := inspect.ExactTarget(q.Target, true)
+		return q, err == nil && len(out.gaps) == 0
 	case inspect.AccessPoint:
 		q.DeviceKey, q.APKey = v.Object.DeviceKey, v.Object.APKey
 		return q, q.APKey != ""

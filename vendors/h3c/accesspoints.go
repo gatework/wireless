@@ -2,7 +2,7 @@ package h3c
 
 import (
 	"context"
-	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/gatework/netops/v2/capture"
@@ -10,11 +10,6 @@ import (
 	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/wireless"
-)
-
-var (
-	radioHeader = regexp.MustCompile(`^Radio (\d+)$`)
-	channelMode = regexp.MustCompile(`\(([^)]*)\)`)
 )
 
 // apParser walks "display wlan ap all verbose". The layout nests three
@@ -75,6 +70,9 @@ func parseAccessPoints(ctx context.Context, o capture.Output) (evidence.Observat
 }
 
 func (p *apParser) line(e entry) {
+	if p.current != nil && p.startRadio(e) {
+		return
+	}
 	switch e.kind {
 	case entryBlank:
 	case entrySeparator:
@@ -84,6 +82,33 @@ func (p *apParser) line(e entry) {
 	case entryField:
 		p.field(e)
 	}
+}
+
+// startRadio isolates even a malformed heading. Its children belong
+// neither to the preceding radio nor to the AP itself.
+func (p *apParser) startRadio(e entry) bool {
+	label := e.label
+	if e.kind == entryText {
+		label = e.value
+	}
+	id, ok := strings.CutPrefix(label, "Radio ")
+	if !ok && label != "Radio" {
+		return false
+	}
+	numbered := id != "" && (id[0] >= '0' && id[0] <= '9' || id[0] == '-' || id[0] == '+')
+	if !numbered && (e.indent > 0 || e.kind == entryField && e.value != "") {
+		return false // e.g. Radio type
+	}
+	p.radio, p.section = newRecord(e.Number), ""
+	// Use the same ID domain as the shared Comware configuration decoder.
+	n, err := strconv.ParseUint(id, 10, 31)
+	if err != nil || n == 0 || e.indent != 0 || e.kind != entryField || e.value != "" {
+		p.sc.Issue("invalid_radio_id", e.Number)
+		return true
+	}
+	p.radio.values["id"] = id
+	p.current.radios = append(p.current.radios, p.radio)
+	return true
 }
 
 func (p *apParser) field(e entry) {
@@ -106,12 +131,6 @@ func (p *apParser) field(e entry) {
 			}
 		}
 		p.header[name] = e.value
-		return
-	}
-	if m := radioHeader.FindStringSubmatch(e.label); m != nil && e.indent == 0 && e.value == "" {
-		p.radio, p.section = newRecord(e.Number), ""
-		p.radio.values["id"] = m[1]
-		p.current.radios = append(p.current.radios, p.radio)
 		return
 	}
 	if p.radio == nil || e.indent == 0 {
@@ -138,6 +157,13 @@ func (p *apParser) radioField(e entry) {
 		}
 	}
 	p.radio.set(p.sc, radioLabels, e)
+	// An administratively enabled radio can be down. The converse
+	// cannot establish a trustworthy operational Up.
+	if (p.radio.lastKey == "state" || p.radio.lastKey == "admin_state") &&
+		p.radio.lower("state") == "up" && p.radio.lower("admin_state") == "down" {
+		p.sc.Issue("conflicting_radio_state", e.Number)
+		p.radio.values["state"] = ""
+	}
 }
 
 func (p *apParser) text(e entry) {
@@ -205,31 +231,82 @@ func (r *apRecord) accessPoint() wireless.AccessPoint {
 }
 
 func radio(r *record) wireless.Radio {
-	channel := r.str("channel")
-	state := r.lower("state")
-	// Some firmware only reports administrative state. Never promote
-	// a blank operational value or an explicit Down to a measured Up.
-	if _, reported := r.values["state"]; !reported {
-		state = r.lower("admin_state")
-	} else if state == "up" && r.lower("admin_state") == "down" {
+	rd := wireless.NewRadio(r.num("id"))
+	state, admin := r.lower("state"), r.lower("admin_state")
+	_, hasState := r.values["state"]
+	_, hasAdmin := r.values["admin_state"]
+	if admin == "up" || admin == "down" {
+		rd.AdminUp = new(admin == "up")
+		rd.AdministrativeOnly = !hasState
+	}
+	// Keep administrative-only Up for legacy readers. A reported but
+	// blank or conflicting state can never fall back to that value.
+	switch {
+	case !hasState:
+		state = admin
+	case state == "up" && hasAdmin && admin != "up":
 		state = ""
 	}
-	rd := wireless.NewRadio(r.num("id"))
-	rd.BSSID = r.mac("bssid")
 	if state == "up" || state == "down" {
 		rd.Up, rd.StateUnknown = state == "up", false
 	}
+	rd.BSSID = r.mac("bssid")
 	rd.Type = r.str("type")
-	rd.Bandwidth = r.str("bandwidth")
-	rd.MaxPower = r.num("power")
-	rd.NoiseFloor = r.num("noise")
+	rd.Bandwidth = radioWidth(r.str("bandwidth"))
+	rd.MaxPower = max(0, radioDBM(r.str("power")))
+	rd.NoiseFloor = min(0, radioDBM(r.str("noise")))
 	rd.Extra = r.extras()
 	if usage, ok := parseCount(strings.TrimSuffix(r.str("usage"), "%")); ok && usage <= 100 {
 		rd.Usage, rd.UsageUnknown = usage, false
 	}
-	rd.Channel, _ = number(channel)
-	if m := channelMode.FindStringSubmatch(channel); m != nil {
-		rd.ChannelMode = m[1]
-	}
+	rd.Channel, rd.ChannelMode = radioChannel(r.str("channel"))
 	return rd
+}
+
+// A list of channel widths is not a fixed measurement. Preserve the
+// device spelling so consumers can tell those cases apart.
+func radioWidth(value string) string {
+	switch radioValue(value, "MHz") {
+	case "20", "40", "80", "160", "320",
+		"20/40", "20/40/80", "20/40/80/160", "20/40/80/160/320", "20/40/80/160/(80+80)":
+		return value
+	}
+	return ""
+}
+
+func radioValue(value, unit string) string {
+	if n := len(value) - len(unit); n >= 0 && strings.EqualFold(value[n:], unit) {
+		return strings.TrimSpace(value[:n])
+	}
+	return value
+}
+
+// Comware prints a bare dBm value or one with the unit. Require a whole
+// signed byte, leaving plausibility thresholds to the measurement layer.
+func radioDBM(value string) int {
+	n, err := strconv.ParseInt(radioValue(value, "dBm"), 10, 8)
+	if err != nil {
+		return 0
+	}
+	return int(n)
+}
+
+func radioChannel(value string) (int, string) {
+	var mode string
+	if pos := strings.IndexAny(value, "(<"); pos >= 0 {
+		switch strings.ToLower(value[pos:]) {
+		case "(auto)", "<auto>":
+			mode = "auto"
+		case "(avoid radar)", "<avoid radar>":
+			mode = "avoid radar"
+		default:
+			return 0, ""
+		}
+		value = strings.TrimSpace(value[:pos])
+	}
+	n, err := strconv.ParseUint(value, 10, 8)
+	if err != nil || n == 0 {
+		return 0, ""
+	}
+	return int(n), mode
 }

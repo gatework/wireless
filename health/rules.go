@@ -155,20 +155,27 @@ func apEchoLoss(in assess.Input[Controller]) []assess.Finding {
 	return out
 }
 
+// A controller may retain the last radio readings after an AP goes idle.
+// Only a running AP can attest the operational state of its radios.
+func (c Controller) activeRadios(rule assess.RuleID, ap *wireless.AccessPoint) []wireless.Radio {
+	if ap.State == wireless.APIdle {
+		return nil
+	}
+	if !ap.Running() || len(ap.Radios) == 0 {
+		c.missing(rule, wireless.DimensionAccessPoints)
+		return nil
+	}
+	return ap.Radios
+}
+
 // radioDown aggregates down radios of running APs per band: a radio is
 // often disabled on purpose, so one finding per band keeps the report
 // readable and names the APs.
 func radioDown(in assess.Input[Controller]) []assess.Finding {
 	byBand := map[wireless.Band][]string{}
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if !ap.Running() {
-			continue
-		}
-		if len(ap.Radios) == 0 {
-			in.Model.missing(RuleRadioDown, wireless.DimensionAccessPoints)
-		}
-		for _, r := range ap.Radios {
-			if r.StateUnknown {
+		for _, r := range in.Model.activeRadios(RuleRadioDown, &ap) {
+			if !r.OperationalKnown() {
 				in.Model.missing(RuleRadioDown, wireless.DimensionAccessPoints)
 				continue
 			}
@@ -193,12 +200,9 @@ func radioBusy(in assess.Input[Controller]) []assess.Finding {
 	busy := in.Params.Integer("busy_percent")
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
-		if len(ap.Radios) == 0 && ap.Running() {
-			in.Model.missing(RuleRadioBusy, wireless.DimensionAccessPoints)
-		}
-		for _, r := range ap.Radios {
+		for _, r := range in.Model.activeRadios(RuleRadioBusy, &ap) {
 			if !r.Measured() {
-				if r.Up || r.StateUnknown {
+				if r.Up || !r.OperationalKnown() {
 					in.Model.missing(RuleRadioBusy, wireless.DimensionAccessPoints)
 				}
 				continue

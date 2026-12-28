@@ -151,7 +151,7 @@ func (r *Reader) Radios(ctx context.Context, q Query) (Page[Radio], error) {
 				if !q.match(key, v.ID) || !p.take() {
 					continue
 				}
-				p.Rows = append(p.Rows, radioRow(s, key, v))
+				p.Rows = append(p.Rows, radioRow(s, key, ap.Running(), v))
 			}
 		}
 		return ctx.Err()
@@ -365,10 +365,13 @@ func (s *sweep) session(dim evidence.Dimension, a *wireless.AuthSession, c *wire
 	return row
 }
 
-func radioRow(s *sweep, key string, v wireless.Radio) Radio {
+func radioRow(s *sweep, key string, running bool, v wireless.Radio) Radio {
 	row := Radio{Object: ObjectRef{Kind: "radio", DeviceKey: s.key, APKey: key, RadioID: v.ID},
 		Band: v.Band().String(), Channel: positive(v.Channel), EvidenceRefs: s.ids(aps)}
-	if !v.StateUnknown {
+	if !running {
+		return row
+	}
+	if v.OperationalKnown() {
 		row.Up = &v.Up
 	}
 	if v.Measured() {

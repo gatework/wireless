@@ -101,7 +101,7 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	links := in.Model.clients()
 	for i := range links {
 		v := &links[i]
-		if v.AP == nil {
+		if v.AP == nil || !v.AP.Running() {
 			continue
 		}
 		_, grade, cause := in.Model.Quality.Classify(quality.InputOf(v))
@@ -157,7 +157,7 @@ func runningRadios(s *wireless.Snapshot, f func(ap *wireless.AccessPoint, r *wir
 			continue
 		}
 		for j := range ap.Radios {
-			if r := &ap.Radios[j]; r.Up && !r.StateUnknown && r.Channel > 0 {
+			if r := &ap.Radios[j]; r.Up && r.OperationalKnown() && r.Channel > 0 {
 				f(ap, r)
 			}
 		}
@@ -271,9 +271,12 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 }
 
 func dualBand(ap wireless.AccessPoint) bool {
+	if !ap.Running() {
+		return false
+	}
 	var low, high bool
 	for _, r := range ap.Radios {
-		if r.StateUnknown {
+		if !r.OperationalKnown() {
 			continue
 		}
 		low = low || r.Up && r.Band() == wireless.Band2G4
@@ -288,11 +291,22 @@ func policyConflict(in assess.Input[Controller]) []assess.Finding {
 	if !ok {
 		return nil
 	}
+	index := cfg.RadioPolicies()
 	per := map[roam.PolicyCode][]string{}
 	examples := map[roam.PolicyCode]roam.PolicyIssue{}
 	for i := range in.Model.Snapshot.AccessPoints.Facts {
 		ap := &in.Model.Snapshot.AccessPoints.Facts[i]
-		for _, issue := range roam.CheckPolicy(cfg, ap) {
+		if ap.State == wireless.APIdle {
+			continue
+		}
+		issues, complete := roam.CheckPolicyIndexed(index, ap)
+		if !complete {
+			in.Model.missing(RulePolicyConflict, wireless.DimensionAccessPoints)
+			if d := in.Model.detail(RulePolicyConflict, in.Model.ap(ap.Name)); d != nil {
+				d.policyGap = true
+			}
+		}
+		for _, issue := range issues {
 			// AP identities are unique in a complete table. Multiple
 			// radios of one AP can trigger the same policy consecutively.
 			aps := per[issue.Code]

@@ -63,6 +63,10 @@ func Specs() []Spec {
 		declare("ap.get", "按设备键和 AP 键核对单台 AP 及其终端统计。", "collection_id device_key ap_key", "", (*inspect.Reader).AccessPoints),
 		declare("radio.list", "查询射频、信道、带宽、利用率与噪声。缺测值为 null。", batch, byAP, (*inspect.Reader).Radios),
 		declare("bss.list", "按控制器、AP 或射频列出 BSSID 与 VLAN。", batch, byAP, (*inspect.Reader).Networks),
+		declare("config.aps", "从单台控制器固定配置发现已声明及组内 AP、组归属和射频覆盖编号，不能证明已上线。", "collection_id device_key", "", (*inspect.Reader).ConfiguredAPs),
+		declare("config.services", "分页读取固定配置中的无线服务模板、启用状态、VLAN、认证方式及配置链缺口，隐藏名称和凭据。", "collection_id device_key", "", (*inspect.Reader).Services),
+		declare("radio.check", "核对一个 AP 的射频配置来源、启用状态、固定信道和带宽与运行值，区分自动选择与缺测。", "collection_id device_key ap_key", "radio_id", (*inspect.Reader).CheckRadios),
+		declare("service.check", "按完整 BSSID 核对服务模板与实际广播的 SSID、VLAN 和认证设置，保留绑定来源。", "collection_id device_key target", "", (*inspect.Reader).CheckService),
 		declare("client.list", "查询接入终端，可按 AP、射频、IP、MAC 或弱信号筛选。", batch, byAP+" target weak", (*inspect.Reader).Clients),
 		declare("client.associations", "用完整 IP 或 MAC 定位所有候选接入关系，保留多重关联。", "collection_id target", "device_key", (*inspect.Reader).Associations),
 		declare("client.diagnose", "按完整 IP 或 MAC 分层诊断。关联不唯一或证据不足时返回候选与缺口。", "collection_id target", "device_key", (*inspect.Reader).Diagnose),
@@ -94,7 +98,10 @@ func (s Spec) Field(name string) map[string]any {
 		return object{"type": "string", "enum": []string{"info", "low", "medium", "high", "critical"}, "description": "风险严重性"}
 	case "target":
 		hint := "完整 IP 或单播 MAC"
-		if s.Name == "auth.sessions" {
+		switch s.Name {
+		case "service.check":
+			hint = "bss.list 返回的完整 BSSID，不能传终端 MAC 或 SSID"
+		case "auth.sessions":
 			hint = "完整单播 MAC"
 		}
 		return object{"type": "string", "minLength": 1, "maxLength": 64, "description": hint}

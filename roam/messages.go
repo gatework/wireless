@@ -16,7 +16,7 @@ var reasonWords = map[Reason]string{
 }
 
 var policyWords = map[PolicyCode]string{
-	PolicyStickyLoop:    "anti-sticky 阈值高于接入拒绝阈值：RSSI 介于两者之间的终端会被踢下线后又被同一 AP 接纳，反复掉线",
-	PolicyPower24Above5: "2.4G 功率高于 5G：双频终端会被吸附到更慢的 2.4G",
-	PolicyWide24:        "2.4G 使用 40MHz：占用大部分 2.4G 频段，相邻 AP 必然同频干扰",
+	PolicyStickyLoop:    "anti-sticky 阈值高于接入拒绝阈值，区间内的终端可能反复断开和重连，请核对关联事件",
+	PolicyPower24Above5: "2.4 GHz 功率上限高于 5 GHz，请结合实测发射功率和终端选频核实影响",
+	PolicyWide24:        "2.4 GHz 配置或观测到 40 MHz 频宽，请结合邻居信道与实测占用核实干扰",
 }

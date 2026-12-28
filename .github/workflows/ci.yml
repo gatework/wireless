@@ -28,3 +28,8 @@ jobs:
           cache: false
       - name: Check (STANDARD.md MOD-5)
         run: make check
+      - name: Replay wireless tickets and report allocation samples
+        run: make assurance
+      - name: Exercise H3C decoders on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        run: make fuzz

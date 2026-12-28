@@ -175,13 +175,14 @@ func TestElsewhereNeedsComparableAssociations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name          string
-		lag           time.Duration
-		partial, want bool
+		name                   string
+		lag                    time.Duration
+		partial, undated, want bool
 	}{
 		{name: "concurrent", lag: time.Minute, want: true},
 		{name: "outdated", lag: time.Hour},
 		{name: "partial", partial: true},
+		{name: "missing remote table time", undated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -190,6 +191,9 @@ func TestElsewhereNeedsComparableAssociations(t *testing.T) {
 			a, b := wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.1"}, now), wireless.NewSnapshot(wireless.Controller{Host: "198.51.100.2"}, now)
 			a.Clients, b.Clients = complete(wireless.DimensionClients, c), complete(wireless.DimensionClients, c)
 			a.Clients.ObservedAt, b.Clients.ObservedAt = now, now.Add(-tc.lag)
+			if tc.undated {
+				b.Clients.ObservedAt = time.Time{}
+			}
 			if tc.partial {
 				b.Clients.Status = evidence.StatusPartial
 			}

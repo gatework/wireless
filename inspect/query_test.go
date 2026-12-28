@@ -26,6 +26,11 @@ func TestQueryRejectsUnusedFilters(t *testing.T) {
 		{"risk.list", Query{CollectionID: "a", Rule: "unknown"}},
 		{"risk.list", Query{CollectionID: "a", Severity: "bogus"}},
 		{"bss.list", Query{CollectionID: "../a"}},
+		{"config.aps", Query{CollectionID: "a"}},
+		{"config.services", Query{CollectionID: "a", DeviceKey: "ac", Target: "02:00:5e:20:00:11"}},
+		{"radio.check", Query{CollectionID: "a", DeviceKey: "ac", RadioID: 1}},
+		{"service.check", Query{CollectionID: "a", DeviceKey: "ac", Target: "192.0.2.1"}},
+		{"service.check", Query{CollectionID: "a", DeviceKey: "ac", Target: "ff:ff:ff:ff:ff:ff"}},
 	} {
 		if err := ValidateQuery(tc.name, tc.q); !errors.Is(err, ErrQuery) {
 			t.Errorf("%s %v: %v", tc.name, tc.q, err)

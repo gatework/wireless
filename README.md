@@ -32,7 +32,9 @@
 
 ## AI 与对象查询
 
-用 `wireless inspect controller list --environment lab --json` 发现可见批次。按设备、AP、射频和终端逐层查询，再从巡检记录复验风险。13 项只读操作的字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
+用 `wireless inspect controller list --environment lab --json` 发现可见批次。按设备、AP、射频和终端逐层查询，再从巡检记录复验风险。17 项只读操作的字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
+
+[运行检查与配置发现方法论](docs/assurance-methodology.md)给出从授权范围、证据选择到开发与回归的完整工单。使用 `wireless inspect config aps`、`config services` 发现声明，使用 `radio check` 和 `service check` 核对实测。先运行 `GOWORK=off make assurance` 即可在合成资料上复核差异和缺证处理。
 
 ## 构建
 

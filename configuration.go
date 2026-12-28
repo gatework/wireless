@@ -1,9 +1,6 @@
 package wireless
 
-import (
-	"slices"
-	"strings"
-)
+import "slices"
 
 // Configuration is the part of the controller configuration that explains
 // how stations are admitted: service templates, authentication domains,
@@ -13,8 +10,10 @@ type Configuration struct {
 	Version       string                     `json:"version,omitempty"`
 	DefaultDomain string                     `json:"default_domain,omitempty"`
 	Templates     map[string]ServiceTemplate `json:"templates"`
-	Domains       map[string]Domain          `json:"domains"`
-	Radius        map[string]RadiusScheme    `json:"radius"`
+	// Bindings contains explicit radio bindings grouped by template name.
+	Bindings map[string][]ServiceBinding `json:"bindings,omitempty"`
+	Domains  map[string]Domain           `json:"domains"`
+	Radius   map[string]RadiusScheme     `json:"radius"`
 	// PortalServers maps a portal web server name to its URL.
 	PortalServers map[string]string `json:"portal_servers,omitempty"`
 	// Groups and APs carry the per-radio roaming and RF policy.
@@ -31,8 +30,8 @@ type Configuration struct {
 func (c *Configuration) TemplateForSSID(ssid string) (ServiceTemplate, bool) {
 	var match ServiceTemplate
 	found := false
-	for _, t := range c.Templates {
-		if !t.Enabled || ssid == "" || t.SSID != ssid {
+	for name, t := range c.Templates {
+		if !t.Enabled || t.Disabled || name == "" || t.Name != name || ssid == "" || t.SSID != ssid {
 			continue
 		}
 		if found {
@@ -76,7 +75,10 @@ type ServiceTemplate struct {
 	SSID    string `json:"ssid"`
 	VLAN    int    `json:"vlan,omitempty"`
 	Enabled bool   `json:"enabled"`
-	// AKM is "dot1x", "psk" or empty for open.
+	// Disabled is true only for an explicit service shutdown. Neither flag
+	// set means this observation did not establish the administrative state.
+	Disabled bool `json:"disabled,omitempty"`
+	// AKM is "dot1x", "psk", or [AKMNone]. Empty means unreported.
 	AKM          string   `json:"akm,omitempty"`
 	CipherSuites []string `json:"cipher_suites,omitempty"`
 	SecurityIEs  []string `json:"security_ies,omitempty"`
@@ -96,26 +98,50 @@ type ServiceTemplate struct {
 	BTM bool `json:"btm,omitempty"`
 }
 
-// Access classifies the template's admission method.
+// Access classifies admission only when reported modes agree. Omitted
+// AKM and user authentication do not prove an open network.
 func (t ServiceTemplate) Access() AccessMethod {
-	akm := strings.ReplaceAll(t.AKM, "dot1x", "802.1x")
-	if akm == "" {
-		akm = AKMNone
-	}
-	auth := strings.ReplaceAll(t.ClientSecurity, "dot1x", "802.1x")
-	if auth == "" && akm == "psk" {
-		auth = "bypass"
+	akm, auth := normalizeAKM(t.AKM), normalizeUserAuth(t.ClientSecurity)
+	switch {
+	case t.AKM != "" && akm == "", t.ClientSecurity != "" && auth == "", auth == "oui":
+		return AccessUnknown
+	case akm == "802.1x" && auth != "" && auth != "802.1x":
+		return AccessUnknown
+	case akm == "psk" && auth == "802.1x":
+		return AccessUnknown
+	case t.Portal && (akm == "802.1x" || akm == "psk" || auth == "802.1x"):
+		return AccessUnknown
 	}
 	return classifyAccess(akm, auth, t.Portal)
+}
+
+func normalizeAKM(text string) string {
+	switch text {
+	case "dot1x", "802.1x":
+		return "802.1x"
+	case "psk", AKMNone:
+		return text
+	}
+	return ""
+}
+
+func normalizeUserAuth(text string) string {
+	switch text {
+	case "dot1x", "802.1x":
+		return "802.1x"
+	case "mac", "bypass", "oui":
+		return text
+	}
+	return ""
 }
 
 // Domain returns the authentication domain the template's authenticator
 // uses, or empty for the global default.
 func (t ServiceTemplate) Domain() string {
 	switch {
-	case t.Portal && t.PortalDomain != "":
+	case t.Portal:
 		return t.PortalDomain
-	case t.ClientSecurity == "dot1x":
+	case normalizeUserAuth(t.ClientSecurity) == "802.1x" || t.ClientSecurity == "" && normalizeAKM(t.AKM) == "802.1x":
 		return t.Dot1XDomain
 	case t.ClientSecurity == "mac":
 		return t.MACDomain

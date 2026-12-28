@@ -68,7 +68,7 @@ func checkPHY(_ *Diagnoser, s *subject) []Finding {
 		out = append(out, newFinding(LayerRadio, LevelWarn, CodeLegacyPHY, v.Client.Mode))
 	}
 	if v.Band() == wireless.Band2G4 && v.AP != nil && slices.ContainsFunc(v.AP.Radios, func(r wireless.Radio) bool {
-		return r.Up && !r.StateUnknown && r.Band() == wireless.Band5G
+		return r.Up && r.OperationalKnown() && r.Band() == wireless.Band5G
 	}) {
 		out = append(out, newFinding(LayerRadio, LevelInfo, CodeBand24))
 	}
@@ -161,7 +161,7 @@ func (s *subject) comparableClients(other *wireless.Snapshot) bool {
 	if other == s.snapshot {
 		return true
 	}
-	return other != nil && other.Clients.Status.Complete() && wireless.SessionTimeVerified(s.snapshot.ClientTime(), other.ClientTime())
+	return other != nil && other.Clients.Status.Complete() && wireless.SessionTimeVerified(s.snapshot.Clients.ObservedAt, other.Clients.ObservedAt)
 }
 
 func checkConflicts(_ *Diagnoser, s *subject) []Finding {
@@ -198,7 +198,7 @@ func checkBlocked(_ *Diagnoser, s *subject) []Finding {
 func checkAP(d *Diagnoser, s *subject) []Finding {
 	v := s.view
 	ap := v.AP
-	if v.Radio != nil && v.Radio.StateUnknown {
+	if v.Radio != nil && !v.Radio.OperationalKnown() {
 		s.missing(wireless.DimensionAccessPoints)
 	}
 	if ap == nil {

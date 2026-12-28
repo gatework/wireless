@@ -33,6 +33,10 @@ func NewSubjects(s *wireless.Snapshot) *Subjects {
 		down: map[string]bool{}, groups: map[string]wireless.Band{}, policies: map[string]bool{},
 	}
 	cfg, configured := s.Config()
+	var policies *wireless.RadioPolicies
+	if configured && s.Configuration.Status.Complete() && s.AccessPoints.Status.Complete() {
+		policies = cfg.RadioPolicies()
+	}
 	if configured {
 		for _, t := range cfg.Templates {
 			if t.Enabled {
@@ -45,7 +49,7 @@ func NewSubjects(s *wireless.Snapshot) *Subjects {
 		if ap.Name == "" {
 			continue
 		}
-		x.addAP(ap, cfg)
+		x.addAP(ap, policies)
 	}
 	x.indexClients(s)
 	return x
@@ -103,7 +107,7 @@ func (x *Subjects) Supports(id assess.RuleID, key, status string) bool {
 	case RuleStickyClients:
 		return failed && x.running > 1 && x.signals[key] && x.aps[key].Running()
 	case RulePoorQualityShare:
-		return x.signals[key]
+		return x.signals[key] && x.aps[key].Running()
 	case RuleBandImbalance:
 		return x.bandSamples[key] && dualBand(*x.aps[key])
 	}
@@ -116,7 +120,7 @@ func (r ControllerReport) SubjectKey(s assess.Subject) string {
 	return Controller{hardware: r.hardware}.object(s)
 }
 
-func (x *Subjects) addAP(ap *wireless.AccessPoint, cfg *wireless.Configuration) {
+func (x *Subjects) addAP(ap *wireless.AccessPoint, policies *wireless.RadioPolicies) {
 	m := x.model
 	subject := m.ap(ap.Name)
 	x.aps[m.object(subject)] = ap
@@ -124,11 +128,11 @@ func (x *Subjects) addAP(ap *wireless.AccessPoint, cfg *wireless.Configuration) 
 		x.running++
 	}
 	for _, r := range ap.Radios {
+		if !ap.Running() || !r.OperationalKnown() {
+			continue
+		}
 		if r.Measured() {
 			x.radios[m.object(subject.Child("radio", strconv.Itoa(r.ID)))] = true
-		}
-		if !ap.Running() || r.StateUnknown {
-			continue
 		}
 		band := r.Band()
 		if !r.Up {
@@ -143,8 +147,9 @@ func (x *Subjects) addAP(ap *wireless.AccessPoint, cfg *wireless.Configuration) 
 			x.groups[m.object(m.subject().Child("group", ap.Group).Child("band", band.String()))] = band
 		}
 	}
-	if cfg != nil {
-		for _, issue := range roam.CheckPolicy(cfg, ap) {
+	if policies != nil {
+		issues, _ := roam.CheckPolicyIndexed(policies, ap)
+		for _, issue := range issues {
 			x.policies[m.object(m.subject().Child("policy", string(issue.Code)))] = true
 		}
 	}

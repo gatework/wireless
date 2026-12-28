@@ -58,15 +58,16 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 				continue
 			}
 		}
-		total, grade := a.opts.Quality.Rating(quality.InputOf(&v))
+		input := quality.InputOf(&v)
+		total, grade := a.opts.Quality.Rating(input)
 		for _, count := range p.at(k, s.ClientsAt) {
 			count.client(s.Collection, c.RSSI, total, grade)
 		}
 		rk := sharedRadio{key, c.SSID}
-		if a.opts.GroupBy == BySSID && v.Radio != nil && v.Radio.Measured() && !radios[rk] {
+		if a.opts.GroupBy == BySSID && input.UsageKnown && !radios[rk] {
 			radios[rk] = true
 			for _, count := range p.at(k, s.APsAt) {
-				count.radio(v.Radio.Usage, v.RadioLoad.Clients, a.opts.Quality.BusyClients, true)
+				count.radio(input.Usage, input.Clients, a.opts.Quality.BusyClients, true)
 			}
 		}
 	}
@@ -96,6 +97,9 @@ func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioL
 			for _, c := range p.at(k, s.ClientsAt) {
 				c.sample(s.Collection)
 			}
+		}
+		if !ap.Running() {
+			continue
 		}
 		for j := range ap.Radios {
 			r := &ap.Radios[j]
