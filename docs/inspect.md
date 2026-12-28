@@ -1,5 +1,7 @@
 # 无线对象查询与 AI 数据字典
 
+配置发现支持在保留历史回执状态的前提下重新解析。遇到其他任务并发写库时会整页重读。适用条件见[配置索引与旧批次](configuration-index.md)。
+
 [输入与输出 JSON Schema](inspect-schema.json) · [真实 CLI 输出样例（合成数据）](inspect-example.json) · [18 组托管 MCP 请求与响应](inspect-mcp.json) · [Go 类型](../inspect/types.go) · [可运行样例](../inspect/example_test.go) · [三轮复核](inspection-review.md)
 
 ## 先定位，再核实

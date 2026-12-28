@@ -64,7 +64,7 @@ func InspectService(c *Configuration, template string) ServiceFacts {
 	}
 	servers := make(map[netip.Addr]struct{})
 	out.Reason = inspectChain(c, t, servers)
-	if out.Reason == "" && method == AccessMACPortal {
+	if out.Reason == "" && (method == AccessMACPortal || method == AccessPSKMACPortal) {
 		// MAC-triggered portal access uses two independent authenticators.
 		t.Portal = false
 		out.Reason = inspectChain(c, t, servers)

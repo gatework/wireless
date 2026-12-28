@@ -61,7 +61,11 @@ func (c *Configuration) Chain(t ServiceTemplate) AuthChain {
 	if t.Portal {
 		service = "portal"
 	}
-	chain.Scheme = d.Authentication[service]
+	scheme, specific := d.Authentication[service]
+	if !specific && d.Methods[service] == "" {
+		scheme = d.Authentication["default"]
+	}
+	chain.Scheme = scheme
 	if r, ok := c.Radius[chain.Scheme]; ok {
 		chain.Servers = slices.Clone(r.Authentication)
 	}
@@ -87,12 +91,14 @@ type ServiceTemplate struct {
 	ClientSecurity string `json:"client_security,omitempty"`
 	// IgnoreAuthentication admits a station even when MAC authentication
 	// fails, which with a portal is the MAC-trigger pattern.
-	IgnoreAuthentication bool   `json:"ignore_authentication,omitempty"`
-	Dot1XDomain          string `json:"dot1x_domain,omitempty"`
-	MACDomain            string `json:"mac_domain,omitempty"`
-	Portal               bool   `json:"portal,omitempty"`
-	PortalDomain         string `json:"portal_domain,omitempty"`
-	PortalWebServer      string `json:"portal_web_server,omitempty"`
+	IgnoreAuthentication bool `json:"ignore_authentication,omitempty"`
+	// IgnoreAuthorization is separate from accepting a failed authentication.
+	IgnoreAuthorization bool   `json:"ignore_authorization,omitempty"`
+	Dot1XDomain         string `json:"dot1x_domain,omitempty"`
+	MACDomain           string `json:"mac_domain,omitempty"`
+	Portal              bool   `json:"portal,omitempty"`
+	PortalDomain        string `json:"portal_domain,omitempty"`
+	PortalWebServer     string `json:"portal_web_server,omitempty"`
 	// BTM is 802.11v BSS transition management, which lets the controller
 	// ask a station to roam.
 	BTM bool `json:"btm,omitempty"`
@@ -109,6 +115,8 @@ func (t ServiceTemplate) Access() AccessMethod {
 		return AccessUnknown
 	case akm == "psk" && auth == "802.1x":
 		return AccessUnknown
+	case t.Portal && akm == "psk" && auth == "mac":
+		return AccessPSKMACPortal
 	case t.Portal && (akm == "802.1x" || akm == "psk" || auth == "802.1x"):
 		return AccessUnknown
 	}
@@ -158,13 +166,24 @@ func (t ServiceTemplate) Legacy() bool {
 // Domain is one ISP domain: which scheme serves each access service.
 type Domain struct {
 	Name string `json:"name"`
+	// Methods records explicit non-RADIUS selections too, so they cannot
+	// accidentally inherit a RADIUS default.
+	Methods map[string]string `json:"methods,omitempty"`
 	// Authentication maps a service ("lan-access", "portal") to a scheme.
 	Authentication map[string]string `json:"authentication,omitempty"`
 }
 
+// RadiusEndpoint records the declared role independently of input order.
+type RadiusEndpoint struct {
+	Role    string `json:"role"`
+	Service string `json:"service"`
+	Address string `json:"address"`
+}
+
 // RadiusScheme is one RADIUS scheme; only addresses, never keys.
 type RadiusScheme struct {
-	Name string `json:"name"`
+	Name      string           `json:"name"`
+	Endpoints []RadiusEndpoint `json:"endpoints,omitempty"`
 	// Authentication lists the primary then secondary servers.
 	Authentication []string `json:"authentication,omitempty"`
 	Accounting     []string `json:"accounting,omitempty"`

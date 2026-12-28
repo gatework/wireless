@@ -26,17 +26,20 @@ const (
 	AccessMACPortal
 	// AccessOpen is an open SSID with no authentication at all.
 	AccessOpen
+	// AccessPSKMACPortal combines a PSK link with MAC-triggered portal admission.
+	AccessPSKMACPortal
 )
 
 var accessNames = [...]string{
-	AccessUnknown:   "",
-	AccessDot1X:     "802.1X",
-	AccessPSKMAC:    "PSK+MAC",
-	AccessPSK:       "PSK",
-	AccessMAC:       "MAC",
-	AccessPortal:    "Portal",
-	AccessMACPortal: "MAC+Portal",
-	AccessOpen:      "Open",
+	AccessUnknown:      "",
+	AccessDot1X:        "802.1X",
+	AccessPSKMAC:       "PSK+MAC",
+	AccessPSK:          "PSK",
+	AccessMAC:          "MAC",
+	AccessPortal:       "Portal",
+	AccessMACPortal:    "MAC+Portal",
+	AccessOpen:         "Open",
+	AccessPSKMACPortal: "PSK+MAC+Portal",
 }
 
 // String returns the operator-facing label.
@@ -55,7 +58,7 @@ func (a AccessMethod) Valid() bool { return int(a) < len(accessNames) }
 // nothing.
 func (a AccessMethod) Authenticated() bool {
 	switch a {
-	case AccessDot1X, AccessPSKMAC, AccessMAC, AccessPortal, AccessMACPortal:
+	case AccessDot1X, AccessPSKMAC, AccessMAC, AccessPortal, AccessMACPortal, AccessPSKMACPortal:
 		return true
 	case AccessUnknown, AccessPSK, AccessOpen:
 		return false

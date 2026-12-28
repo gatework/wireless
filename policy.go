@@ -64,18 +64,21 @@ func applyRadioPolicy(p *RadioPolicy, o RadioPolicy, source string, sources map[
 		p.RejectRSSI, p.RejectDisabled, p.RejectDefault = o.RejectRSSI, o.RejectDisabled, o.RejectDefault
 		set("reject_rssi")
 	}
-	if o.AntiSticky || o.AntiStickyDisabled || o.AntiStickyRSSI != 0 || o.AntiStickyInterval != 0 {
+	if o.AntiSticky || o.AntiStickyDisabled {
 		p.AntiSticky, p.AntiStickyDisabled = o.AntiSticky, o.AntiStickyDisabled
 		p.AntiStickyRSSI, p.AntiStickyInterval, p.AntiStickyForced = o.AntiStickyRSSI, o.AntiStickyInterval, o.AntiStickyForced
 		set("anti_sticky")
 		delete(sources, "anti_sticky_rssi")
 		delete(sources, "anti_sticky_interval")
-		if o.AntiStickyRSSI != 0 {
-			set("anti_sticky_rssi")
-		}
-		if o.AntiStickyInterval != 0 {
-			set("anti_sticky_interval")
-		}
+	}
+	// A parameter-only override leaves the inherited switch and siblings intact.
+	if o.AntiStickyRSSI != 0 {
+		p.AntiStickyRSSI = o.AntiStickyRSSI
+		set("anti_sticky_rssi")
+	}
+	if o.AntiStickyInterval != 0 {
+		p.AntiStickyInterval = o.AntiStickyInterval
+		set("anti_sticky_interval")
 	}
 	if o.RoamNavigationRSSI != 0 || o.RoamNavigationDisabled {
 		p.RoamNavigationRSSI, p.RoamNavigationDisabled = o.RoamNavigationRSSI, o.RoamNavigationDisabled

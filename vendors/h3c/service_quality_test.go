@@ -140,3 +140,53 @@ portal web-server login
 		t.Error("wrong endpoint")
 	}
 }
+
+func TestCombinedAuthenticationDefaults(t *testing.T) {
+	t.Parallel()
+	const body = `wlan service-template guest
+ ssid lab
+ akm mode psk
+ client-security authentication-mode mac
+ client-security ignore-authentication
+ mac-authentication domain guest
+ portal enable
+ portal domain guest
+ portal apply web-server login
+ service-template enable
+#
+portal web-server login
+ url https://example.org/login
+#
+radius scheme corp
+ primary authentication 192.0.2.1
+#
+domain guest
+ authentication default radius-scheme corp`
+	for _, tc := range []struct {
+		name, extra, reason string
+		invalid             bool
+	}{
+		{name: "default"},
+		{name: "explicit portal", extra: "\n authentication portal radius-scheme corp"},
+		{name: "explicit local MAC", extra: "\n authentication lan-access local", reason: "auth_scheme_unverified"},
+		{name: "missing MAC target", extra: "\n authentication lan-access radius-scheme other", reason: "auth_scheme_unverified"},
+		{name: "duplicate default", extra: "\n authentication default local", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := serviceSnapshot(body + tc.extra)
+			if s.Configuration.Status.Complete() == tc.invalid {
+				t.Fatal("unexpected coverage")
+			}
+			if tc.invalid {
+				return
+			}
+			cfg, _ := s.Config()
+			got := wireless.InspectService(cfg, "guest")
+			if got.Access != "PSK+MAC+Portal" || got.Reason != tc.reason ||
+				tc.reason == "" && (got.AuthStatus != "configured" || got.AuthServers == nil || *got.AuthServers != 1) {
+				t.Errorf("unexpected combined authentication %+v", got)
+			}
+		})
+	}
+}

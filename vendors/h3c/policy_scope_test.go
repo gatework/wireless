@@ -98,3 +98,51 @@ func TestInvalidGroupRadioScope(t *testing.T) {
 		t.Fatalf("unrelated group policy lost: %+v", got)
 	}
 }
+
+func TestAntiStickySplitOptions(t *testing.T) {
+	t.Parallel()
+	const prefix = "sacp anti-sticky "
+	for _, tc := range []struct {
+		name, directives string
+		enabled, invalid bool
+		rssi, interval   int
+	}{
+		{name: "standalone interval", directives: "interval 2", interval: 2},
+		{name: "threshold alone", directives: "rssi 25", rssi: 25},
+		{name: "interval before switch", directives: "interval 2;enable", enabled: true, interval: 2},
+		{name: "interval after switch", directives: "enable rssi 25;interval 2", enabled: true, rssi: 25, interval: 2},
+		{name: "independent threshold", directives: "rssi 30;enable interval 5", enabled: true, rssi: 30, interval: 5},
+		{name: "duplicate", directives: "interval 2;interval 2", invalid: true},
+		{name: "conflict", directives: "interval 2;enable interval 5", invalid: true},
+		{name: "conflicting threshold", directives: "enable rssi 25;rssi 40", invalid: true},
+		{name: "out of range", directives: "interval 11", invalid: true},
+		{name: "zero", directives: "interval 0", invalid: true},
+		{name: "trailing data", directives: "interval 2 extra", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := policyBase + prefix + strings.ReplaceAll(tc.directives, ";", "\n  "+prefix) + "\n#\nreturn"
+			s := reply(h3c.CommandConfiguration, body, "")
+			cfg, ok := s.Config()
+			if !ok || s.Configuration.Status.Complete() == tc.invalid {
+				t.Fatal("unexpected parse state")
+			}
+			p := cfg.APs["AP1"].Radios[1]
+			if p.Invalid != tc.invalid || p.AntiSticky != tc.enabled || p.AntiStickyRSSI != tc.rssi || p.AntiStickyInterval != tc.interval {
+				t.Errorf("unexpected radio policy %+v", p)
+			}
+		})
+	}
+}
+
+func TestAntiStickyIndependentInheritance(t *testing.T) {
+	t.Parallel()
+	raw := policyBase + "sacp anti-sticky interval 2\n#\nreturn"
+	s := reply(h3c.CommandConfiguration, raw, "")
+	cfg, _ := s.Config()
+	p := cfg.RadioPolicies().Resolve("", "", "AP1", 1, wireless.Band5G)
+	if p.Issue != "" || !p.Policy.AntiSticky || p.Policy.AntiStickyRSSI != 25 || p.Policy.AntiStickyInterval != 2 ||
+		p.Sources["anti_sticky_interval"] != "ap" || p.Sources["anti_sticky_rssi"] != "group_model" {
+		t.Errorf("lost independent settings %+v", p)
+	}
+}

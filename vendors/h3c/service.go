@@ -71,7 +71,8 @@ func serviceSection(cfg *wireless.Configuration, kind, name string, lines []stri
 func templateState(t *wireless.ServiceTemplate, lines []string) bool {
 	var state, akm bool
 	for _, line := range lines {
-		if !strings.HasPrefix(line, "service-template") && !strings.HasPrefix(line, "undo") && !strings.HasPrefix(line, "akm") {
+		if !strings.HasPrefix(line, "service-template") && !strings.HasPrefix(line, "undo") &&
+			!strings.HasPrefix(line, "akm") && !strings.HasPrefix(line, "client-security") {
 			continue
 		}
 		line = strings.Join(strings.Fields(line), " ")
@@ -82,6 +83,8 @@ func templateState(t *wireless.ServiceTemplate, lines []string) bool {
 			}
 			state = true
 			t.Disabled = line == "undo service-template enable"
+		case line == "client-security ignore-authorization":
+			t.IgnoreAuthorization = true
 		case strings.HasPrefix(line, "akm mode "):
 			if akm {
 				return false
@@ -97,20 +100,25 @@ func templateState(t *wireless.ServiceTemplate, lines []string) bool {
 // Only a single explicit RADIUS selection can establish the corresponding
 // link. Other authenticator types do not imply an absent server.
 func domain(name string, lines []string) (wireless.Domain, bool) {
-	d := wireless.Domain{Name: name, Authentication: map[string]string{}}
-	seen := map[string]bool{}
+	d := wireless.Domain{Name: name, Authentication: map[string]string{}, Methods: map[string]string{}}
 	for _, l := range lines {
 		f := strings.Fields(l)
 		if len(f) < 2 || f[0] != "authentication" {
 			continue
 		}
-		if f[1] == "lan-access" || f[1] == "portal" {
-			if seen[f[1]] || len(f) < 3 {
-				return d, false
-			}
-			seen[f[1]] = true
+		if f[1] != "lan-access" && f[1] != "portal" && f[1] != "default" {
+			continue
 		}
-		if len(f) >= 3 && f[2] == "radius-scheme" {
+		if d.Methods[f[1]] != "" || len(f) < 3 {
+			return d, false
+		}
+		switch f[2] {
+		case "radius-scheme", "local", "none", "ldap-scheme", "hwtacacs-scheme":
+			d.Methods[f[1]] = f[2]
+		default:
+			d.Methods[f[1]] = "other"
+		}
+		if f[2] == "radius-scheme" {
 			if len(f) < 4 || f[3] == "key" {
 				return d, false
 			}
@@ -156,6 +164,7 @@ func radiusScheme(name string, lines []string) (wireless.RadiusScheme, bool) {
 		if !wireless.RadiusAddress(f[2]).IsValid() {
 			return r, false
 		}
+		r.Endpoints = append(r.Endpoints, wireless.RadiusEndpoint{Role: f[0], Service: f[1], Address: f[2]})
 		if f[1] == "authentication" {
 			r.Authentication = append(r.Authentication, f[2])
 		} else {

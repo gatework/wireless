@@ -19,6 +19,7 @@ import (
 	wire "github.com/gatework/netparse/observation"
 
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/adapter/configindex"
 	"github.com/gatework/wireless/adapter/observations"
 	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/internal/bootstrap"
@@ -69,7 +70,10 @@ func projectMember(ctx context.Context, id string, m *environment.Member) error 
 		return err
 	}
 	m.Projection, err = json.Marshal(p)
-	return err
+	if err != nil {
+		return err
+	}
+	return configindex.Attach(ctx, m)
 }
 
 // Use the same AP identity and address checks as the endpoint projection.
