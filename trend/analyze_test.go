@@ -375,7 +375,7 @@ func TestAmbiguousInventoryDoesNotMultiplyMeasurements(t *testing.T) {
 		ap := s.Snapshot.AccessPoints.Facts[0]
 		s.Snapshot.AccessPoints.Facts = append(s.Snapshot.AccessPoints.Facts, ap,
 			wireless.AccessPoint{Name: "repeated", Radios: []wireless.Radio{{ID: 1, Up: true, Usage: 82}, {ID: 1, Up: true, Usage: 84}}},
-			wireless.AccessPoint{Name: "distinct", Radios: []wireless.Radio{{ID: 1, Up: true, Usage: 20}}})
+			wireless.AccessPoint{Name: "distinct", State: wireless.APRun, Radios: []wireless.Radio{{ID: 1, Up: true, Usage: 20}}})
 		add(t, a, s)
 		r := a.Report(nil)
 		if len(r.Groups) != 1 || r.Groups[0].Current.Measured != 1 || r.Groups[0].Current.Busy != 0 ||
@@ -403,5 +403,25 @@ func TestPartialTableCannotSupplyHistory(t *testing.T) {
 	m := r.Groups[0].Current
 	if m.Measured != 2 || m.Roams != 0 || m.StationHours != 0 || m.Busy != 0 {
 		t.Fatalf("invalid metrics %+v", m)
+	}
+}
+
+func TestRetainedRadioReadingsExcludedFromTrend(t *testing.T) {
+	t.Parallel()
+	for _, group := range []trend.GroupBy{trend.BySite, trend.BySSID} {
+		for _, state := range []wireless.APState{wireless.APIdle, ""} {
+			a := analyzer(t, group)
+			s := sample(end.Add(-time.Minute), "ac1", "one", 30, 99)
+			s.Snapshot.AccessPoints.Facts[0].State = state
+			add(t, a, s)
+			r := a.Report(nil)
+			if len(r.Groups) != 1 {
+				t.Fatalf("%s lost client sample: %+v", group, r)
+			}
+			m := r.Groups[0].Current
+			if m.Measured != 0 || m.BusyPercent != nil || m.Busy != 0 || m.RSSISamples != 1 || m.Scored != 1 {
+				t.Errorf("%s state %q: %+v", group, state, m)
+			}
+		}
 	}
 }

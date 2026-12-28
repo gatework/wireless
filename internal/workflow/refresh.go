@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -152,12 +153,63 @@ func controllerFreshness(fr cache.Freshness) ControllerFreshness {
 	return row
 }
 
+// A successful command can still contain an incomplete table. NetOps
+// supplies just the requested commands and checks identity and TTL separately.
+func decodedTables(ctx context.Context, v Vendor, c capture.Capture, dims []evidence.Dimension) (map[evidence.Dimension]bool, error) {
+	if c.Empty() {
+		return nil, ctx.Err()
+	}
+	snap, err := v.DecodeContext(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	valid := make(map[evidence.Dimension]bool, len(dims))
+	for _, dim := range dims {
+		status, _, _ := snap.Observed(dim)
+		valid[dim] = status.Complete()
+	}
+	return valid, ctx.Err()
+}
+
+// Validate only newly answered commands. Other requested tables may be
+// reused from cache. Report decode failures before NetOps records success
+// so repeated automatic queries respect the controller's retry backoff.
+func observeFresh(v Vendor, sightings Sightings, dims []evidence.Dimension) func(context.Context, device.Device, capture.Capture) error {
+	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
+		snap, err := v.DecodeContext(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		err = recordSightings(ctx, d, snap, sightings)
+		for _, dim := range dims {
+			status, _, _ := snap.Observed(dim)
+			if status.Complete() {
+				continue
+			}
+			for _, cmd := range ops.Commands(v, d, []evidence.Dimension{dim}) {
+				if _, answered := fresh.Answer(cmd); answered {
+					return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
+				}
+			}
+		}
+		return err
+	}
+}
+
 // Refresh returns the evidence and receipts selected by NetOps for this query.
 func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshness, error) {
+	dims := dimensions(r.Dimensions)
 	req := ops.RefreshRequest{
-		Devices: r.Targets, Dimensions: dimensions(r.Dimensions), Probes: r.Vendor,
+		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor,
 		Dialer: r.Dialer, Snapshots: r.Cache, Policy: r.Policy.Cache(), RequireIdentity: r.Policy.Mode == ModeLive,
-		Workers: r.Workers, Events: r.Events, Now: r.Now, OnCapture: sightings(r.Vendor, r.Sightings),
+		Workers: r.Workers, Events: r.Events, Now: r.Now, OnCapture: observeFresh(r.Vendor, r.Sightings, dims),
+	}
+	// Without a dialer we can only report the available evidence, including
+	// usable rows from a partial table.
+	if r.Dialer != nil && r.Policy.Mode == ModeAuto {
+		req.Eligible = func(ctx context.Context, _ device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
+			return decodedTables(ctx, r.Vendor, c, dims)
+		}
 	}
 	var captures []capture.Capture
 	f := Freshness{Mode: r.Policy.Mode, Controllers: []ControllerFreshness{}}

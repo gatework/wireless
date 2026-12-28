@@ -143,3 +143,79 @@ func TestConflictTimeBoundedByObservation(t *testing.T) {
 		t.Errorf("future or undated conflict: %v", got)
 	}
 }
+
+func TestClientRequiresComparableRadioAndBlockEvidence(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1, RSSI: 12, Online: time.Hour}
+	for _, tc := range []struct {
+		name                               string
+		apOffset, blockOffset              time.Duration
+		noClientTime, wantRadio, wantBlock bool
+	}{
+		{name: "inclusive boundary", apOffset: 30 * time.Minute, blockOffset: -30 * time.Minute, wantRadio: true, wantBlock: true},
+		{name: "older radio", apOffset: -30*time.Minute - time.Nanosecond, wantBlock: true},
+		{name: "newer block", blockOffset: 30*time.Minute + time.Nanosecond, wantRadio: true},
+		{name: "only snapshot time", noClientTime: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ix, v := station(c, func(s *wireless.Snapshot) {
+				s.AccessPoints.Facts[0].LostEchoes = 500
+				s.AccessPoints.ObservedAt = s.Clients.ObservedAt.Add(tc.apOffset)
+				s.Blocked = complete(wireless.DimensionBlocked, wireless.BlockedMAC{MAC: c.MAC, Source: "static"})
+				s.Blocked.ObservedAt = s.Clients.ObservedAt.Add(tc.blockOffset)
+				if tc.noClientTime {
+					s.Clients.ObservedAt = time.Time{}
+				}
+			})
+			r := d.Client(ix, &v, nil)
+			got := codes(r)
+			_, airtime := r.Quality.Factors[quality.FactorAirtime]
+			if r.Signal.Estimated != tc.wantRadio || (r.Signal.ChannelUsage != nil) != tc.wantRadio || airtime != tc.wantRadio ||
+				slices.Contains(got, diagnose.CodeEchoLoss) != tc.wantRadio || slices.Contains(got, diagnose.CodeCoverageGap) != tc.wantRadio ||
+				slices.Contains(got, diagnose.CodeBlocked) != tc.wantBlock || slices.Contains(got, diagnose.CodeEvidencePartial) != (!tc.wantRadio || !tc.wantBlock) {
+				t.Fatalf("signal=%+v quality=%+v codes=%v", r.Signal, r.Quality, got)
+			}
+			if r.Signal.RSSI != c.RSSI || v.Radio == nil || v.AP == nil || len(v.Blocked) != 1 || !ix.Snapshots()[0].AccessPoints.Status.Complete() {
+				t.Fatal("lost station measurement or changed indexed evidence")
+			}
+		})
+	}
+}
+
+func TestNonOperationalRadioOmitsMeasurements(t *testing.T) {
+	t.Parallel()
+	d, err := diagnose.New(diagnose.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wireless.Client{MAC: mac("0200-5e10-0001"), APName: "AP-1", RadioID: 1, RSSI: 24}
+	for _, tc := range []struct {
+		name       string
+		state      wireless.APState
+		adminOnly  bool
+		wantStatus string
+	}{
+		{name: "idle AP", state: wireless.APIdle, wantStatus: "missing"},
+		{name: "administrative switch only", state: wireless.APRun, adminOnly: true, wantStatus: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ix, v := station(c, func(s *wireless.Snapshot) {
+				ap := &s.AccessPoints.Facts[0]
+				ap.State = tc.state
+				for i := range ap.Radios {
+					ap.Radios[i].AdministrativeOnly = tc.adminOnly
+				}
+			})
+			got := d.Client(ix, &v, nil)
+			if got.Signal.ChannelUsageStatus != tc.wantStatus || got.Signal.Estimated || got.Signal.ChannelUsage != nil || !slices.Contains(codes(got), diagnose.CodeEvidencePartial) || slices.Contains(codes(got), diagnose.CodeBand24) {
+				t.Fatalf("signal=%+v codes=%v", got.Signal, codes(got))
+			}
+		})
+	}
+}

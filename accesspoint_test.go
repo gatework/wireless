@@ -46,3 +46,16 @@ func TestNewRadioPreservesUnknownAndMeasuredZero(t *testing.T) {
 		t.Fatal("legacy measured zero lost")
 	}
 }
+
+func TestRepeatedAPIdentifier(t *testing.T) {
+	t.Parallel()
+	s := new(wireless.Snapshot)
+	s.AccessPoints.Facts = []wireless.AccessPoint{{Name: "a"}, {Name: "b"}}
+	if s.AmbiguousIdentity(wireless.DimensionAccessPoints) {
+		t.Fatal("optional IDs are absent")
+	}
+	s.AccessPoints.Facts[0].ID, s.AccessPoints.Facts[1].ID = 7, 7
+	if !s.AmbiguousIdentity(wireless.DimensionAccessPoints) {
+		t.Fatal("two APs share one identifier")
+	}
+}

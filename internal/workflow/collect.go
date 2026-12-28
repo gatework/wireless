@@ -164,21 +164,9 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 	}
 	// NetOps validates any asserted key before binding an untagged reply.
 	eligible := func(ctx context.Context, d device.Device, c capture.Capture) (map[evidence.Dimension]bool, error) {
-		// A matching cache key identifies the intended controller. An
-		// explicit mismatch on the actual session overrides that key.
-		for _, o := range c.Outputs {
-			if o.Identity == cache.IdentityMismatch {
-				return map[evidence.Dimension]bool{}, ctx.Err()
-			}
-		}
-		decoded, err := r.Vendor.DecodeContext(ctx, c)
+		valid, err := decodedTables(ctx, r.Vendor, c, dims)
 		if err != nil {
 			return nil, err
-		}
-		valid := make(map[evidence.Dimension]bool, len(dims))
-		for _, dim := range dims {
-			status, _, _ := decoded.Observed(dim)
-			valid[dim] = status.Complete()
 		}
 		for _, dim := range policy.Stale(now(), ops.Recorded(r.Vendor, d, c, dims), dims) {
 			delete(valid, dim)
@@ -194,40 +182,15 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 		}
 		return valid, ctx.Err()
 	}
-	onCapture := func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		return r.observeFresh(ctx, d, fresh, dims)
-	}
 	out.Summary = batch.Summary{Schema: batch.SchemaVersion, Requested: len(r.Targets), Counts: map[batch.State]int{}}
 	err := ops.Read(ctx, ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store, Policy: policy,
 		Workers: r.Workers, Timeout: r.Timeout, Now: now, Events: r.Events, Notify: r.Notify, OnPlan: r.OnPlan,
-		Eligible: eligible, OnCapture: onCapture, RequireIdentity: policy.Mode == cache.ModeLive,
+		Eligible: eligible, OnCapture: observeFresh(r.Vendor, r.Sightings, dims), RequireIdentity: policy.Mode == cache.ModeLive,
 	}, func(group ops.Refreshed) error {
 		return out.addCollectedGroup(ctx, r, dims, group)
 	})
 	out.Summary.Interrupted = out.Summary.Interrupted || ctx.Err() != nil
-	return err
-}
-
-// A bounded refresh can omit dimensions that were already fresh. Report
-// incomplete decoding only for commands answered in this attempt.
-func (r CollectRequest) observeFresh(ctx context.Context, d device.Device, fresh capture.Capture, dims []evidence.Dimension) error {
-	snap, err := r.Vendor.DecodeContext(ctx, fresh)
-	if err != nil {
-		return err
-	}
-	err = recordSightings(ctx, d, snap, r.Sightings)
-	for _, dim := range dims {
-		status, _, _ := snap.Observed(dim)
-		if status.Complete() {
-			continue
-		}
-		for _, cmd := range ops.Commands(r.Vendor, d, []evidence.Dimension{dim}) {
-			if _, answered := fresh.Answer(cmd); answered {
-				return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
-			}
-		}
-	}
 	return err
 }
 
@@ -325,20 +288,7 @@ func reconcileDecodedDimensions(receipt *cache.Receipt, decoded map[evidence.Dim
 	}
 }
 
-// sightings returns the hook that records a fresh client listing.
-func sightings(v Vendor, s Sightings) func(context.Context, device.Device, capture.Capture) error {
-	if s == nil {
-		return nil
-	}
-	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snapshot, err := v.DecodeContext(ctx, fresh)
-		if err != nil {
-			return err
-		}
-		return recordSightings(ctx, d, snapshot, s)
-	}
-}
-
+// recordSightings appends only usable rows from this capture.
 func recordSightings(ctx context.Context, d device.Device, snap *wireless.Snapshot, s Sightings) error {
 	if s != nil && snap.Clients.Status.Usable() {
 		obs := roam.Observe(snap)

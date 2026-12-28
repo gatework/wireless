@@ -78,11 +78,13 @@ func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *ro
 	if mismatch {
 		track = nil
 	}
-	s := &subject{index: ix, view: v, track: track}
+	s := &subject{index: ix, track: track}
 	s.snapshot, _ = ix.ClientSnapshot(v.Client)
 	if s.snapshot != nil {
 		s.coverage = s.snapshot.Coverage()
+		v = s.alignedView(v)
 	}
+	s.view = v
 	s.quality = d.quality.Assess(quality.InputOf(v))
 	if track != nil && !track.Insufficient {
 		s.sticky = d.roaming.StickyTrack(ix, v, track)
@@ -112,12 +114,54 @@ func (d *Diagnoser) Client(ix *wireless.Index, v *wireless.ClientView, track *ro
 	return r
 }
 
+// A merged capture can contain several observation windows. Apply the
+// same time check before scoring, roaming analysis and individual findings.
+// Keep client measurements and the caller's unfiltered view intact.
+func (s *subject) alignedView(v *wireless.ClientView) *wireless.ClientView {
+	if v.AdmissionGap != "" {
+		s.missing(v.AdmissionGap)
+	}
+	at := s.snapshot.Clients.ObservedAt
+	if scope := s.snapshot.Station; scope != nil {
+		at = scope.ObservedAt
+	}
+	unverifiedAP := v.AP != nil && !v.AP.Running() ||
+		s.snapshot.AccessPoints.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.AccessPoints.ObservedAt)
+	unverifiedBlock := s.snapshot.Blocked.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.Blocked.ObservedAt)
+	// The two observations can each be near the client while being too far
+	// apart from one another for a radio policy comparison.
+	unverifiedPolicy := v.Config != nil && v.AP != nil && !wireless.SessionTimeVerified(s.snapshot.Configuration.ObservedAt, s.snapshot.AccessPoints.ObservedAt)
+	// Preserve a same-MAC candidate for lookup without using it as proof
+	// of authorization when we do not know the client's authenticator.
+	unverifiedSession := v.Access == wireless.AccessUnknown && len(v.Sessions) > 0
+	if !unverifiedAP && !unverifiedBlock && !unverifiedPolicy && !unverifiedSession {
+		return v
+	}
+	view := *v
+	if unverifiedSession {
+		view.SessionStatus = wireless.SessionUnverified
+	}
+	if unverifiedAP {
+		view.AP, view.Radio = nil, nil
+		s.missing(wireless.DimensionAccessPoints)
+	}
+	if unverifiedPolicy {
+		view.Config = nil
+		s.missing(wireless.DimensionConfiguration)
+	}
+	if unverifiedBlock {
+		view.Blocked = nil
+		s.missing(wireless.DimensionBlocked)
+	}
+	return &view
+}
+
 func (d *Diagnoser) signal(v *wireless.ClientView) Signal {
 	s := Signal{RSSI: v.Client.RSSI, ChannelUsageStatus: "missing"}
 	if v.Radio != nil {
 		s.NoiseFloor, _ = v.Radio.Noise()
 		switch {
-		case v.Radio.StateUnknown:
+		case !v.Radio.OperationalKnown():
 			s.ChannelUsageStatus = "unknown"
 		case !v.Radio.Up:
 			s.ChannelUsageStatus = "down"
@@ -178,7 +222,9 @@ func checkEvidence(_ *Diagnoser, s *subject) []Finding {
 		wireless.DimensionConflicts, wireless.DimensionBlocked, wireless.DimensionBSS,
 	} {
 		if st := s.coverage.Status(dim); st != evidence.StatusComplete && st != evidence.StatusNotRequested {
-			out = append(out, newFinding(LayerControl, LevelInfo, CodeEvidencePartial, dim))
+			finding := newFinding(LayerControl, LevelInfo, CodeEvidencePartial, dim)
+			finding.Dimension = dim
+			out = append(out, finding)
 		}
 	}
 	return out

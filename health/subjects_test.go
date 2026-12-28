@@ -88,3 +88,49 @@ func TestNewRadioCannotResolveWithoutMeasuredUsage(t *testing.T) {
 		t.Fatal("a measured zero was discarded")
 	}
 }
+
+func TestRadioHealthRequiresRunningAPAndOperationalState(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		state     wireless.APState
+		adminOnly bool
+		gap       string
+	}{
+		{name: "idle AP", state: wireless.APIdle, gap: "not_applicable"},
+		{name: "unreported AP state", gap: "not_assessed"},
+		{name: "only administrative state", state: wireless.APRun, adminOnly: true, gap: "not_assessed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := rfSnapshot()
+			for i := range s.AccessPoints.Facts {
+				ap := &s.AccessPoints.Facts[i]
+				ap.State = tc.state
+				for j := range ap.Radios {
+					r := &ap.Radios[j]
+					r.Usage, r.AdministrativeOnly = 99, tc.adminOnly
+				}
+			}
+			ap := &s.AccessPoints.Facts[0]
+			ap.Radios = append(ap.Radios, wireless.Radio{ID: 3, Channel: 36, AdministrativeOnly: tc.adminOnly})
+			got := witnessed(t, s)
+			for _, rule := range []assess.RuleID{health.RuleRadioBusy, health.RuleRadioDown, health.RuleBandImbalance} {
+				if outcome := ruleOutcome(t, got, rule); outcome.Findings != 0 || got.APCoverage(rule, ap) != tc.gap {
+					t.Errorf("%s: findings=%d coverage=%q, want no finding and %q", rule, outcome.Findings, got.APCoverage(rule, ap), tc.gap)
+				}
+			}
+			if !got.Unobserved(health.RuleRadioBusy) || !got.Unobserved(health.RuleCochannel) {
+				t.Error("ineligible radio yielded an evaluated subject")
+			}
+			x := health.NewSubjects(s)
+			checkSubject(t, x, health.RuleRadioBusy, "ap:AP-0/radio:1", false, false)
+			checkSubject(t, x, health.RuleRadioDown, "band:5G", false, false)
+			checkSubject(t, x, health.RuleBandImbalance, "ap:AP-0", false, false)
+			checkSubject(t, x, health.RuleCochannel, "group:G/band:5G", false, false)
+			if !ap.Running() {
+				checkSubject(t, x, health.RulePoorQualityShare, "ap:AP-0", false, false)
+			}
+		})
+	}
+}

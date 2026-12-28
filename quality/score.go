@@ -87,15 +87,20 @@ type Input struct {
 
 // InputOf gathers the input of a client view.
 func InputOf(v *wireless.ClientView) Input {
-	c := v.Client
+	c, r := v.Client, v.Radio
+	// An idle AP may still report its last radio sample. Keep independent
+	// client measurements, but exclude that radio from the score.
+	if v.AP != nil && !v.AP.Running() {
+		r = nil
+	}
 	in := Input{
 		RSSI: c.RSSI, Rate: max(c.RxRate, c.TxRate), Mode: c.Mode,
-		Streams: Streams(c, v.Radio), Clients: v.RadioLoad.Clients,
+		Streams: Streams(c, r), Clients: v.RadioLoad.Clients,
 		Throughput: v.RadioLoad.RxKbps + v.RadioLoad.TxKbps,
 		PowerSave:  strings.EqualFold(c.Extra["SM power save"], "Enabled"),
 	}
 	in.MaxRate = MaxRate(c.Mode, c.Bandwidth, in.Streams)
-	if r := v.Radio; r != nil {
+	if r != nil {
 		in.Usage, in.UsageKnown = r.Usage, r.Measured()
 		in.NoiseFloor, _ = r.Noise()
 	}

@@ -59,6 +59,11 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 			current.extend(e.value)
 		}
 	}
+	// Max and Bound are independent of the number of advertised BSSs.
+	// A transcript containing only those headers cannot prove an empty table.
+	if spec.labels == bssLabels && declared.line == 0 && len(records) == 0 && r.sc.Status(true).Complete() {
+		r.sc.Issue("missing_bss_table", 0)
+	}
 	declared.check(r.sc, len(records))
 	return records
 }

@@ -152,6 +152,9 @@ func (p Params) Sticky(ix *wireless.Index, v *wireless.ClientView) Sticky {
 // seen with a much better signal on another AP is direct evidence that a
 // better AP is within reach.
 func (p Params) StickyTrack(ix *wireless.Index, v *wireless.ClientView, t *Track) Sticky {
+	if v == nil || v.Client == nil {
+		return Sticky{}
+	}
 	var s *wireless.Snapshot
 	if ix != nil {
 		s, _ = ix.ClientSnapshot(v.Client)
@@ -211,10 +214,16 @@ func (p Params) Alternatives(s *wireless.Snapshot, serving *wireless.AccessPoint
 }
 
 func (p Params) sticky(s *wireless.Snapshot, v *wireless.ClientView, t *Track, nearby *Neighbourhood) Sticky {
-	c := v.Client
-	policy := radioPolicy(v)
 	st := Sticky{Threshold: p.StickyRSSI}
-	if policy.AntiStickyRSSI > 0 {
+	if v == nil || v.Client == nil || v.AP == nil || !v.AP.Running() || v.APConflict || v.AP.Name != v.Client.APName {
+		return st
+	}
+	c := v.Client
+	policy, ok := radioPolicy(s, v, nearby)
+	if !ok {
+		return st
+	}
+	if policy.AntiSticky && policy.AntiStickyRSSI > 0 {
 		st.Threshold = policy.AntiStickyRSSI
 	}
 	if c.RSSI <= 0 || c.RSSI >= st.Threshold || c.Online < p.Dwell {
@@ -256,22 +265,42 @@ func (p Params) sticky(s *wireless.Snapshot, v *wireless.ClientView, t *Track, n
 		st.Reasons = append(st.Reasons, ReasonBetterAPSeen)
 		evidence++
 	}
-	if v.Template != nil && !v.Template.BTM {
+	if v.Template != nil && !v.Template.BTM && s != nil && s.Configuration.Status.Complete() {
 		st.Reasons = append(st.Reasons, ReasonSSIDNoBTM)
 	}
-	if v.Config != nil && s != nil && s.Configuration.Status.Complete() && !policy.AntiSticky {
+	if policy.AntiStickyDisabled {
 		st.Reasons = append(st.Reasons, ReasonNoAntiSticky)
 	}
 	st.Confidence = Confidence(min(1+evidence, int(ConfidenceHigh)))
 	return st
 }
 
-// radioPolicy resolves the serving radio's policy, or the zero policy.
-func radioPolicy(v *wireless.ClientView) wireless.RadioPolicy {
-	if v.AP == nil || v.Config == nil {
-		return wireless.RadioPolicy{}
+// A missing declaration permits the operator threshold. Contradictory
+// evidence or an unavailable serving radio cannot establish stickiness.
+func radioPolicy(s *wireless.Snapshot, v *wireless.ClientView, nearby *Neighbourhood) (wireless.RadioPolicy, bool) {
+	var empty wireless.RadioPolicy
+	if s == nil || !s.AccessPoints.Status.Complete() {
+		return empty, false
 	}
-	return v.Config.PolicyForBand(v.AP.Group, v.AP.Model, v.AP.Name, v.Client.RadioID, v.Band())
+	if v.Client.RadioID == 0 && len(v.AP.Radios) == 0 {
+		return empty, true
+	}
+	r, ok := v.AP.Radio(v.Client.RadioID)
+	if !ok || r.ID < 1 || !r.OperationalKnown() || !r.Up {
+		return empty, false
+	}
+	cfg, ok := s.Config()
+	if !ok || !s.Configuration.Status.Complete() {
+		return empty, v.Config == nil && !ok
+	}
+	var index *wireless.RadioPolicies
+	if nearby != nil {
+		index = nearby.policies
+	} else {
+		index = cfg.RadioPoliciesFor(v.AP.Name)
+	}
+	resolved := index.Resolve(v.AP.Group, v.AP.Model, v.AP.Name, r.ID, r.ReportedBand())
+	return resolved.Policy, resolved.Issue == "" || resolved.Issue == "missing_radio_policy"
 }
 
 // areaPattern compiles the configured area pattern; Validate has already

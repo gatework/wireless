@@ -18,7 +18,6 @@ var (
 	promptLine   = regexp.MustCompile(`^(?:<[^<>\[\][:space:][:cntrl:]]+>|\[[^<>\[\][:space:][:cntrl:]]+\])$`)
 	separator    = regexp.MustCompile(`^-{5,}$`)
 	durationPart = regexp.MustCompile(`(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)`)
-	leadingInt   = regexp.MustCompile(`^-?\d+`)
 )
 
 // entryKind classifies one response line.
@@ -168,10 +167,40 @@ func (r *record) akm(key string) string {
 	return strings.ToLower(clean(v))
 }
 
-// num returns the leading integer of a field, or zero.
-func (r *record) num(key string) int {
-	n, _ := number(r.str(key))
+// An identifier cannot carry units. A malformed prefix must not bind a
+// station to the wrong radio, AP or VLAN, even in a partial observation.
+func (r *record) identifier(sc *parse.Scanner, key string, limit int) int {
+	v := r.str(key)
+	if v == "" {
+		return 0
+	}
+	n, ok := parseCount(v)
+	if !ok || n == 0 || n > limit {
+		sc.Issue("invalid_identifier", r.line, evidence.Field{Key: "field", Value: key})
+		return 0
+	}
 	return n
+}
+
+// count accepts whole non-negative counters only. Blank or malformed
+// readings are unavailable, never guessed from a numeric prefix.
+func (r *record) count(key string) int {
+	n, _ := parseCount(r.str(key))
+	return n
+}
+
+// A missing optional BSSID and an explicitly malformed identifier must
+// not establish the same coverage for a station or authentication session.
+func (r *record) servingBSSID(sc *parse.Scanner) wireless.MAC {
+	if r.str("bssid") == "" {
+		return wireless.MAC{}
+	}
+	m := r.mac("bssid")
+	if m.IsZero() || !m.Unicast() {
+		sc.Issue("invalid_bssid", r.line)
+		return wireless.MAC{}
+	}
+	return m
 }
 
 // mac returns a field parsed as a MAC address, or the zero MAC.
@@ -202,20 +231,6 @@ func clean(v string) string {
 		return ""
 	}
 	return v
-}
-
-// number parses the leading integer of text such as "8 dBm", "-97 dBm"
-// or "11(auto)".
-func number(text string) (int, bool) {
-	digits := leadingInt.FindString(strings.TrimSpace(text))
-	if digits == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(digits)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
 }
 
 const (

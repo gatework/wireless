@@ -3,6 +3,7 @@ package quality_test
 import (
 	"testing"
 
+	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/quality"
 )
 
@@ -118,6 +119,24 @@ func TestMaxRate(t *testing.T) {
 	for _, tc := range tests {
 		if got := quality.MaxRate(tc.mode, tc.bw, tc.nss); got != tc.want {
 			t.Errorf("MaxRate(%s,%s,%d) = %v, want %v", tc.mode, tc.bw, tc.nss, got, tc.want)
+		}
+	}
+}
+
+func TestInputOfRejectsRetainedAPReadings(t *testing.T) {
+	t.Parallel()
+	v := &wireless.ClientView{
+		Client: &wireless.Client{RSSI: 36, RxRate: 54},
+		AP:     &wireless.AccessPoint{State: wireless.APRun},
+		Radio:  &wireless.Radio{Up: true, Usage: 99, NoiseFloor: -95},
+	}
+	if in := quality.InputOf(v); !in.UsageKnown || in.NoiseFloor != -95 {
+		t.Fatalf("running AP: %+v", in)
+	}
+	for _, state := range []wireless.APState{wireless.APIdle, ""} {
+		v.AP.State = state
+		if in := quality.InputOf(v); in.UsageKnown || in.NoiseFloor != 0 || in.RSSI != 36 || in.Rate != 54 {
+			t.Fatalf("AP state %q: %+v", state, in)
 		}
 	}
 }

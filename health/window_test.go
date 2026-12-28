@@ -77,6 +77,9 @@ func TestWitnessedTimeWindowsAreRuleLocal(t *testing.T) {
 func TestWitnessedSupplementalTables(t *testing.T) {
 	t.Parallel()
 	s := snapshot()
+	// This test isolates the optional BSS clock from missing configuration.
+	s.Clients.Facts[0].SSID = "Old"
+	s.Clients.Facts[0].AKM = "psk"
 	s.Dot1X = complete[wireless.AuthSession](wireless.DimensionDot1X)
 	s.MAC = complete[wireless.AuthSession](wireless.DimensionMAC)
 	if ruleOutcome(t, witnessed(t, s), health.RuleClientNoSession).State != assess.RuleRan {

@@ -51,7 +51,7 @@ func (w *modelWindow) controller(ctx context.Context, s *wireless.Snapshot) erro
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			counts.countRadio(&ap.Radios[j])
+			counts.countRadio(ap, &ap.Radios[j])
 		}
 	}
 	if counts.UnknownAPs > 0 {
@@ -70,9 +70,9 @@ func (w *modelWindow) controller(ctx context.Context, s *wireless.Snapshot) erro
 	return ctx.Err()
 }
 
-func (c *controllerCounts) countRadio(r *wireless.Radio) {
+func (c *controllerCounts) countRadio(ap *wireless.AccessPoint, r *wireless.Radio) {
 	switch {
-	case r.StateUnknown:
+	case !ap.Running() || !r.OperationalKnown():
 		c.RadiosUnknown++
 	case !r.Up:
 		c.RadiosDown++

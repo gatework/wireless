@@ -217,12 +217,14 @@ func (w *modelWindow) radio(ap *wireless.AccessPoint, r *wireless.Radio) {
 	if !w.filter.radio(r.ID) {
 		return
 	}
-	if r.StateUnknown {
+	known := ap.Running() && r.OperationalKnown()
+	measured := known && r.Measured()
+	if !known {
 		w.gap("radio_state_unknown")
-	} else if r.Up && !r.Measured() {
+	} else if r.Up && !measured {
 		w.gap("usage_unknown")
 	}
-	if minUsage := w.filter.MinUsage; minUsage != nil && (!r.Measured() || r.Usage < *minUsage) {
+	if minUsage := w.filter.MinUsage; minUsage != nil && (!measured || r.Usage < *minUsage) {
 		return
 	}
 	if !w.take() {
@@ -230,10 +232,10 @@ func (w *modelWindow) radio(ap *wireless.AccessPoint, r *wireless.Radio) {
 	}
 	row := w.apRow(ap)
 	row.RadioID, row.Band, row.Channel = r.ID, r.Band().String(), r.Channel
-	if !r.StateUnknown {
+	if known {
 		row.RadioUp = new(r.Up)
 	}
-	if r.Measured() {
+	if measured {
 		row.UsagePercent = new(r.Usage)
 	}
 	w.append(row)

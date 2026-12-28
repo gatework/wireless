@@ -86,7 +86,7 @@ func TestInvalidRadioPolicyLowersCoverage(t *testing.T) {
 	} {
 		s := reply(h3c.CommandConfiguration, prefix+line+"\n#\nreturn", "")
 		cfg, ok := s.Config()
-		if !ok || s.Configuration.Status != evidence.StatusPartial || cfg.StaticBlacklist != nil || cfg.APs["AP1"].Radios[1] != (wireless.RadioPolicy{}) {
+		if !ok || s.Configuration.Status != evidence.StatusPartial || cfg.StaticBlacklist != nil || cfg.APs["AP1"].Radios[1] != (wireless.RadioPolicy{Invalid: true}) {
 			t.Errorf("accepted malformed policy %q", line)
 		}
 		if len(s.Configuration.Issues) == 0 || s.Configuration.Issues[0].Source == nil || s.Configuration.Issues[0].Source.Line != 4 || strings.Contains(jsonText(t, s.Configuration.Issues), line) {
@@ -97,7 +97,7 @@ func TestInvalidRadioPolicyLowersCoverage(t *testing.T) {
 
 func TestRadioPolicyTokenBoundaries(t *testing.T) {
 	t.Parallel()
-	const raw = "#\nwlan ap AP1 model M\n radio 1\n  option client reject enable rssi 20\n  sacp anti-sticky enable rssi 25 interval 5\n  option roam-navigation enable rssi 30 vendor-extension 5\n  max-power 15\n  channel band-width 40\n  channel 36\n  another-vendor-extension value\n  channel auto\n#\nreturn"
+	const raw = "#\nwlan ap AP1 model M\n radio 1\n  option client reject enable rssi 20\n  sacp anti-sticky enable rssi 25 interval 5\n  option roam-navigation enable rssi 30 vendor-extension 5\n  max-power 15\n  channel band-width 40\n  channel 36\n  another-vendor-extension value\n  channel auto-select whitelist 36 40\n#\nreturn"
 	s := reply(h3c.CommandConfiguration, raw, "")
 	cfg, ok := s.Config()
 	want := wireless.RadioPolicy{RejectRSSI: 20, AntiSticky: true, AntiStickyRSSI: 25, AntiStickyInterval: 5, RoamNavigationRSSI: 30, MaxPower: 15, Bandwidth: 40, Channel: 36}

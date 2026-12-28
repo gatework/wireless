@@ -354,4 +354,4 @@ var impactWords = map[string]string{
 const shortInspect = "离线查询授权范围内的固定批次、终端诊断与风险复验"
 const inspectExamples = "  wireless inspect controller list --environment lab --json\n  wireless inspect client diagnose --collection-id ID --target 192.0.2.10 --json\n  wireless inspect risk compare --before W1 --after W2 --json"
 
-var inspectGroups = map[string]string{"controller": "控制器与观测批次", "ap": "无线接入点", "radio": "射频指标", "bss": "无线服务", "client": "终端与接入诊断", "auth": "认证会话", "assessment": "已保存的巡检", "risk": "风险明细与复验"}
+var inspectGroups = map[string]string{"config": "配置发现", "service": "服务模板与广播核对", "controller": "控制器与观测批次", "ap": "无线接入点", "radio": "射频指标", "bss": "无线服务", "client": "终端与接入诊断", "auth": "认证会话", "assessment": "已保存的巡检", "risk": "风险明细与复验"}

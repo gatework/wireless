@@ -47,7 +47,7 @@ func (p *Page[T]) record(s *sweep, dims []evidence.Dimension) {
 
 // A proof must refer to exactly one physical output in the original order.
 func command(m *environment.VerifiedMember, d evidence.Dimension, commands []string, fresh bool) (int, bool) {
-	if len(commands) != 1 || m.Receipt.Identity == cache.IdentityMismatch {
+	if len(commands) != 1 || m.Receipt.IdentityConflict() {
 		return 0, false
 	}
 	index := -1

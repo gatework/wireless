@@ -91,6 +91,9 @@ func TestInspectionContract(t *testing.T) {
 		for k := range strings.FieldsSeq(spec.Required) {
 			args[k] = argsFor[k]
 		}
+		if spec.Name == "service.check" {
+			args["target"] = "0200-5e20-0011"
+		}
 		if _, err := reg.Call(t.Context(), item.ID, args, nil); !errors.Is(err, op.ErrDenied) {
 			t.Fatalf("%s no authorization: %v", item.ID, err)
 		}
@@ -171,7 +174,17 @@ func TestInspectionCLIAndRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(example, "request_id")
-	if !reflect.DeepEqual(got, example) {
+	if *updateConfigExamples {
+		got["request_id"] = "7CGWCYXDDLUWMOZZJG2LQNKV46"
+		b, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile("../docs/inspect-example.json", append(b, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		delete(got, "request_id")
+	} else if !reflect.DeepEqual(got, example) {
 		t.Fatal("published risk example differs from the CLI")
 	}
 	for _, target := range []string{"alice", "192.0.2.0/24", "02:00", "ff:ff:ff:ff:ff:ff"} {
@@ -511,6 +524,9 @@ func TestInspectionNativeArgv(t *testing.T) {
 			args := map[string]any{"environment": "lab", "limit": 1}
 			for key := range strings.FieldsSeq(spec.Required) {
 				args[key] = argsFor[key]
+			}
+			if spec.Name == "service.check" {
+				args["target"] = "0200-5e20-0011"
 			}
 			if spec.Name == "client.list" {
 				args["radio_id"], args["weak"], args["device_key"] = 1, false, req.DeviceKey

@@ -2,6 +2,7 @@ package wireless
 
 import (
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -79,9 +80,13 @@ func (a *AccessPoint) Radio(id int) (*Radio, bool) {
 // original wire semantics of a reported state and usage, including 0%.
 // For partial observations, start with [NewRadio].
 type Radio struct {
-	ID    int  `json:"id"`
-	BSSID MAC  `json:"bssid,omitzero"`
-	Up    bool `json:"up"`
+	// AdminUp is the explicit administrative setting. Some firmware omits
+	// operational state. Keep that distinction even for legacy Up readers.
+	AdminUp            *bool `json:"admin_up,omitempty"`
+	AdministrativeOnly bool  `json:"administrative_only,omitempty"`
+	ID                 int   `json:"id"`
+	BSSID              MAC   `json:"bssid,omitzero"`
+	Up                 bool  `json:"up"`
 	// StateUnknown distinguishes an absent or unfamiliar state from Down.
 	StateUnknown bool `json:"state_unknown,omitempty"`
 	// Type is the PHY and band, for example "802.11ax(5GHz)".
@@ -116,9 +121,15 @@ const (
 	maxNoiseFloor = -60
 )
 
+// OperationalKnown reports whether the controller supplied an explicit
+// operational state. Older reports can contain only an admin switch.
+func (r *Radio) OperationalKnown() bool {
+	return !r.StateUnknown && !r.AdministrativeOnly
+}
+
 // Noise returns the noise floor when it is a plausible measurement.
 func (r *Radio) Noise() (int, bool) {
-	if !r.Up || r.StateUnknown || r.NoiseFloor < minNoiseFloor || r.NoiseFloor > maxNoiseFloor {
+	if !r.Up || !r.OperationalKnown() || r.NoiseFloor < minNoiseFloor || r.NoiseFloor > maxNoiseFloor {
 		return 0, false
 	}
 	return r.NoiseFloor, true
@@ -127,18 +138,25 @@ func (r *Radio) Noise() (int, bool) {
 // Measured reports whether the radio's utilization is a measurement: a
 // radio that is down reports zero usage, which means nothing.
 func (r *Radio) Measured() bool {
-	return !r.StateUnknown && r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100
+	return r.OperationalKnown() && r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100
+}
+
+// FixedBandwidth reports one fixed width in MHz. A list of supported
+// widths is not a measurement of the operating width.
+func (r *Radio) FixedBandwidth() (int, bool) {
+	width := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.Bandwidth)), "mhz"))
+	switch width {
+	case "20", "40", "80", "160", "320":
+		mhz, _ := strconv.Atoi(width)
+		return mhz, true
+	}
+	return 0, false
 }
 
 // Band derives the band from the radio type, falling back to the channel.
 func (r *Radio) Band() Band {
-	switch t := strings.ToLower(r.Type); {
-	case strings.Contains(t, "6ghz"):
-		return Band6G
-	case strings.Contains(t, "5ghz"):
-		return Band5G
-	case strings.Contains(t, "2.4ghz"):
-		return Band2G4
+	if band := r.ReportedBand(); band != BandUnset || strings.Contains(strings.ToLower(r.Type), "ghz") {
+		return band
 	}
 	return BandOfChannel(r.Channel)
 }

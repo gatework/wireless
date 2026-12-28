@@ -342,7 +342,7 @@ func TestOperationalRadioStatePrecedesAdmin(t *testing.T) {
 				}
 			}
 			s := h3c.New(h3c.Options{}).Decode(c)
-			if r := s.AccessPoints.Facts[0].Radios[0]; r.Up != tc.up || r.StateUnknown != tc.unknown || r.Measured() != tc.up {
+			if r := s.AccessPoints.Facts[0].Radios[0]; r.Up != tc.up || r.StateUnknown != tc.unknown || r.OperationalKnown() != (tc.state != "" && !tc.unknown) || r.Measured() || r.AdminUp == nil || !*r.AdminUp {
 				t.Fatalf("operational state: %+v", r)
 			}
 		})

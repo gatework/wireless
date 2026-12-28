@@ -101,7 +101,7 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 	links := in.Model.clients()
 	for i := range links {
 		v := &links[i]
-		if v.AP == nil {
+		if v.AP == nil || !v.AP.Running() {
 			continue
 		}
 		_, grade, cause := in.Model.Quality.Classify(quality.InputOf(v))
@@ -146,50 +146,34 @@ func poorQualityShare(in assess.Input[Controller]) []assess.Finding {
 // cochannel checks channel plans per AP group: on 5 GHz too many radios
 // on one channel; on 2.4 GHz any radio off the non-overlapping 1/6/11.
 func cochannel(in assess.Input[Controller]) []assess.Finding {
-	return append(denseChannels(in), overlappingChannels(in)...)
-}
-
-// runningRadios calls f for every radio that is up on a running AP.
-func runningRadios(s *wireless.Snapshot, f func(ap *wireless.AccessPoint, r *wireless.Radio)) {
-	for i := range s.AccessPoints.Facts {
-		ap := &s.AccessPoints.Facts[i]
-		if !ap.Running() {
-			continue
-		}
-		for j := range ap.Radios {
-			if r := &ap.Radios[j]; r.Up && !r.StateUnknown && r.Channel > 0 {
-				f(ap, r)
-			}
-		}
+	groups, complete := channelSamples(in.Model.Snapshot)
+	if !complete {
+		in.Model.missing(RuleCochannel, wireless.DimensionAccessPoints)
 	}
+	names := sortedKeys(groups)
+	return append(denseChannels(in, names, groups), overlappingChannels(in, names, groups)...)
 }
 
 // denseChannels reports AP groups whose 5 GHz radios crowd one channel.
-func denseChannels(in assess.Input[Controller]) []assess.Finding {
-	channels := map[string]map[int]int{}
-	runningRadios(in.Model.Snapshot, func(ap *wireless.AccessPoint, r *wireless.Radio) {
-		if ap.Group == "" || r.Band() != wireless.Band5G {
-			return
-		}
-		if channels[ap.Group] == nil {
-			channels[ap.Group] = map[int]int{}
-		}
-		channels[ap.Group][r.Channel]++
-	})
+func denseChannels(in assess.Input[Controller], names []string, groups map[string]*radioGroup) []assess.Finding {
 	var out []assess.Finding
-	for _, group := range sortedKeys(channels) {
+	for _, group := range names {
+		if groups[group].incomplete || len(groups[group].channels) == 0 {
+			continue
+		}
 		total, busiest, count := 0, 0, 0
-		for ch, n := range channels[group] {
+		for ch, n := range groups[group].channels {
 			total += n
 			if n > count || n == count && ch < busiest {
 				busiest, count = ch, n
 			}
 		}
-		if total >= in.Params.Integer("min_radios") {
-			in.Model.evaluated(RuleCochannel, in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String()))
+		if total < in.Params.Integer("min_radios") {
+			continue
 		}
-		if total >= in.Params.Integer("min_radios") && float64(count)*100/float64(total) >= in.Params.Number("share_percent") {
-			subject := in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String())
+		subject := in.Model.subject().Child("group", group).Child("band", wireless.Band5G.String())
+		in.Model.evaluated(RuleCochannel, subject)
+		if float64(count)*100/float64(total) >= in.Params.Number("share_percent") {
 			in.Model.measured(RuleCochannel, subject, count, total)
 			out = append(out, assess.Finding{Subject: subject,
 				Actual: fmt.Sprintf(detailChannelShare, busiest, count, total)})
@@ -199,19 +183,21 @@ func denseChannels(in assess.Input[Controller]) []assess.Finding {
 }
 
 // overlappingChannels reports 2.4 GHz radios off channels 1, 6 and 11.
-func overlappingChannels(in assess.Input[Controller]) []assess.Finding {
-	overlap := map[string][]string{}
-	runningRadios(in.Model.Snapshot, func(ap *wireless.AccessPoint, r *wireless.Radio) {
-		if r.Band() == wireless.Band2G4 && r.Channel != 1 && r.Channel != 6 && r.Channel != 11 {
-			overlap[ap.Group] = append(overlap[ap.Group], fmt.Sprintf("%s/ch%d", ap.Name, r.Channel))
-		}
-	})
+func overlappingChannels(in assess.Input[Controller], names []string, groups map[string]*radioGroup) []assess.Finding {
 	var out []assess.Finding
-	for _, g := range sortedKeys(overlap) {
+	for _, g := range names {
+		group := groups[g]
+		if group.overlaps == 0 {
+			continue
+		}
+		examples := make([]string, 0, len(group.examples))
+		for _, v := range group.examples {
+			examples = append(examples, fmt.Sprintf("%s/ch%d", v.ap, v.channel))
+		}
 		subject := in.Model.subject().Child("group", g).Child("band", wireless.Band2G4.String())
-		in.Model.measured(RuleCochannel, subject, len(overlap[g]), 0)
+		in.Model.measured(RuleCochannel, subject, group.overlaps, 0)
 		out = append(out, assess.Finding{Subject: subject,
-			Actual: strconv.Itoa(len(overlap[g])), Detail: fmt.Sprintf(detailOverlap, sample(overlap[g]))})
+			Actual: strconv.Itoa(group.overlaps), Detail: fmt.Sprintf(detailOverlap, sampleTotal(examples, group.overlaps))})
 	}
 	return out
 }
@@ -228,33 +214,18 @@ func sortedKeys[V any](m map[string]V) []string {
 func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 	cfg, _ := in.Model.Snapshot.Config()
 	navigation := cfg != nil && cfg.RRM.BandNavigation
-	type tally struct{ total, low int }
-	per := map[string]*tally{}
-	links := in.Model.clients()
-	for i := range links {
-		v := &links[i]
-		if v.AP == nil {
-			continue
-		}
-		c := v.Client
-		band := v.Band()
-		if band != wireless.Band2G4 && band != wireless.Band5G {
-			continue
-		}
-		t, ok := per[c.APName]
-		if !ok {
-			t = &tally{}
-			per[c.APName] = t
-		}
-		t.total++
-		if band == wireless.Band2G4 {
-			t.low++
-		}
-	}
+	per := clientBands(in.Model.clients())
 	var out []assess.Finding
 	for _, ap := range in.Model.Snapshot.AccessPoints.Facts {
 		t := per[ap.Name]
-		if t == nil || !dualBand(ap) || t.total < in.Params.Integer("min_clients") {
+		if !dualBand(ap) {
+			continue
+		}
+		if t.incomplete {
+			in.Model.missing(RuleBandImbalance, wireless.DimensionClients)
+			continue
+		}
+		if t.total == 0 || t.total < in.Params.Integer("min_clients") {
 			continue
 		}
 		in.Model.evaluated(RuleBandImbalance, in.Model.ap(ap.Name))
@@ -271,13 +242,17 @@ func bandImbalance(in assess.Input[Controller]) []assess.Finding {
 }
 
 func dualBand(ap wireless.AccessPoint) bool {
+	if !ap.Running() {
+		return false
+	}
 	var low, high bool
 	for _, r := range ap.Radios {
-		if r.StateUnknown {
+		if !r.OperationalKnown() {
 			continue
 		}
-		low = low || r.Up && r.Band() == wireless.Band2G4
-		high = high || r.Up && r.Band() == wireless.Band5G
+		band := r.ReportedBand()
+		low = low || r.Up && band == wireless.Band2G4
+		high = high || r.Up && band == wireless.Band5G
 	}
 	return low && high
 }
@@ -288,11 +263,22 @@ func policyConflict(in assess.Input[Controller]) []assess.Finding {
 	if !ok {
 		return nil
 	}
+	index := cfg.RadioPolicies()
 	per := map[roam.PolicyCode][]string{}
 	examples := map[roam.PolicyCode]roam.PolicyIssue{}
 	for i := range in.Model.Snapshot.AccessPoints.Facts {
 		ap := &in.Model.Snapshot.AccessPoints.Facts[i]
-		for _, issue := range roam.CheckPolicy(cfg, ap) {
+		if ap.State == wireless.APIdle {
+			continue
+		}
+		issues, complete := roam.CheckPolicyIndexed(index, ap)
+		if !complete {
+			in.Model.missing(RulePolicyConflict, wireless.DimensionAccessPoints)
+			if d := in.Model.detail(RulePolicyConflict, in.Model.ap(ap.Name)); d != nil {
+				d.policyGap = true
+			}
+		}
+		for _, issue := range issues {
 			// AP identities are unique in a complete table. Multiple
 			// radios of one AP can trigger the same policy consecutively.
 			aps := per[issue.Code]

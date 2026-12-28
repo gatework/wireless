@@ -1,6 +1,6 @@
 # 无线对象查询与 AI 数据字典
 
-[输入与输出 JSON Schema](inspect-schema.json) · [真实 CLI 输出样例（合成数据）](inspect-example.json) · [13 组托管 MCP 请求与响应](inspect-mcp.json) · [Go 类型](../inspect/types.go) · [可运行样例](../inspect/example_test.go) · [三轮复核](inspection-review.md)
+[输入与输出 JSON Schema](inspect-schema.json) · [真实 CLI 输出样例（合成数据）](inspect-example.json) · [18 组托管 MCP 请求与响应](inspect-mcp.json) · [Go 类型](../inspect/types.go) · [可运行样例](../inspect/example_test.go) · [三轮复核](inspection-review.md)
 
 ## 先定位，再核实
 
@@ -37,6 +37,22 @@ netops evidence wireless.risk.compare --environment lab --before "$BEFORE" --aft
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wireless_radio_list","arguments":{"collection_id":"BATCH","limit":10}}}
 ```
 
+### 配置发现与差异
+
+```sh
+wireless inspect config aps --environment lab --collection-id "$BATCH" --device-key "$AC" --json
+wireless inspect ap check --environment lab --collection-id "$BATCH" --device-key "$AC" --json
+wireless inspect config services --environment lab --collection-id "$BATCH" --device-key "$AC" --json
+wireless inspect radio check --environment lab --collection-id "$BATCH" --device-key "$AC" --ap-key "$AP" --radio-id 1 --json
+wireless inspect service check --environment lab --collection-id "$BATCH" --device-key "$AC" --target "$BSSID" --json
+```
+
+五项查询从固定原始输出重解码，不联网。配置值和运行值分别保留。射频带宽按 MHz、功率上限按 dBm、时间间隔按秒。射频字段来源有 `group_band`、`group_model` 和 `ap`。服务 VLAN 来源有 `template`、`group_band`、`group_radio` 和 `ap_radio`。配置链的 `configured` 不表示在线可用。
+
+AP 对账先取配置声明、组成员和运行表的并集，再筛选和分页。两表完整且时间可比时，`presence` 可为 `both`、`configuration_only` 或 `runtime_only`。仅配置中出现表示本次运行清单未观测到，不能推断离线。只有运行表明确报告才显示 `Run` 或 `Idle`。证据不可比时为 `unknown`，独立可信的布尔值仍展示，缺表一侧为 `null`。组或型号未声明时没有期望值，已声明却缺观测时返回缺口。以 `ap_key` 限定单台 AP 后，只有唯一、运行中、无缺口且无差异的匹配才会建议继续核对射频。
+
+逐项核对 `checks[].rule` 与 `verdict`。相符为 `match`，不符为 `mismatch`，条件不适用为 `not_applicable`，证据不足为 `unknown`。后者返回缺口、`partial` 及退出码 1。检查结果完整时即使有差异，命令仍返回 `ok` 和 0。缺口、范围和补证规则见[方法论](assurance-methodology.md)。
+
 ### 操作与字段
 
 操作 ID 均带 `wireless.` 前缀。原生入口把后面的点号换成空格，参数名中的下划线换成连字符。所有操作支持 `limit` 和 `offset`。表中“批次”指 `collection_id`，“设备”指 `device_key`，“AP”指 `ap_key`，“射频”指正整数 `radio_id`。
@@ -49,6 +65,11 @@ netops evidence wireless.risk.compare --environment lab --before "$BEFORE" --aft
 | `ap.get` | 批次、设备、AP | 无 | 同一 AP 投影。查不到时禁止推断 AP 已下线 |
 | `radio.list` | 批次 | 设备、AP、射频 | `Radio` 的 `up`、`band`、`channel`、`bandwidth_mhz`、`usage_percent`、`noise_floor_dbm`，分别为开关、频段、信道编号、MHz、百分比及 dBm |
 | `bss.list` | 批次 | 设备、AP、射频 | `BSS` 的 `bssid` 与 `vlan`，不返回 SSID |
+| `config.aps` | 批次、设备 | 无 | `ConfiguredAP` 返回声明与组成员的并集。`group_key` 是控制器内的组键，`declared` 表示有 AP 自身视图，`local_radio_ids` 只列本机声明的编号 |
+| `ap.check` | 批次、设备 | AP | `APDeployment` 的 `configured`、`observed`、`presence`、`capwap`、两个组键和 `ap.group`、`ap.model` 检查。不返回 AP 名或型号原文 |
+| `config.services` | 批次、设备 | 无 | `ConfiguredService` 的 `object.object_key` 供关联。`facts` 只含启用、VLAN、接入方式、认证链状态与端点计数 |
+| `radio.check` | 批次、设备、AP | 射频 | `CheckedRadio` 包含 `observed`、显式 `admin_up`、`configured.policy`、`configured.sources` 和 `checks` |
+| `service.check` | 批次、设备、完整 BSSID `target` | 无 | `CheckedService` 通过 `service_key` 关联配置行。仅比较 SSID，不导出其内容 |
 | `client.list` | 批次 | 设备、AP、射频、`target`、`weak` | `Client` 的 `ipv4`、`ipv6`、`bssid`、`vlan`、`access`、`signal_above_noise_db`。信号值是相对噪声的 dB。`weak` 仅保留已测且低于 `weak_below_db` 的记录 |
 | `client.associations` | 批次、`target` | 设备 | `Client`，IP 命中时一并给出相同 MAC 的其他候选 |
 | `client.diagnose` | 批次、`target` | 设备 | `Diagnosis` 保留 `association`。`unique_in_scope` 仅在可见范围内成立。`model_id` 标识诊断参数。`findings[]` 的 `layer/level/code` 用于分层呈现，`basis=inferred` 表示推断 |

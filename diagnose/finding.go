@@ -3,6 +3,8 @@ package diagnose
 import (
 	"fmt"
 	"slices"
+
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Level ranks a finding. The zero value is LevelOK.
@@ -74,6 +76,8 @@ type Finding struct {
 	// Code is a stable identifier; Message is its operator-facing text.
 	Code    Code   `json:"code"`
 	Message string `json:"message"`
+	// Dimension identifies a partial observation without parsing rendered text.
+	Dimension evidence.Dimension `json:"-"`
 }
 
 // newFinding renders the message of code with args.

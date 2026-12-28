@@ -76,24 +76,28 @@ func TestPolicyIdentityVersions(t *testing.T) {
 		for _, p := range m.Params {
 			defaults[p.Name()] = p.DefaultValue()
 		}
-		legacy := []any{"wireless/health/v1", m.ID, m.Severity, m.Requires, defaults, false, assess.RulePolicy{}}
+		version := "wireless/health/v2"
+		switch m.ID {
+		case health.RuleClientNoIPv4, health.RuleLegacySecurity, health.RuleSharedKeyOnly, health.RuleRecentConflicts:
+			version = "wireless/health/v1"
+		case health.RuleCochannel, health.RuleBandImbalance:
+			version = "wireless/health/v4"
+		case health.RuleRadioDown, health.RuleRadioBusy, health.RulePoorQualityShare, health.RuleStickyClients, health.RulePolicyConflict, health.RuleClientNoSession:
+			version = "wireless/health/v3"
+		}
+		identity := []any{version, m.ID, m.Severity, m.Requires, defaults, false, assess.RulePolicy{}}
 		switch m.ID {
 		case health.RulePoorQualityShare:
-			legacy = append(legacy, opts.Quality)
+			identity = append(identity, opts.Quality)
 		case health.RuleStickyClients, health.RulePingPong, health.RuleCoverageHole:
-			legacy = append(legacy, opts.Roaming)
+			identity = append(identity, opts.Roaming)
 		}
-		b, err := json.Marshal(legacy)
+		b, err := json.Marshal(identity)
 		if err != nil {
 			t.Fatal(err)
 		}
-		compatible := false
-		switch m.ID {
-		case health.RuleClientNoIPv4, health.RuleLegacySecurity, health.RuleSharedKeyOnly, health.RuleRecentConflicts:
-			compatible = true
-		}
-		if got := in.PolicyID(m.ID); got == "" || (got == string(evidence.DigestOf(b))) != compatible {
-			t.Errorf("unexpected policy version for %s", m.ID)
+		if got := in.PolicyID(m.ID); got != string(evidence.DigestOf(b)) {
+			t.Errorf("unexpected policy version for %s, want %s", m.ID, version)
 		}
 	}
 }

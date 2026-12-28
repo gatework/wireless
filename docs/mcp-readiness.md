@@ -1,8 +1,12 @@
 # 无线 MCP 能力与证据边界
 
-按控制器或站点授权的用户从 `wireless_controller_list` 开始。13 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
+按控制器或站点授权的用户从 `wireless_controller_list` 开始。18 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
 
 定位某个终端可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
+
+## 配置发现与运行核对
+
+参考[最小采集范围与操作边界](assurance-methodology.md)。先从同批次的 `wireless_radio_list` 和 `wireless_bss_list` 取得 AP 键、射频编号及完整 BSSID。单台控制器使用 `wireless_config_aps` 和 `wireless_config_services` 发现配置，用 `wireless_ap_check` 对账登记、运行、分组与型号。只出现在配置里的 AP 不能判定离线。通过 `wireless_radio_check` 和 `wireless_service_check` 定位差异。`status` 只描述证据完整度，逐个读取 `checks[].verdict` 和 `reason`。只读提示词不能依赖补采权限。
 
 ## 常用查询的字段授权
 
@@ -102,11 +106,11 @@ MCP 的 11 个 `*_live` 操作须传非空 `select`，例如 `["id=ac1"]`。终�
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 中的 63 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 62 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
+`operator.OperationsForEnvironment` 中的 68 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 67 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
 
 | 权限 | 操作 |
 | --- | --- |
-| `read`（按设备裁剪） | `controller.list`、`controller.get`、`ap.list`、`ap.get`、`radio.list`、`bss.list`、`client.list`、`client.associations`、`client.diagnose`、`auth.sessions`、`assessment.list`、`risk.list`、`risk.compare` |
+| `read`（按设备裁剪） | `controller.list`、`controller.get`、`ap.list`、`ap.get`、`ap.check`、`radio.list`、`bss.list`、`config.aps`、`config.services`、`radio.check`、`service.check`、`client.list`、`client.associations`、`client.diagnose`、`auth.sessions`、`assessment.list`、`risk.list`、`risk.compare` |
 | `read`（整个环境） | `current`、`collections`、`members`、`model`、`reproject`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
 | `sensitive_read` | `cache.import.preview`、`change.show`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
 | `online_read` | `lookup.live`、`find.live`、`client.live`、`ap.live`、`auth.live`、`block.list.live`、`conflicts.live`、`rf.live`、`roam.live`、`summary.live`、`health.live` |

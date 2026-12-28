@@ -33,6 +33,15 @@ stability:
 		./cmd/wireless ./internal/cli ./internal/bootstrap ./internal/workflow ./adapter/sightings ./adapter/observations
 	$(GO) test -run '^$$' -bench '^Benchmark(Trend48h|StationDay|SQLiteTrend48h)$$' -benchmem -benchtime=1x -cpu=1 -count=1 ./trend ./roam ./adapter/observations
 
-.PHONY: inspect-schema
+.PHONY: assurance inspect-schema inspect-examples
+# Offline ticket replay, contract drift and allocation samples. No private input.
+assurance:
+	$(GO) test -count=1 -shuffle=on . ./inspect ./internal/inspection ./operator ./diagnose ./health ./roam ./vendors/h3c ./internal/workflow
+	$(GO) test -run '^$$' -bench '^Benchmark(RadioPolicyResolution|CompareServiceGroup|DeploymentPage)$$' -benchmem -benchtime=200ms -cpu=1 -count=1 . ./inspect
+
+
+inspect-examples:
+	$(GO) test -run '^Test(ConfigInspection|InspectionCLIAndRegistry)$$' ./operator -args -update-config-examples
+
 inspect-schema:
 	$(GO) test -run '^TestPublishedSchemas$$' ./internal/inspection -args -update-inspect-schemas

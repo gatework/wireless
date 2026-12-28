@@ -9,6 +9,10 @@ var relatedRead = map[string]string{
 	"controller.get":      "ap.list",
 	"ap.list":             "radio.list",
 	"ap.get":              "radio.list",
+	"config.aps":          "ap.check",
+	"ap.check":            "radio.check",
+	"radio.list":          "radio.check",
+	"bss.list":            "service.check",
 	"client.list":         "client.associations",
 	"client.associations": "client.diagnose",
 	"client.diagnose":     "auth.sessions",
@@ -99,6 +103,19 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 			}
 		}
 		return q, q.CollectionID != ""
+	case inspect.ConfiguredAP:
+		q.DeviceKey, q.APKey = v.Object.DeviceKey, v.Object.APKey
+		return q, q.APKey != "" && len(out.gaps) == 0
+	case inspect.APDeployment:
+		q.DeviceKey, q.APKey = v.Object.DeviceKey, v.Object.APKey
+		return q, len(out.gaps) == 0 && canCheckRadio(v)
+	case inspect.Radio:
+		q.DeviceKey, q.APKey, q.RadioID = v.Object.DeviceKey, v.Object.APKey, v.Object.RadioID
+		return q, q.APKey != "" && q.RadioID > 0 && len(out.gaps) == 0
+	case inspect.BSS:
+		q.DeviceKey, q.Target = v.Object.DeviceKey, v.BSSID
+		_, err := inspect.ExactTarget(q.Target, true)
+		return q, err == nil && len(out.gaps) == 0
 	case inspect.AccessPoint:
 		q.DeviceKey, q.APKey = v.Object.DeviceKey, v.Object.APKey
 		return q, q.APKey != ""
@@ -110,4 +127,16 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 		return q, q.APKey != "" && q.DeviceKey != ""
 	}
 	return inspect.Query{}, false
+}
+
+func canCheckRadio(v inspect.APDeployment) bool {
+	if v.Object.APKey == "" || v.Presence != "both" || v.CAPWAP != "Run" {
+		return false
+	}
+	for _, check := range v.Checks {
+		if check.Verdict == "mismatch" {
+			return false
+		}
+	}
+	return true
 }
