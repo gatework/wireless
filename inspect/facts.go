@@ -3,8 +3,6 @@ package inspect
 import (
 	"context"
 	"net/netip"
-	"strconv"
-	"strings"
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
@@ -305,15 +303,27 @@ func (s *sweep) appendSessions(ctx context.Context, p *Page[AuthSession], target
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if p.Scope.Target != "" && !target.MatchMAC(a.MAC) || !p.take() {
+			if p.Scope.Target != "" && !target.MatchMAC(a.MAC) {
 				continue
 			}
 			c, found := byMAC[a.MAC]
-			row := s.session(table.Dimension, a, c, found)
+			// Establish the same verdict on every page, but only build keys
+			// and evidence references for the requested rows.
+			var row AuthSession
+			s.associateSession(table.Dimension, a, c, found, &row)
 			if row.AssociationReason != "" && row.SessionStatus != string(wireless.SessionAbsent) {
 				p.gap(row.AssociationReason)
 			}
-			p.Rows = append(p.Rows, row)
+			if p.take() {
+				row.Object = ObjectRef{Kind: "auth_session", DeviceKey: s.key, APKey: APKey(s.key, a.APName), RadioID: a.RadioID, MAC: a.MAC.String()}
+				row.Authenticator, row.InitialVLAN, row.AuthorizedVLAN = string(a.Kind), positive(a.InitialVLAN), positive(a.AuthorizedVLAN)
+				if !a.OnlineSince.IsZero() {
+					row.OnlineSince = new(a.OnlineSince)
+				}
+				row.ObservedAt = s.refs[table.Dimension].ObservedAt
+				row.EvidenceRefs = s.ids(table.Dimension, clients)
+				p.Rows = append(p.Rows, row)
+			}
 		}
 	}
 	return ctx.Err()
@@ -321,27 +331,19 @@ func (s *sweep) appendSessions(ctx context.Context, p *Page[AuthSession], target
 
 // An old session can still be inspected. It cannot corroborate a different
 // collection time, even if the device clock or reported duration looks right.
-func (s *sweep) session(dim evidence.Dimension, a *wireless.AuthSession, c *wireless.Client, found bool) AuthSession {
+func (s *sweep) associateSession(dim evidence.Dimension, a *wireless.AuthSession, c *wireless.Client, found bool, row *AuthSession) {
 	ref, stations := s.refs[dim], s.refs[clients]
-	row := AuthSession{
-		Object:        ObjectRef{Kind: "auth_session", DeviceKey: s.key, APKey: APKey(s.key, a.APName), RadioID: a.RadioID, MAC: a.MAC.String()},
-		Authenticator: string(a.Kind), InitialVLAN: positive(a.InitialVLAN), AuthorizedVLAN: positive(a.AuthorizedVLAN),
-		SessionStatus: string(wireless.SessionUnverified), ObservedAt: ref.ObservedAt, EvidenceRefs: s.ids(dim),
-	}
-	if !a.OnlineSince.IsZero() {
-		row.OnlineSince = new(a.OnlineSince)
-	}
+	row.SessionStatus = string(wireless.SessionUnverified)
 	if !s.verified(clients) {
 		row.AssociationReason = "client_evidence_unavailable"
 		if found && c == nil {
 			row.SessionStatus, row.AssociationReason = string(wireless.SessionAmbiguous), "ambiguous_association"
 		}
-		return row
+		return
 	}
-	row.EvidenceRefs = append(row.EvidenceRefs, stations.ID)
 	if stations.Source != cache.SourceCollected || ref.Source != cache.SourceCollected || stations.ObservedAt.IsZero() || ref.ObservedAt.IsZero() {
 		row.AssociationReason = "unverified_source"
-		return row
+		return
 	}
 	aligned := wireless.SessionTimeVerified(stations.ObservedAt, ref.ObservedAt)
 	row.AssociationTimeVerified = &aligned
@@ -362,7 +364,6 @@ func (s *sweep) session(dim evidence.Dimension, a *wireless.AuthSession, c *wire
 			row.AssociationReason = "association_conflict"
 		}
 	}
-	return row
 }
 
 func radioRow(s *sweep, key string, running bool, v wireless.Radio) Radio {
@@ -380,9 +381,8 @@ func radioRow(s *sweep, key string, running bool, v wireless.Radio) Radio {
 	if n, ok := v.Noise(); ok {
 		row.Noise = &n
 	}
-	if mhz, ok := strings.CutSuffix(strings.ToLower(v.Bandwidth), "mhz"); ok {
-		n, _ := strconv.Atoi(strings.TrimSpace(mhz))
-		row.Bandwidth = positive(n)
+	if mhz, ok := v.FixedBandwidth(); ok {
+		row.Bandwidth = new(mhz)
 	}
 	return row
 }

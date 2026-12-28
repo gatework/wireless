@@ -2,6 +2,7 @@ package h3c
 
 import (
 	"context"
+	"math"
 	"net/netip"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func (v *Vendor) clientListing(ctx context.Context, c capture.Capture) (evidence
 	obs.Sources = append(obs.Sources, radio.Sources...)
 	obs.Issues = append(obs.Issues, radio.Issues...)
 	scope.Peers = radio.Status
-	if !radio.Status.Complete() || !sameRadio(client, radio.Facts) {
+	if !radio.Status.Complete() || !wireless.SessionTimeVerified(obs.ObservedAt, radio.ObservedAt) || !sameRadio(client, radio.Facts) {
 		if radio.Status.Complete() {
 			scope.Peers = evidence.StatusPartial
 		}
@@ -123,25 +124,27 @@ func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 	if mac.IsZero() || !mac.Unicast() {
 		return wireless.Client{}, false
 	}
+	channel, _ := radioChannel(r.str("channel"))
+	rssi, _ := parseCount(radioValue(r.str("rssi"), "dB"))
 	c := wireless.Client{
 		MAC:        mac,
 		Username:   r.str("username"),
-		APID:       r.num("ap_id"),
+		APID:       r.identifier(sc, "ap_id", math.MaxInt32),
 		APName:     r.str("ap_name"),
-		RadioID:    r.num("radio"),
-		Channel:    r.num("channel"),
+		RadioID:    r.identifier(sc, "radio", math.MaxInt32),
+		Channel:    channel,
 		SSID:       r.str("ssid"),
-		BSSID:      r.mac("bssid"),
-		VLAN:       r.num("vlan"),
+		BSSID:      r.servingBSSID(sc),
+		VLAN:       r.identifier(sc, "vlan", 4094),
 		Mode:       r.str("mode"),
 		Bandwidth:  r.str("bandwidth"),
-		RSSI:       r.num("rssi"),
+		RSSI:       rssi,
 		AKM:        r.akm("akm"),
 		UserAuth:   r.lower("user_auth"),
 		Cipher:     r.lower("cipher"),
 		Security:   r.str("security"),
 		Roam:       r.str("roam"),
-		SleepCount: r.num("sleep"),
+		SleepCount: r.count("sleep"),
 		Extra:      r.extras(),
 	}
 	c.IPv4, c.IPv4State = r.ipv4.parse(sc, r, "ipv4", 32)
@@ -196,11 +199,11 @@ func session(kind wireless.AuthKind, r *record, loc *time.Location, sc *parse.Sc
 		Domain:         r.str("domain"),
 		Method:         r.str("method"),
 		APName:         r.str("ap_name"),
-		RadioID:        r.num("radio"),
+		RadioID:        r.identifier(sc, "radio", math.MaxInt32),
 		SSID:           r.str("ssid"),
-		BSSID:          r.mac("bssid"),
-		InitialVLAN:    r.num("initial_vlan"),
-		AuthorizedVLAN: r.num("auth_vlan"),
+		BSSID:          r.servingBSSID(sc),
+		InitialVLAN:    r.identifier(sc, "initial_vlan", 4094),
+		AuthorizedVLAN: r.identifier(sc, "auth_vlan", 4094),
 		ACL:            r.str("acl"),
 		UserProfile:    r.str("profile"),
 		Extra:          r.extras(),
@@ -223,12 +226,9 @@ func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wirele
 		if reply.cancelled(ctx) {
 			break
 		}
-		// Unlike signal levels, these identifiers never carry units. A
-		// numeric prefix alone cannot establish a radio or VLAN binding.
-		radio, _ := parseCount(r.str("radio"))
 		b := wireless.BSS{
 			APName:   r.str("ap_name"),
-			RadioID:  radio,
+			RadioID:  r.identifier(reply.sc, "radio", math.MaxInt32),
 			BSSID:    r.mac("bssid"),
 			Template: r.str("template"),
 			SSID:     r.str("ssid"),
@@ -247,6 +247,11 @@ func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wirele
 			}
 		}
 		out = append(out, b)
+	}
+	snapshot := wireless.Snapshot{}
+	snapshot.BSS.Facts = out
+	if snapshot.AmbiguousIdentity(wireless.DimensionBSS) {
+		reply.sc.Issue("ambiguous_identity", 0)
 	}
 	return observe(wireless.DimensionBSS, reply, out)
 }

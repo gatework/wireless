@@ -58,15 +58,7 @@ func configuredAPs(ctx context.Context, p *Page[ConfiguredAP], s *sweep) error {
 		p.gap("configuration_missing")
 		return ctx.Err()
 	}
-	names := make(map[string]struct{}, len(cfg.APs))
-	for name := range cfg.APs {
-		names[name] = struct{}{}
-	}
-	for _, group := range cfg.Groups {
-		for _, name := range group.APs {
-			names[name] = struct{}{}
-		}
-	}
+	names := deploymentEntries(cfg, nil)
 	index := cfg.RadioPolicies()
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		if err := ctx.Err(); err != nil {

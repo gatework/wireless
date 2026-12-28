@@ -224,10 +224,15 @@ func (s *sweep) diagnoseStation(p *Page[Diagnosis], row *Diagnosis, d *diagnose.
 	case v.Access == wireless.AccessUnknown:
 		p.gap("authenticator_unknown")
 	}
-	row.MissingEvidence = slices.Clone(p.Gaps)
+	if v.AdmissionGap != "" {
+		p.gap("admission_unverified_" + string(v.AdmissionGap))
+	}
 	report := d.Client(ix, v, nil)
 	for _, f := range report.Findings {
 		symptom := s.symptom(v, &report, f)
+		for _, gap := range symptom.MissingEvidence {
+			p.gap(gap)
+		}
 		row.Findings = append(row.Findings, symptom)
 		for _, id := range symptom.EvidenceRefs {
 			if !slices.Contains(row.EvidenceRefs, id) {
@@ -235,6 +240,7 @@ func (s *sweep) diagnoseStation(p *Page[Diagnosis], row *Diagnosis, d *diagnose.
 			}
 		}
 	}
+	row.MissingEvidence = slices.Clone(p.Gaps)
 }
 
 // A reason must come from a diagnostic code or the quality model, never
@@ -295,8 +301,30 @@ func (s *sweep) symptom(v *wireless.ClientView, report *diagnose.Report, f diagn
 	case diagnose.CodeRoam, diagnose.CodeRandomizedMAC, diagnose.CodeLegacyPHY,
 		diagnose.CodeNoIPv4, diagnose.CodeLinkLocal, diagnose.CodeDuplicateIP:
 		// These observations are fully described by the station table.
+	case diagnose.CodeEvidencePartial:
+		out.SuggestedOperation = "wireless.controller.get"
+		switch f.Dimension {
+		case aps:
+			out.SuggestedOperation = "wireless.ap.check"
+		case configDim:
+			out.SuggestedOperation = "wireless.config.services"
+		case wireless.DimensionBSS:
+			out.SuggestedOperation = "wireless.bss.list"
+		case wireless.DimensionDot1X, wireless.DimensionMAC:
+			out.SuggestedOperation = "wireless.auth.sessions"
+		}
+		if f.Dimension != "" && f.Dimension == v.AdmissionGap {
+			out.MissingEvidence = append(out.MissingEvidence, "admission_unverified_"+string(f.Dimension))
+		} else if f.Dimension != "" {
+			out.MissingEvidence = append(out.MissingEvidence, "incomplete_"+string(f.Dimension))
+		} else {
+			out.MissingEvidence = append(out.MissingEvidence, "additional_evidence_unavailable")
+		}
+		if f.Dimension != clients && s.verified(f.Dimension) {
+			out.EvidenceRefs = append(out.EvidenceRefs, s.refs[f.Dimension].ID)
+		}
 	case diagnose.CodeElsewhere, diagnose.CodePingPong, diagnose.CodeRoamHistory,
-		diagnose.CodeTrackSparse, diagnose.CodeEvidencePartial:
+		diagnose.CodeTrackSparse:
 		// No cross-controller inference or history is requested in this view.
 		out.MissingEvidence = append(out.MissingEvidence, "additional_evidence_unavailable")
 	}
@@ -356,7 +384,8 @@ func (s *sweep) discardIncomplete() {
 		v.Configuration = evidence.NotRequested[wireless.Configuration](wireless.DimensionConfiguration)
 	}
 	if !s.verified(wireless.DimensionBSS) {
-		v.BSS = evidence.NotRequested[wireless.BSS](wireless.DimensionBSS)
+		// A failed BSSID lookup cannot be retried as a name-only SSID join.
+		v.BSS = evidence.Observation[wireless.BSS]{Dimension: wireless.DimensionBSS, Status: s.refs[wireless.DimensionBSS].Status}
 	}
 	if !s.verified(wireless.DimensionMAC) {
 		v.MAC = evidence.NotRequested[wireless.AuthSession](wireless.DimensionMAC)

@@ -1,4 +1,953 @@
 {
+  "wireless.ap.check": {
+    "description": "对账同一控制器的 AP 配置与运行清单，按 AP 键核对登记、CAPWAP 状态、分组和型号。仅配置中出现不等于离线。",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ap_key": {
+          "description": "ap.list 返回的 AP 键",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "collection_id": {
+          "description": "固定采集批次 ID",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "device_key": {
+          "description": "controller.list 返回的设备键",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "environment": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "每页 1 至 100 条",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "使用上一页 next_offset",
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection_id",
+        "device_key"
+      ],
+      "type": "object"
+    },
+    "managedInputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ap_key": {
+          "description": "ap.list 返回的 AP 键",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "collection_id": {
+          "description": "固定采集批次 ID",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "device_key": {
+          "description": "controller.list 返回的设备键",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "每页 1 至 100 条",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "使用上一页 next_offset",
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection_id",
+        "device_key"
+      ],
+      "type": "object"
+    },
+    "managedOutputSchema": {
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_actions": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "offset"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.ap.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "radio_id": {
+                        "description": "射频编号",
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "ap_key"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.radio.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "operation": {
+          "const": "wireless.ap.check",
+          "type": "string"
+        },
+        "request_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "gaps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "next_offset": {
+                  "type": "integer"
+                },
+                "observations": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "collection_id": {
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "type": "string"
+                      },
+                      "dimension": {
+                        "type": "string"
+                      },
+                      "identity": {
+                        "type": "string"
+                      },
+                      "observation_id": {
+                        "type": "string"
+                      },
+                      "observed_at": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "dimension",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "offset": {
+                  "type": "integer"
+                },
+                "rows": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "capwap": {
+                        "type": "string"
+                      },
+                      "checks": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "rule": {
+                              "type": "string"
+                            },
+                            "verdict": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "rule",
+                            "verdict"
+                          ],
+                          "type": "object"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
+                      "configured": {
+                        "type": [
+                          "null",
+                          "boolean"
+                        ]
+                      },
+                      "configured_group_key": {
+                        "type": "string"
+                      },
+                      "evidence_refs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
+                      "object": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "ap_key": {
+                            "type": "string"
+                          },
+                          "device_key": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "mac": {
+                            "type": "string"
+                          },
+                          "object_key": {
+                            "type": "string"
+                          },
+                          "radio_id": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "device_key"
+                        ],
+                        "type": "object"
+                      },
+                      "observed": {
+                        "type": [
+                          "null",
+                          "boolean"
+                        ]
+                      },
+                      "observed_group_key": {
+                        "type": "string"
+                      },
+                      "presence": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "object",
+                      "configured",
+                      "observed",
+                      "presence",
+                      "checks",
+                      "evidence_refs"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "scope": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "after": {
+                      "type": "string"
+                    },
+                    "ap_key": {
+                      "type": "string"
+                    },
+                    "authorized_only": {
+                      "type": "boolean"
+                    },
+                    "before": {
+                      "type": "string"
+                    },
+                    "collection_id": {
+                      "type": "string"
+                    },
+                    "device_key": {
+                      "type": "string"
+                    },
+                    "devices": {
+                      "type": "integer"
+                    },
+                    "environment": {
+                      "type": "string"
+                    },
+                    "radio_id": {
+                      "type": "integer"
+                    },
+                    "rule": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "weak_below_db": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "environment",
+                    "devices",
+                    "authorized_only"
+                  ],
+                  "type": "object"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "scope",
+                "rows",
+                "total",
+                "offset",
+                "limit",
+                "observations",
+                "gaps"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_version": {
+          "const": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "const": "gatework.operation.v2",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "invalid",
+            "denied",
+            "findings",
+            "needs_review",
+            "requires_operator",
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "operation",
+        "request_id",
+        "result_version",
+        "status",
+        "result",
+        "evidence",
+        "issues",
+        "next_actions"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_actions": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "environment",
+                      "offset"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.ap.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "radio_id": {
+                        "description": "射频编号",
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "ap_key",
+                      "environment"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.radio.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "operation": {
+          "const": "wireless.ap.check",
+          "type": "string"
+        },
+        "request_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "gaps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "next_offset": {
+                  "type": "integer"
+                },
+                "observations": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "collection_id": {
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "type": "string"
+                      },
+                      "dimension": {
+                        "type": "string"
+                      },
+                      "identity": {
+                        "type": "string"
+                      },
+                      "observation_id": {
+                        "type": "string"
+                      },
+                      "observed_at": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "dimension",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "offset": {
+                  "type": "integer"
+                },
+                "rows": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "capwap": {
+                        "type": "string"
+                      },
+                      "checks": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "rule": {
+                              "type": "string"
+                            },
+                            "verdict": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "rule",
+                            "verdict"
+                          ],
+                          "type": "object"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
+                      "configured": {
+                        "type": [
+                          "null",
+                          "boolean"
+                        ]
+                      },
+                      "configured_group_key": {
+                        "type": "string"
+                      },
+                      "evidence_refs": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
+                      "object": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "ap_key": {
+                            "type": "string"
+                          },
+                          "device_key": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "mac": {
+                            "type": "string"
+                          },
+                          "object_key": {
+                            "type": "string"
+                          },
+                          "radio_id": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "device_key"
+                        ],
+                        "type": "object"
+                      },
+                      "observed": {
+                        "type": [
+                          "null",
+                          "boolean"
+                        ]
+                      },
+                      "observed_group_key": {
+                        "type": "string"
+                      },
+                      "presence": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "object",
+                      "configured",
+                      "observed",
+                      "presence",
+                      "checks",
+                      "evidence_refs"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "scope": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "after": {
+                      "type": "string"
+                    },
+                    "ap_key": {
+                      "type": "string"
+                    },
+                    "authorized_only": {
+                      "type": "boolean"
+                    },
+                    "before": {
+                      "type": "string"
+                    },
+                    "collection_id": {
+                      "type": "string"
+                    },
+                    "device_key": {
+                      "type": "string"
+                    },
+                    "devices": {
+                      "type": "integer"
+                    },
+                    "environment": {
+                      "type": "string"
+                    },
+                    "radio_id": {
+                      "type": "integer"
+                    },
+                    "rule": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "weak_below_db": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "environment",
+                    "devices",
+                    "authorized_only"
+                  ],
+                  "type": "object"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "scope",
+                "rows",
+                "total",
+                "offset",
+                "limit",
+                "observations",
+                "gaps"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_version": {
+          "const": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "const": "gatework.operation.v2",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "invalid",
+            "denied",
+            "findings",
+            "needs_review",
+            "requires_operator",
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "operation",
+        "request_id",
+        "result_version",
+        "status",
+        "result",
+        "evidence",
+        "issues",
+        "next_actions"
+      ],
+      "type": "object"
+    }
+  },
   "wireless.ap.get": {
     "description": "按设备键和 AP 键核对单台 AP 及其终端统计。",
     "inputSchema": {
@@ -7049,6 +7998,58 @@
                   "arguments": {
                     "additionalProperties": false,
                     "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.ap.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
                       "collection_id": {
                         "description": "固定采集批次 ID",
                         "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
@@ -7374,6 +8375,63 @@
         "next_actions": {
           "items": {
             "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ap_key": {
+                        "description": "ap.list 返回的 AP 键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "collection_id": {
+                        "description": "固定采集批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "environment"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.ap.check",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
               {
                 "additionalProperties": false,
                 "properties": {

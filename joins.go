@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // snapshotJoins stores row numbers rather than copies of the potentially
@@ -63,21 +65,64 @@ func buildJoins(s *Snapshot) snapshotJoins {
 	return j
 }
 
-func (j snapshotJoins) template(cfg *Configuration, c *Client) (ServiceTemplate, bool) {
+// A template can refine partial client telemetry, but must not change the
+// authenticator of an observed association. A non-empty BSSID takes precedence
+// over SSID matching whenever the BSS table was requested.
+func (j snapshotJoins) admission(s *Snapshot, v *ClientView) {
+	if s.Configuration.Status == evidence.StatusNotRequested {
+		return
+	}
+	v.AdmissionGap = DimensionConfiguration
+	cfg, ok := s.Config()
+	c := v.Client
+	at, complete := s.associationEvidence(c)
+	if !ok || !s.Configuration.Status.Complete() || !complete || !SessionTimeVerified(at, s.Configuration.ObservedAt) {
+		return
+	}
+	v.Config = cfg
 	name := j.templates[c.SSID]
-	if b, found := j.bss[c.BSSID]; found {
-		if b == nil || different(b.APName, c.APName) || different(b.RadioID, c.RadioID) || different(b.SSID, c.SSID) {
-			return ServiceTemplate{}, false
+	var b *BSS
+	if !c.BSSID.IsZero() && s.BSS.Status != evidence.StatusNotRequested {
+		v.AdmissionGap = DimensionBSS
+		b = j.bss[c.BSSID]
+		if !s.BSS.Status.Complete() || !SessionTimeVerified(at, s.BSS.ObservedAt) ||
+			!SessionTimeVerified(s.BSS.ObservedAt, s.Configuration.ObservedAt) ||
+			b == nil || !b.BSSID.Unicast() || different(b.APName, c.APName) ||
+			different(b.RadioID, c.RadioID) || different(b.SSID, c.SSID) || b.Template == "" {
+			return
 		}
-		if b.Template != "" {
-			name = b.Template
-		}
+		name = b.Template
 	}
+	v.AdmissionGap = DimensionConfiguration
 	t, ok := cfg.Templates[name]
-	if name == "" || !ok || !t.Enabled || different(t.SSID, c.SSID) {
-		return ServiceTemplate{}, false
+	if !ok || name == "" || t.Name != name || !t.Enabled || t.Disabled || different(t.SSID, c.SSID) || !compatibleAccess(t, c.AKM, c.UserAuth) {
+		return
 	}
-	return t, true
+	if b != nil && (different(b.SSID, t.SSID) || !compatibleAccess(t, b.AKM, b.UserAuth)) {
+		return
+	}
+	v.Template = &t
+	v.AdmissionGap = ""
+	if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen {
+		if a := t.Access(); a != AccessUnknown {
+			v.Access = a
+		}
+	}
+}
+
+func compatibleAccess(t ServiceTemplate, akm, auth string) bool {
+	key, mode := normalizeAKM(akm), normalizeUserAuth(auth)
+	if akm != "" && key == "" || auth != "" && mode == "" || different(normalizeAKM(t.AKM), key) || different(normalizeUserAuth(t.ClientSecurity), mode) {
+		return false
+	}
+	configured, observed := t.Access(), classifyAccess(key, mode, false)
+	if observed == AccessUnknown || configured == AccessUnknown || configured == observed {
+		return true
+	}
+	// The controller reports MAC before it discloses the link security or
+	// a portal redirect. Those refinements do not select another authenticator.
+	return observed == AccessMAC && (configured == AccessPSKMAC || configured == AccessMACPortal) ||
+		observed == AccessOpen && configured == AccessPortal
 }
 
 func (j snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
@@ -322,6 +367,26 @@ func (v *ClientView) matchingSessions() iter.Seq[*AuthSession] {
 	}
 }
 
+// Peer collection can fail even when a targeted association was verified.
+func (s *Snapshot) associationEvidence(c *Client) (time.Time, bool) {
+	if scope := s.Station; scope != nil {
+		return scope.ObservedAt, scope.MAC == c.MAC && scope.Association.Complete()
+	}
+	return s.Clients.ObservedAt, s.Clients.Status.Complete()
+}
+
+// A template used to infer the authenticator must also be close to the
+// authentication table itself. A direct association does not rely on it.
+func (v *ClientView) inferredAt(s *Snapshot, at time.Time) bool {
+	if _, direct := v.Client.Access().Authenticator(); direct || v.Template == nil {
+		return true
+	}
+	if !SessionTimeVerified(s.Configuration.ObservedAt, at) {
+		return false
+	}
+	return v.Client.BSSID.IsZero() || s.BSS.Status == evidence.StatusNotRequested || SessionTimeVerified(s.BSS.ObservedAt, at)
+}
+
 func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 	a, status := v.Authorization()
 	kind, required := v.Access.Authenticator()
@@ -334,11 +399,11 @@ func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 	if kind == AuthMAC {
 		table = s.MAC
 	}
-	at, complete := s.Clients.ObservedAt, s.Clients.Status.Complete()
-	if scope := s.Station; scope != nil {
-		at, complete = scope.ObservedAt, scope.MAC == v.Client.MAC && scope.Association.Complete()
+	at, complete := s.associationEvidence(v.Client)
+	if a != nil && !a.ObservedAt.IsZero() && (!SessionTimeVerified(at, a.ObservedAt) || !SessionTimeVerified(table.ObservedAt, a.ObservedAt) || !v.inferredAt(s, a.ObservedAt)) {
+		return SessionUnverified
 	}
-	if !table.Status.Complete() || !complete || !SessionTimeVerified(at, table.ObservedAt) {
+	if !kind.Valid() || !table.Status.Complete() || !complete || !SessionTimeVerified(at, table.ObservedAt) || !v.inferredAt(s, table.ObservedAt) {
 		return SessionUnverified
 	}
 	if status == SessionConflict && required {
@@ -347,7 +412,12 @@ func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 				return SessionConflict
 			}
 		}
-		return SessionAbsent
+		status = SessionAbsent
+	}
+	// A contradictory admission path cannot prove an expected session
+	// is absent. A directly observed matching session remains usable.
+	if status == SessionAbsent && required && v.AdmissionGap != "" {
+		return SessionUnverified
 	}
 	return status
 }

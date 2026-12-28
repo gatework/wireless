@@ -22,7 +22,7 @@ import (
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
-var updateConfigExamples = flag.Bool("update-config-examples", false, "refresh four synthetic configuration examples")
+var updateConfigExamples = flag.Bool("update-config-examples", false, "refresh synthetic configuration examples")
 
 const configOverrides = `wlan ap-group default-group
  ap AP-1F-01
@@ -70,7 +70,7 @@ func configInspection(t *testing.T, skew time.Duration) (map[string]map[string]a
 	ctx := (op.Operation{}).WithDeviceAuthorization(t.Context(), func(module string, d device.Device) bool { return module == "wireless" && d.ID == "ac1" })
 	docs := map[string]map[string]any{}
 	pairs := map[string]any{}
-	for _, name := range []string{"config.aps", "config.services", "radio.check", "service.check", "radio.list", "bss.list"} {
+	for _, name := range []string{"config.aps", "config.services", "ap.check", "radio.check", "service.check", "radio.list", "bss.list"} {
 		args := map[string]any{"collection_id": batch.ID, "device_key": req.DeviceKey}
 		switch name {
 		case "radio.check", "radio.list", "bss.list":
@@ -79,6 +79,20 @@ func configInspection(t *testing.T, skew time.Duration) (map[string]map[string]a
 			args["target"] = "02:00:5e:20:00:11"
 		}
 		doc := callRead(ctx, t, reg, name, args)
+		if name == "ap.check" {
+			one := maps.Clone(args)
+			one["ap_key"] = APKey(req.DeviceKey, "AP-1F-01")
+			action := callRead(ctx, t, reg, name, one)["next_actions"].([]inspect.NextAction)
+			if skew == 0 {
+				if len(action) != 1 || action[0].Operation != "wireless.radio.check" ||
+					action[0].Arguments.CollectionID != batch.ID || action[0].Arguments.DeviceKey != req.DeviceKey ||
+					action[0].Arguments.APKey != one["ap_key"] {
+					t.Fatalf("lost scoped radio follow-up %v", action)
+				}
+			} else if len(action) != 0 {
+				t.Fatalf("stale AP match suggested %v", action)
+			}
+		}
 		docs[name] = doc
 		encoded, err := json.Marshal(doc)
 		if err != nil {
@@ -105,6 +119,10 @@ func TestConfigInspection(t *testing.T) {
 	aps := docs["config.aps"]["result"].(inspect.Page[inspect.ConfiguredAP])
 	if aps.Total != 2 || !aps.Rows[0].Declared || aps.Rows[1].Declared || aps.Rows[0].GroupKey == "" || aps.Rows[0].GroupKey != aps.Rows[1].GroupKey {
 		t.Fatal(aps)
+	}
+	deployed := docs["ap.check"]["result"].(inspect.Page[inspect.APDeployment])
+	if deployed.Total != 2 || deployed.Rows[0].Presence != "both" || deployed.Rows[0].CAPWAP != "Run" || deployed.Rows[0].Object.APKey != aps.Rows[0].Object.APKey || deployed.Rows[1].CAPWAP != "Idle" {
+		t.Fatal(deployed)
 	}
 	services := docs["config.services"]["result"].(inspect.Page[inspect.ConfiguredService])
 	if services.Total != 3 || services.Rows[0].Facts.AuthStatus != "configured" {
@@ -174,6 +192,10 @@ func checkConfigExamples(t *testing.T, pairs map[string]any) {
 
 func TestConfigInspectionSkew(t *testing.T) {
 	docs, _ := configInspection(t, time.Hour)
+	ap := docs["ap.check"]["result"].(inspect.Page[inspect.APDeployment]).Rows[0]
+	if docs["ap.check"]["status"] != "partial" || ap.Presence != "unknown" || ap.CAPWAP != "Run" || ap.Checks[0].Verdict != "unknown" {
+		t.Fatal(ap)
+	}
 	rd := docs["radio.check"]["result"].(inspect.Page[inspect.CheckedRadio]).Rows[0]
 	bss := docs["service.check"]["result"].(inspect.Page[inspect.CheckedService]).Rows[0]
 	if docs["radio.check"]["status"] != "partial" || rd.Observed.Channel == nil || rd.Checks[1].Verdict != "unknown" || len(rd.EvidenceRefs) != 1 || rd.Configured.Issue != "observation_time_mismatch" {

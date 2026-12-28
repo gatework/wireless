@@ -1,10 +1,6 @@
 package roam
 
-import (
-	"strings"
-
-	"github.com/gatework/wireless"
-)
+import "github.com/gatework/wireless"
 
 // PolicyCode identifies a radio configuration that works against roaming.
 type PolicyCode string
@@ -78,8 +74,8 @@ func CheckPolicyIndexed(index *wireless.RadioPolicies, ap *wireless.AccessPoint)
 			if r.MaxPower <= 0 {
 				complete = false
 			}
-			width := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(r.Bandwidth), "mhz"))
-			if width == "40" || p.Bandwidth == 40 {
+			width, _ := r.FixedBandwidth()
+			if width == 40 || p.Bandwidth == 40 {
 				out = append(out, PolicyIssue{Code: PolicyWide24, AP: ap.Name, RadioID: r.ID})
 			}
 		case wireless.Band5G:

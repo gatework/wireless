@@ -76,7 +76,7 @@ func AppliesToAP(id assess.RuleID) bool {
 // selected AP supplied the necessary evidence, including every eligible radio.
 func (r ControllerReport) APCoverage(id assess.RuleID, ap *wireless.AccessPoint) string {
 	o := r.observed[id]
-	if o == nil || ap == nil {
+	if o == nil || ap == nil || o.timeMismatch {
 		return "not_assessed"
 	}
 	subject := assess.NewSubject("controller", r.Controller.Label()).Child("ap", ap.Name)
@@ -97,7 +97,9 @@ func (r ControllerReport) APCoverage(id assess.RuleID, ap *wireless.AccessPoint)
 			return "not_applicable"
 		}
 		if !dualBand(*ap) {
-			if !ap.Running() || len(ap.Radios) == 0 || slices.ContainsFunc(ap.Radios, func(v wireless.Radio) bool { return !v.OperationalKnown() }) {
+			if !ap.Running() || len(ap.Radios) == 0 || slices.ContainsFunc(ap.Radios, func(v wireless.Radio) bool {
+				return !v.OperationalKnown() || v.Up && v.ReportedBand() == wireless.BandUnset
+			}) {
 				return "not_assessed"
 			}
 			return "not_applicable"

@@ -262,17 +262,7 @@ func (ix *Index) clientLink(i int, c *Client) ClientView {
 	v := ix.associationView(i, c)
 	v.Sessions = slices.Clone(rows.sessions)
 	v.Access = c.Access()
-	if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
-		v.Config = cfg
-		if t, ok := ix.joins[i].template(cfg, c); ok {
-			v.Template = &t
-			if v.Access == AccessMAC || v.Access == AccessUnknown || v.Access == AccessOpen {
-				if a := t.Access(); a != AccessUnknown {
-					v.Access = a
-				}
-			}
-		}
-	}
+	ix.joins[i].admission(s, &v)
 	if len(rows.duplicates) != 0 || c.MAC.IsZero() {
 		v.SessionStatus = SessionAmbiguous
 	} else {
@@ -378,6 +368,9 @@ type ClientView struct {
 	// Sessions are the authenticator sessions for the client's MAC.
 	Sessions      []*AuthSession `json:"sessions,omitempty"`
 	SessionStatus SessionStatus  `json:"session_status,omitempty"`
+	// AdmissionGap identifies an observation that could not establish the
+	// serving template. The station's own access fields remain independent.
+	AdmissionGap evidence.Dimension `json:"-"`
 	// Config is the controller configuration, for policy lookups.
 	Config *Configuration `json:"-"`
 	// Template is the service template serving the client's SSID.

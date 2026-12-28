@@ -233,7 +233,11 @@ func sections(ctx context.Context, c *parse.Cursor) func(yield func(section) boo
 				break
 			}
 			switch {
-			case text == CommandConfiguration || strings.TrimSpace(text) == "" || strings.HasPrefix(text, "#"):
+			case strings.TrimSpace(text) == "":
+				// Keep view boundaries aligned with comware.DecodeWLAN. A blank
+				// line neither closes a template nor starts a global section.
+				continue
+			case text == CommandConfiguration || strings.TrimSpace(text) == "#":
 				if !flush() {
 					return
 				}

@@ -2,6 +2,7 @@ package h3c
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 
@@ -48,7 +49,7 @@ func parseAccessPoints(ctx context.Context, o capture.Output) (evidence.Observat
 		if reply.cancelled(ctx) {
 			break
 		}
-		ap := r.accessPoint()
+		ap := r.accessPoint(p.sc)
 		if ap.Name == "" {
 			p.sc.Issue("missing_ap_name", r.fields.line)
 			continue
@@ -178,7 +179,7 @@ func (p *apParser) text(e entry) {
 }
 
 func (p *apParser) count(label string) int {
-	n, _ := number(p.header[label])
+	n, _ := parseCount(p.header[label])
 	return n
 }
 
@@ -198,13 +199,13 @@ func (p *apParser) capacity() wireless.APCapacity {
 	}
 }
 
-func (r *apRecord) accessPoint() wireless.AccessPoint {
+func (r *apRecord) accessPoint(sc *parse.Scanner) wireless.AccessPoint {
 	f := r.fields
 	echo, echoOK := parseCount(f.str("echo"))
 	lost, lostOK := parseCount(f.str("lost"))
 	ap := wireless.AccessPoint{
 		Name:                f.str("name"),
-		ID:                  f.num("id"),
+		ID:                  f.identifier(sc, "id", math.MaxInt32),
 		Group:               f.str("group"),
 		State:               wireless.APState(f.str("state")),
 		Model:               f.str("model"),
@@ -231,7 +232,7 @@ func (r *apRecord) accessPoint() wireless.AccessPoint {
 }
 
 func radio(r *record) wireless.Radio {
-	rd := wireless.NewRadio(r.num("id"))
+	rd := wireless.NewRadio(r.count("id"))
 	state, admin := r.lower("state"), r.lower("admin_state")
 	_, hasState := r.values["state"]
 	_, hasAdmin := r.values["admin_state"]
@@ -266,9 +267,12 @@ func radio(r *record) wireless.Radio {
 // A list of channel widths is not a fixed measurement. Preserve the
 // device spelling so consumers can tell those cases apart.
 func radioWidth(value string) string {
+	width := wireless.Radio{Bandwidth: value}
+	if _, ok := width.FixedBandwidth(); ok {
+		return value
+	}
 	switch radioValue(value, "MHz") {
-	case "20", "40", "80", "160", "320",
-		"20/40", "20/40/80", "20/40/80/160", "20/40/80/160/320", "20/40/80/160/(80+80)":
+	case "20/40", "20/40/80", "20/40/80/160", "20/40/80/160/320", "20/40/80/160/(80+80)":
 		return value
 	}
 	return ""

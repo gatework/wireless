@@ -390,6 +390,10 @@ func clientNoSession(in assess.Input[Controller]) []assess.Finding {
 	links := in.Model.clients()
 	for i := range links {
 		v := &links[i]
+		if v.AdmissionGap != "" {
+			in.Model.missing(RuleClientNoSession, v.AdmissionGap)
+			continue
+		}
 		if _, required := v.Access.Authenticator(); !required {
 			continue
 		}
@@ -427,10 +431,16 @@ const sampleSize = 8
 
 // sample lists up to sampleSize items and the number left out.
 func sample(items []string) string {
-	if len(items) <= sampleSize {
-		return strings.Join(items, ", ")
+	return sampleTotal(items[:min(len(items), sampleSize)], len(items))
+}
+
+// sampleTotal also accepts examples capped while scanning a large table.
+func sampleTotal(items []string, total int) string {
+	text := strings.Join(items, ", ")
+	if total <= len(items) {
+		return text
 	}
-	return fmt.Sprintf(detailMore, strings.Join(items[:sampleSize], ", "), len(items)-sampleSize)
+	return fmt.Sprintf(detailMore, text, total-len(items))
 }
 
 func dashBand(b wireless.Band) string {

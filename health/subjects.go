@@ -51,6 +51,16 @@ func NewSubjects(s *wireless.Snapshot) *Subjects {
 		}
 		x.addAP(ap, policies)
 	}
+	groups, _ := channelSamples(s)
+	for name, g := range groups {
+		subject := m.subject().Child("group", name)
+		if !g.incomplete && len(g.channels) > 0 {
+			x.groups[m.object(subject.Child("band", wireless.Band5G.String()))] = wireless.Band5G
+		}
+		if g.overlaps > 0 {
+			x.groups[m.object(subject.Child("band", wireless.Band2G4.String()))] = wireless.Band2G4
+		}
+	}
 	x.indexClients(s)
 	return x
 }
@@ -134,17 +144,8 @@ func (x *Subjects) addAP(ap *wireless.AccessPoint, policies *wireless.RadioPolic
 		if r.Measured() {
 			x.radios[m.object(subject.Child("radio", strconv.Itoa(r.ID)))] = true
 		}
-		band := r.Band()
 		if !r.Up {
-			x.down[m.object(m.subject().Child("band", dashBand(band)))] = true
-			continue
-		}
-		// Dense 5 GHz groups record both outcomes. The 2.4 GHz check
-		// records only actual overlap on channels outside 1, 6 and 11.
-		dense := band == wireless.Band5G && ap.Group != ""
-		overlap := band == wireless.Band2G4 && r.Channel != 1 && r.Channel != 6 && r.Channel != 11
-		if r.Channel > 0 && (dense || overlap) {
-			x.groups[m.object(m.subject().Child("group", ap.Group).Child("band", band.String()))] = band
+			x.down[m.object(m.subject().Child("band", dashBand(r.Band())))] = true
 		}
 	}
 	if policies != nil {
@@ -171,17 +172,21 @@ func (x *Subjects) indexClients(s *wireless.Snapshot) {
 	}
 	x.sessions = map[string]wireless.SessionStatus{}
 	x.bandSamples, x.signals = map[string]bool{}, map[string]bool{}
-	for _, v := range wireless.NewIndex(s).ClientLinks(s) {
-		if _, required := v.Access.Authenticator(); required {
+	links := wireless.NewIndex(s).ClientLinks(s)
+	bands := clientBands(links)
+	for name, sample := range bands {
+		if !sample.incomplete && sample.total > 0 {
+			x.bandSamples[m.object(m.ap(name))] = true
+		}
+	}
+	for _, v := range links {
+		if _, required := v.Access.Authenticator(); required && v.AdmissionGap == "" {
 			x.sessions[m.object(m.client(v.Client.MAC))] = v.SessionStatus
 		}
 		if v.AP == nil || v.APConflict {
 			continue
 		}
 		key := m.object(m.ap(v.AP.Name))
-		if b := v.Band(); b == wireless.Band2G4 || b == wireless.Band5G {
-			x.bandSamples[key] = true
-		}
 		if v.Client.RSSI > 0 {
 			x.signals[key] = true
 		}

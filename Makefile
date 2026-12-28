@@ -36,8 +36,8 @@ stability:
 .PHONY: assurance inspect-schema inspect-examples
 # Offline ticket replay, contract drift and allocation samples. No private input.
 assurance:
-	$(GO) test -count=1 -shuffle=on -run '^Test(ConfigInspection|InspectionContract|InspectionNativeArgv|PublishedSchemas|PublishedManagedExamples|RadioComparisons|ServiceEvidencePairwise|ClientRequiresComparableRadioAndBlockEvidence|RadioHealthRequiresRunningAPAndOperationalState|RefreshRepairsIncompleteTableWithinTTL|RefreshBacksOffAfterIncompleteDecode)' ./inspect ./internal/inspection ./operator ./diagnose ./health ./internal/workflow
-	$(GO) test -run '^$$' -bench '^Benchmark(RadioPolicyResolution|CompareServiceGroup)$$' -benchmem -benchtime=200ms -cpu=1 -count=1 .
+	$(GO) test -count=1 -shuffle=on . ./inspect ./internal/inspection ./operator ./diagnose ./health ./roam ./vendors/h3c ./internal/workflow
+	$(GO) test -run '^$$' -bench '^Benchmark(RadioPolicyResolution|CompareServiceGroup|DeploymentPage)$$' -benchmem -benchtime=200ms -cpu=1 -count=1 . ./inspect
 
 
 inspect-examples:

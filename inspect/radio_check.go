@@ -18,8 +18,11 @@ type CheckedRadio struct {
 	EvidenceRefs []string                     `json:"evidence_refs"`
 }
 
-// RadioComparison names one logical setting in the effective policy.
-type RadioComparison struct {
+// RadioComparison is a comparison of a radio policy setting.
+type RadioComparison = SettingComparison
+
+// SettingComparison reports a comparison without disclosing raw names.
+type SettingComparison struct {
 	Rule    string `json:"rule"`
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason,omitempty"`
@@ -122,14 +125,14 @@ func (r *CheckedRadio) compare(mode string) {
 	r.Checks[2].fixed(p.Bandwidth, p.BandwidthAuto, r.Observed.Up, r.Observed.Bandwidth, "")
 }
 
-func (c *RadioComparison) equal(match bool) {
+func (c *SettingComparison) equal(match bool) {
 	c.Verdict = "mismatch"
 	if match {
 		c.Verdict = "match"
 	}
 }
 
-func (c *RadioComparison) fixed(want int, auto bool, up *bool, got *int, mode string) {
+func (c *SettingComparison) fixed(want int, auto bool, up *bool, got *int, mode string) {
 	switch {
 	case auto:
 		c.Verdict, c.Reason = "not_applicable", "automatic"

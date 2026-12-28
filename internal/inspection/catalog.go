@@ -60,6 +60,7 @@ func Specs() []Spec {
 		declare("controller.list", "列出授权控制器和各维度的最近尝试、可用批次及回退状态。", "", "device_key", (*inspect.Reader).Controllers),
 		declare("controller.get", "核对指定批次的一台控制器、容量、许可证和各维度覆盖。", "collection_id device_key", "", (*inspect.Reader).Controller),
 		declare("ap.list", "分页列出固定批次的 AP 及已核实的终端数量。", batch, "device_key", (*inspect.Reader).AccessPoints),
+		declare("ap.check", "对账同一控制器的 AP 配置与运行清单，按 AP 键核对登记、CAPWAP 状态、分组和型号。仅配置中出现不等于离线。", "collection_id device_key", "ap_key", (*inspect.Reader).CheckAPs),
 		declare("ap.get", "按设备键和 AP 键核对单台 AP 及其终端统计。", "collection_id device_key ap_key", "", (*inspect.Reader).AccessPoints),
 		declare("radio.list", "查询射频、信道、带宽、利用率与噪声。缺测值为 null。", batch, byAP, (*inspect.Reader).Radios),
 		declare("bss.list", "按控制器、AP 或射频列出 BSSID 与 VLAN。", batch, byAP, (*inspect.Reader).Networks),

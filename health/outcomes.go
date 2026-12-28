@@ -15,11 +15,13 @@ import (
 // roaming and session evidence must not close findings from the old model.
 func policyVersion(id assess.RuleID) string {
 	switch id {
-	case RuleRadioDown, RuleRadioBusy, RuleCochannel, RuleBandImbalance, RulePoorQualityShare, RuleStickyClients, RulePolicyConflict:
+	case RuleCochannel, RuleBandImbalance:
+		return "wireless/health/v4"
+	case RuleRadioDown, RuleRadioBusy, RulePoorQualityShare, RuleStickyClients, RulePolicyConflict, RuleClientNoSession:
 		return "wireless/health/v3"
 	case RuleAPNotRunning, RuleAPEchoLoss, RuleLicenseLow,
 		RuleCoverageHole, RulePingPong,
-		RuleClientNoSession, RuleDuplicateMAC:
+		RuleDuplicateMAC:
 		return "wireless/health/v2"
 	default:
 		return "wireless/health/v1"

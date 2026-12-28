@@ -204,9 +204,16 @@ func (s *Snapshot) AmbiguousIdentity(dim evidence.Dimension) bool {
 	case DimensionConfiguration:
 		return len(s.Configuration.Facts) != 1
 	case DimensionAccessPoints:
-		for _, ap := range s.AccessPoints.Facts {
-			if ap.AmbiguousRadios() {
+		// A missing numeric identifier is optional. Reusing a positive ID
+		// for two AP names prevents a unique placement on this controller.
+		ids := make(map[int]bool, len(s.AccessPoints.Facts))
+		for i := range s.AccessPoints.Facts {
+			ap := &s.AccessPoints.Facts[i]
+			if ap.AmbiguousRadios() || ap.ID > 0 && ids[ap.ID] {
 				return true
+			}
+			if ap.ID > 0 {
+				ids[ap.ID] = true
 			}
 		}
 		return ambiguous(s.AccessPoints.Facts, func(a AccessPoint) string { return a.Name })

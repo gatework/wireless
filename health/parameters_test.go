@@ -80,7 +80,9 @@ func TestPolicyIdentityVersions(t *testing.T) {
 		switch m.ID {
 		case health.RuleClientNoIPv4, health.RuleLegacySecurity, health.RuleSharedKeyOnly, health.RuleRecentConflicts:
 			version = "wireless/health/v1"
-		case health.RuleRadioDown, health.RuleRadioBusy, health.RuleCochannel, health.RuleBandImbalance, health.RulePoorQualityShare, health.RuleStickyClients, health.RulePolicyConflict:
+		case health.RuleCochannel, health.RuleBandImbalance:
+			version = "wireless/health/v4"
+		case health.RuleRadioDown, health.RuleRadioBusy, health.RulePoorQualityShare, health.RuleStickyClients, health.RulePolicyConflict, health.RuleClientNoSession:
 			version = "wireless/health/v3"
 		}
 		identity := []any{version, m.ID, m.Severity, m.Requires, defaults, false, assess.RulePolicy{}}

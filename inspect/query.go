@@ -77,6 +77,11 @@ func collectionFilters(name string, q Query, accepted *Query) error {
 			return ErrQuery
 		}
 	case "ap.list":
+	case "ap.check":
+		if q.DeviceKey == "" {
+			return ErrQuery
+		}
+		accepted.APKey = q.APKey
 	case "radio.check":
 		if q.DeviceKey == "" || q.APKey == "" {
 			return ErrQuery

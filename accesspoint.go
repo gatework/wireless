@@ -2,6 +2,7 @@ package wireless
 
 import (
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -138,6 +139,18 @@ func (r *Radio) Noise() (int, bool) {
 // radio that is down reports zero usage, which means nothing.
 func (r *Radio) Measured() bool {
 	return r.OperationalKnown() && r.Up && !r.UsageUnknown && r.Usage >= 0 && r.Usage <= 100
+}
+
+// FixedBandwidth reports one fixed width in MHz. A list of supported
+// widths is not a measurement of the operating width.
+func (r *Radio) FixedBandwidth() (int, bool) {
+	width := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.Bandwidth)), "mhz"))
+	switch width {
+	case "20", "40", "80", "160", "320":
+		mhz, _ := strconv.Atoi(width)
+		return mhz, true
+	}
+	return 0, false
 }
 
 // Band derives the band from the radio type, falling back to the channel.
