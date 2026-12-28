@@ -72,7 +72,7 @@ func templateState(t *wireless.ServiceTemplate, lines []string) bool {
 	var state, akm bool
 	for _, line := range lines {
 		if !strings.HasPrefix(line, "service-template") && !strings.HasPrefix(line, "undo") &&
-			!strings.HasPrefix(line, "akm") && !strings.HasPrefix(line, "client-security") {
+			!strings.HasPrefix(line, "akm") {
 			continue
 		}
 		line = strings.Join(strings.Fields(line), " ")
@@ -83,8 +83,6 @@ func templateState(t *wireless.ServiceTemplate, lines []string) bool {
 			}
 			state = true
 			t.Disabled = line == "undo service-template enable"
-		case line == "client-security ignore-authorization":
-			t.IgnoreAuthorization = true
 		case strings.HasPrefix(line, "akm mode "):
 			if akm {
 				return false

@@ -18,8 +18,8 @@ github.com/gatework/net-connector v0.31.1 h1:GRaHmgosk7rpQmWDXmy5Clay53cZcO+mCbJ
 github.com/gatework/net-connector v0.31.1/go.mod h1:9ndRTlsfqXyhIs8/Vq4eqc1u+jcoL5Pl1smcrbPfxw0=
 github.com/gatework/netops/v2 v2.9.0 h1:/V9xiD8GJyVKmjIVIoL5PF6sVvPoEvpERqp9vkxlYno=
 github.com/gatework/netops/v2 v2.9.0/go.mod h1:DAqw7fU2RkBxaTRtdcweHUl1BmdHXS0tpS80EUN23Ew=
-github.com/gatework/netparse v0.5.1 h1:whPjLuJ+1PvvV8gap/Ck2FrebvvxUzmULY+XC8jM8cA=
-github.com/gatework/netparse v0.5.1/go.mod h1:D/xNQj0CPW8xjXNNQ/36sgw3MDpjFTH20KP/aAjF5yI=
+github.com/gatework/netparse v0.6.0 h1:8wpeCNfQNHvcI4cdMAuE5zT0vise1s81FmR8omMvfEQ=
+github.com/gatework/netparse v0.6.0/go.mod h1:D/xNQj0CPW8xjXNNQ/36sgw3MDpjFTH20KP/aAjF5yI=
 github.com/gliderlabs/ssh v0.3.8 h1:a4YXD1V7xMF9g5nTkdfnja3Sxy1PVDCj1Zg4Wb8vY6c=
 github.com/gliderlabs/ssh v0.3.8/go.mod h1:xYoytBv1sV0aL3CavoDuJIQNURXkkfPA/wxQ1pL1fAU=
 github.com/gobwas/glob v1.1.0 h1:CS8tIr7+5fu50N+tKsQy3osOU5jmhjHv0/ildcKAn2Q=

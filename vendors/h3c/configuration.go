@@ -106,7 +106,8 @@ func configuration(ctx context.Context, content *parse.Content, admission comwar
 			Name: t.Name, SSID: t.SSID, VLAN: t.VLAN, Enabled: t.Enabled,
 			AKM: t.AKM, CipherSuites: t.CipherSuites, SecurityIEs: t.SecurityIEs,
 			ClientSecurity: t.ClientSecurity, IgnoreAuthentication: t.IgnoreAuthentication,
-			Dot1XDomain: t.Dot1XDomain, MACDomain: t.MACDomain, Portal: t.Portal,
+			IgnoreAuthorization: t.IgnoreAuthorization,
+			Dot1XDomain:         t.Dot1XDomain, MACDomain: t.MACDomain, Portal: t.Portal,
 			PortalDomain: t.PortalDomain, PortalWebServer: t.PortalWebServer, BTM: t.BTM,
 		}
 	}
