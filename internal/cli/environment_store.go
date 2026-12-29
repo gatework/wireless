@@ -35,7 +35,7 @@ func (a *app) publishCollection(ctx context.Context, layout nbootstrap.Env, cfg 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	c.Finished = a.env.Now()
-	err := environment.PublishStream(ctx, layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment), c, func(yield func(environment.Member, error) bool) {
+	err := environment.PublishStream(bootstrap.VersionContext(ctx), layout.DatabaseTarget(layout.EnvironmentName(cfg.Environment)), layout.EnvironmentName(cfg.Environment), c, func(yield func(environment.Member, error) bool) {
 		for m, err := range spool.Members(ctx, res.Receipts, nil) {
 			if err == nil {
 				err = projectMember(ctx, c.ID, &m)

@@ -3,6 +3,7 @@ declared:
   - ./inspect
   - ./internal/inspection
   - ./operator
+  - ./command
   - ./observation
   - ./controller
   - .
@@ -57,3 +58,7 @@ rules:
   - name: the command line does not reach the transport directly
     packages: [./internal/cli/...]
     deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
+
+  - name: native and unified commands share one entry point
+    packages: [./command]
+    only_local: [./internal/cli]

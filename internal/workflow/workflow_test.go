@@ -639,3 +639,34 @@ func TestStationPolicyBeforeDial(t *testing.T) {
 	req.Policy.MaxDevices = map[governance.Class]int{governance.ClassNormal: 1}
 	assertDenied(ops.ErrDenied)
 }
+
+// One worker must give each controller a new timeout. A deadline shared by
+// all targets makes a slow first controller starve every queued controller.
+type deadlineDialer struct {
+	*dialer
+	deadlines []time.Time
+}
+
+func (d *deadlineDialer) Open(ctx context.Context, dev device.Device, fn func(context.Context, ops.Session) error) (error, error) {
+	deadline, _ := ctx.Deadline()
+	d.deadlines = append(d.deadlines, deadline)
+	return d.dialer.Open(ctx, dev, fn)
+}
+
+func TestRefreshControllerDeadline(t *testing.T) {
+	t.Parallel()
+	targets := acs(2)
+	d := &deadlineDialer{dialer: &dialer{acs: map[netip.Addr]*controller{targets[0].Mgmt: newController(t), targets[1].Mgmt: newController(t)}}}
+	st, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := workflow.DefaultPolicy()
+	p.Mode, p.Timeout = workflow.ModeLive, 30*time.Second
+	_, _, err = workflow.Refresh(t.Context(), workflow.RefreshRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients}, Vendor: h3c.New(h3c.Options{}), Dialer: d, Cache: st, Policy: p, Workers: 1, Now: func() time.Time { return t0 },
+	})
+	if err != nil || len(d.deadlines) != 2 || d.deadlines[0].IsZero() || !d.deadlines[1].After(d.deadlines[0]) {
+		t.Fatalf("unexpected per-controller deadlines: %v (%v)", d.deadlines, err)
+	}
+}

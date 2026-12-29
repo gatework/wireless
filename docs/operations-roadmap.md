@@ -43,6 +43,10 @@ wireless trend --environment lab --group-by ap --select id=ac1 --top 0
 
 `wireless timeline 0200-5e10-0001 --environment lab --since 6h --json` 按完整单播 MAC 回放所选控制器的历史批次。事件按命令采样时间排序，区间左闭右开。事件提供批次、设备键、维度和来源摘要，控制器报告的认证或冲突时间单列为 `device_time`。多处同时关联会保留候选并标记 `ambiguous`。缺测、关联中断、SSID 切换或超过漫游窗口时不推断移动。此命令不接受 `--live` 或 `--snapshot`。
 
+排查掉线时，可执行 `wireless timeline 0200-5e10-0001 --environment lab --since 30m --include-absent --json`。先按 `collection_id` 核对同批控制器，再查看命令时间、设备键与 `source_digest`。只有完整的控制器关联表能产生 `kind=absent`，表示该次采样在该 AC 未见此 MAC。另一 AC 同批可能仍有关联，两个样本之间的断线时间、原因及全域离线均不能从这一条记录推出。复用记录不算新采样，失败、回退、错维度和不完整回显保留为缺测。默认只隐藏缺席事件，漫游推断和缺测判断不受选项影响。
+
+只读操作 `wireless.timeline` 接受相同的可选布尔输入 `include-absent`，默认关闭。建议先用短窗口和目标控制器限制结果量。若证据间隔超出漫游窗口，应停止推断移动，由授权人员另行启动限时采样。
+
 集成方可以直接调用 `operator.ReadAssociations` 查询单批次 IP 或 MAC，或调用 `operator.DiagnoseStation` 重放该批次的分层诊断。公开导出仅包含位置线索。私有库中的认证会话须具有独立的完整回执，不继承关联表时间。
 
 ## M4　处置影响评估

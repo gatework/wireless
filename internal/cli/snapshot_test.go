@@ -318,6 +318,7 @@ func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
 			Controllers []struct {
 				Host    string
 				Refresh *cache.Status
+				Windows []cache.Window
 			}
 		}
 		Freshness struct{ Controllers []cache.Freshness }
@@ -325,6 +326,18 @@ func TestFixedSnapshotUsesPublishedMembers(t *testing.T) {
 	if code != cli.ExitIncomplete || json.Unmarshal([]byte(out), &status) != nil || len(status.Result.Controllers) != 2 || status.Result.Controllers[1].Host != "198.51.100.2" ||
 		status.Result.Controllers[0].Host != host.String() || status.Result.Controllers[0].Refresh != nil || len(status.Freshness.Controllers) != 2 {
 		t.Fatalf("published scope: exit %d, stdout %s, stderr %s", code, out, diag)
+	}
+	for _, row := range status.Result.Controllers {
+		if len(row.Windows) != 0 {
+			t.Fatal("fixed status must not include mutable refresh windows")
+		}
+	}
+	for _, row := range status.Freshness.Controllers {
+		for _, w := range row.Windows {
+			if w.Age != "" {
+				t.Fatalf("fixed observation contained wall-clock age: %v", w)
+			}
+		}
 	}
 	missing := status.Freshness.Controllers[1].Receipt
 	if missing == nil || missing.Device.ID != "ac2" || missing.Source != cache.SourceUnavailable || missing.Stored {
@@ -476,6 +489,12 @@ func TestStatusIncludesLastFailedAttemptWithoutCapture(t *testing.T) {
 
 func TestManagedLinkedSettingsUseRequestEnvironment(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 4\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GATEWORK_HOME", root)
 	t.Setenv("GATEWORK_ENVIRONMENT", "")
 	dir := filepath.Join(root, "environments", "lab", "config")
@@ -483,9 +502,9 @@ func TestManagedLinkedSettingsUseRequestEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	for file, body := range map[string]string{
-		"environment.yml": "inventory: inventory.yml\n",
+		"environment.yml": "inventory: inventory.yml\ncollect: {parallel: 2}\n",
 		"inventory.yml":   "devices: [{id: ac, mgmt: 192.0.2.1, platform: h3c_wireless}]\n",
-		"wireless.yml":    "parallel: 2\n",
+		"wireless.yml":    "{}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0600); err != nil {
 			t.Fatal(err)

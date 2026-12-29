@@ -50,7 +50,7 @@ func (a *app) statusCommand() *cobra.Command {
 
 func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
-	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: a.env.linked})
+	cfg, err := a.loadConfig(ctx, bootstrap.Options{Offline: true})
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (a *app) statusTable(ctx context.Context, cfg *bootstrap.Config, status rea
 		}
 		row := []string{firstNonEmpty(sysnameOf(c.Prompt), host) + "(" + host + ")"}
 		for _, g := range statusGroups {
-			row = append(row, a.groupAge(vendor, c, g.dims, cfg.Cache))
+			row = append(row, a.groupAge(vendor, c, g.dims, cfg.Cache, cfg.Snapshot != ""))
 		}
 		refresh := "-"
 		rs, ok, err := status(ctx, c.Host)
@@ -268,21 +268,39 @@ func (a *app) statusTargets(ctx context.Context, cfg *bootstrap.Config, flat *sn
 	return slices.Concat(targets, extra), nil
 }
 
+type statusReport struct {
+	Sources     bootstrap.Sources  `json:"configuration_sources"`
+	Settings    string             `json:"settings"`
+	Credentials bool               `json:"credentials_configured"`
+	Targets     int                `json:"targets"`
+	CacheDir    string             `json:"cache_dir"`
+	Mode        workflow.Mode      `json:"mode"`
+	Timeout     string             `json:"timeout"`
+	RetryAfter  string             `json:"retry_after"`
+	Snapshot    string             `json:"snapshot"`
+	Days        []string           `json:"journal_days"`
+	Runs        []job.Run          `json:"last_runs"`
+	Controllers []controllerStatus `json:"controllers"`
+}
+
+type controllerStatus struct {
+	Windows  []cache.Window                   `json:"windows,omitempty"`
+	Host     string                           `json:"host"`
+	Name     string                           `json:"name,omitempty"`
+	Recorded map[evidence.Dimension]time.Time `json:"recorded_at"`
+	Refresh  *cache.Status                    `json:"refresh,omitempty"`
+}
+
 func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture, days []string, targetCount int, recent []job.Run) error {
-	type controller struct {
-		Host     string                           `json:"host"`
-		Name     string                           `json:"name,omitempty"`
-		Recorded map[evidence.Dimension]time.Time `json:"recorded_at"`
-		Refresh  *cache.Status                    `json:"refresh,omitempty"`
-	}
-	controllers := make([]controller, 0, len(captures))
+	controllers := make([]controllerStatus, 0, len(captures))
+	policy, now, dims := cfg.Cache.Cache(), a.env.Now(), wireless.Dimensions()
 	vendor := cfg.Vendor()
 	for _, c := range captures {
 		name := sysnameOf(c.Prompt)
 		if !a.selects(c.Host.String(), name) {
 			continue
 		}
-		row := controller{Host: c.Host.String(), Name: name, Recorded: make(map[evidence.Dimension]time.Time)}
+		row := controllerStatus{Host: c.Host.String(), Name: name, Recorded: make(map[evidence.Dimension]time.Time)}
 		for _, g := range statusGroups {
 			for _, dim := range g.dims {
 				if at, ok := workflow.RecordedAt(vendor, c, dim); ok {
@@ -295,28 +313,28 @@ func (a *app) statusJSON(ctx context.Context, cfg *bootstrap.Config, status read
 			return err
 		}
 		if ok {
-			row.Refresh = &rs
+			row.Refresh = cache.StatusForReport(&rs)
+		}
+		// Fixed snapshots attest observation times, never live refresh eligibility.
+		if cfg.Snapshot == "" {
+			row.Windows = make([]cache.Window, 0, len(dims))
+			for _, dim := range dims {
+				row.Windows = append(row.Windows, policy.Window(now, dim, row.Recorded[dim], rs))
+			}
 		}
 		controllers = append(controllers, row)
 	}
-	return a.emitJSON(map[string]any{
-		"configuration_sources":  cfg.Sources,
-		"settings":               cfg.Path,
-		"credentials_configured": cfg.Snapshot == "" && cfg.HasCredentials(ctx),
-		"targets":                targetCount,
-		"cache_dir":              cfg.CacheDir,
-		"mode":                   cfg.Cache.Mode,
-		"timeout":                cfg.Cache.Timeout.String(),
-		"retry_after":            cfg.Cache.RetryAfter.String(),
-		"snapshot":               cfg.Snapshot,
-		"journal_days":           days,
-		"last_runs":              recent,
-		"controllers":            controllers,
+	return a.emitJSON(statusReport{
+		Sources: cfg.Sources, Settings: cfg.Path,
+		Credentials: cfg.Snapshot == "" && cfg.HasCredentials(ctx),
+		Targets:     targetCount, CacheDir: cfg.CacheDir, Mode: cfg.Cache.Mode,
+		Timeout: cfg.Cache.Timeout.String(), RetryAfter: cfg.Cache.RetryAfter.String(),
+		Snapshot: cfg.Snapshot, Days: days, Runs: recent, Controllers: controllers,
 	})
 }
 
 // groupAge shows the oldest age among dims, marked when past its TTL.
-func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dimension, p workflow.Policy) string {
+func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dimension, p workflow.Policy, pinned bool) string {
 	var oldest time.Time
 	stale := false
 	for _, d := range dims {
@@ -331,7 +349,10 @@ func (a *app) groupAge(v workflow.Vendor, c capture.Capture, dims []evidence.Dim
 		if !ok {
 			ttl = p.DefaultTTL
 		}
-		stale = stale || a.env.Now().Sub(at) > ttl
+		stale = stale || !pinned && a.env.Now().Sub(at) > ttl
+	}
+	if pinned {
+		return oldest.UTC().Format(time.RFC3339)
 	}
 	s := a.age(oldest)
 	if stale {
@@ -346,7 +367,7 @@ func (a *app) cacheCommand() *cobra.Command {
 	refresh := &cobra.Command{
 		Use: "refresh", Short: shortCacheRefresh, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dims, err := flags.resolve(a, false)
+			dims, err := flags.resolve(a, cmd, false)
 			if err != nil {
 				return err
 			}
@@ -426,24 +447,24 @@ func (a *app) localCacheConfig(ctx context.Context) (*bootstrap.Config, error) {
 	return a.loadConfig(ctx, bootstrap.Options{Current: true, Offline: true})
 }
 
-func (a *app) cacheScope(ctx context.Context, cfg *bootstrap.Config) (cachecmd.Scope, error) {
+func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
+	ctx := cmd.Context()
+	cfg, err := a.localCacheConfig(ctx)
+	if err != nil {
+		return cachecmd.Scope{}, err
+	}
 	if cfg.Environment == nil {
 		return cachecmd.Scope{}, fmt.Errorf("%w: 请使用 --environment 指定设备环境", bootstrap.ErrConfig)
 	}
+	// A new project's empty inventory is a valid coverage report. Imports,
+	// filtered views and controller operations still require actual targets.
+	emptyReport := cmd.Name() == "status" && cfg.EmptyInventory() && a.selector.Empty() && native.DeviceAuthorization(ctx) == nil
 	targets, err := a.targets(ctx, cfg)
-	if err != nil {
+	if err != nil && !(emptyReport && errors.Is(err, bootstrap.ErrNoTargets)) {
 		return cachecmd.Scope{}, err
 	}
 	inv, _ := device.New(targets)
 	return cachecmd.Scope{Profile: *cfg.Environment, Members: inv}, nil
-}
-
-func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
-	cfg, err := a.localCacheConfig(cmd.Context())
-	if err != nil {
-		return cachecmd.Scope{}, err
-	}
-	return a.cacheScope(cmd.Context(), cfg)
 }
 
 // refreshControllers forces one scoped attempt. The caller can pin the exact
@@ -451,8 +472,6 @@ func (a *app) resolveCacheScope(cmd *cobra.Command) (cachecmd.Scope, error) {
 func (a *app) refreshControllers(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension, parallel int) error {
 	policy := cfg.Cache.Cache()
 	policy.Mode = cache.ModeLive
-	ctx, cancel := context.WithTimeout(ctx, cfg.Cache.Timeout)
-	defer cancel()
 	res, err := a.collectWithPolicy(ctx, dims, parallel, a.json, 0, ops.Notify{}, "", &policy)
 	a.fresh = &workflow.Freshness{Mode: workflow.ModeLive, Controllers: res.Freshness}
 	return a.finishCollect(res, err, dims, false)

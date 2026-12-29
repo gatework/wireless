@@ -11,10 +11,14 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/event"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/job"
 	"github.com/gatework/netops/v2/notify"
 	"github.com/gatework/netops/v2/secret"
 	"github.com/gatework/netops/v2/store/runs"
+
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/internal/workflow"
 )
 
 // MinWatchInterval keeps watch from hammering controllers.
@@ -27,7 +31,7 @@ func ValidWatchInterval(interval time.Duration) bool {
 
 // Watch is the configuration of wireless watch.
 type Watch struct {
-	// Interval is the client sampling period.
+	// Interval overrides the sampling period of every selected dimension.
 	Interval time.Duration
 	// Sweep, when set, also collects every dimension on this schedule, so
 	// that health and configuration evidence stay fresh.
@@ -42,12 +46,26 @@ type Watch struct {
 	WebhookMinSeverity assess.Severity
 }
 
+// SamplingInterval keeps an explicit schedule independent from cache reuse.
+// By default, sample the fastest requested class, or clients for plain watch.
+func (w Watch) SamplingInterval(dims []evidence.Dimension) time.Duration {
+	if w.Interval > 0 {
+		return w.Interval
+	}
+	policy := workflow.DefaultPolicy()
+	if len(dims) == 0 {
+		return policy.TTL[wireless.DimensionClients]
+	}
+	interval := policy.TTL[dims[0]]
+	for _, dim := range dims[1:] {
+		interval = min(interval, policy.TTL[dim])
+	}
+	return interval
+}
+
 func watchConfig(f watchFile, loc *time.Location, data string, yamlPath func(string) string) (Watch, error) {
 	w := Watch{Interval: f.Interval, Webhook: f.Events.Webhook, WebhookMinSeverity: assess.SeverityMedium}
-	if w.Interval == 0 {
-		w.Interval = 2 * time.Minute
-	}
-	if !ValidWatchInterval(w.Interval) {
+	if w.Interval != 0 && !ValidWatchInterval(w.Interval) {
 		return Watch{}, fmt.Errorf("%w: invalid watch.interval (minimum %s)", ErrConfig, MinWatchInterval)
 	}
 	w.SweepTimeout = f.SweepTimeout

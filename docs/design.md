@@ -255,7 +255,7 @@ controllers ─▶ netops connect ─▶ capture.Capture ─┤ merge by command
 | --- | --- |
 | 导入 | `cache import DIR --environment NAME` 认领原始回显、发布快照并将更新的观测合并到环境缓存。`--dry-run` 只预览 |
 | 回放 | `snapshot list` 和 `snapshot show ID` 查看环境中的清单。查询传入 `--snapshot ID`，从这一批已绑定设备身份的运行回显读取 |
-| 有效期 | 按维度设置：终端和会话 5m、黑名单 10m、AP/BSS 30m、冲突 1h、配置 24h。每个命令只检查自己用到的维度 |
+| 有效期 | 按维度设置：终端和会话 30m、黑名单与 AP/BSS 及冲突 2h、配置 48h。每个命令只检查自己用到的维度 |
 | 刷新 | `wireless cache refresh --select site=hq` 强刷已选择的维度。按有效期复用使用 `wireless collect --select site=hq --max-age 5m`。终端查询添加 `--live` 可立即刷新本次所需数据。`--offline` 仅读已有证据 |
 | 预算 | 一次查询的刷新最多 45s，超时的控制器视为本次刷新失败 |
 | 回退 | 刷新失败时，旧回显不会被删除（Merge 的规则是失败不覆盖已有回显）；失败码写入 `.status/<ip>.json` |

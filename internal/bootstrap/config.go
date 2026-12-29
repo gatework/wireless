@@ -280,8 +280,11 @@ func (c *Config) apply(f file, settings nbootstrap.Env, name string) error {
 	if err != nil {
 		return err
 	}
-	c.Cache = policy
 	c.Parallel = cmp.Or(f.Parallel, 8)
+	if err := c.applyFreshness(settings, f, &policy); err != nil {
+		return err
+	}
+	c.Cache = policy
 	c.Location = time.Local
 	if f.Timezone != "" {
 		loc, err := time.LoadLocation(f.Timezone)
@@ -319,6 +322,34 @@ func (c *Config) apply(f file, settings nbootstrap.Env, name string) error {
 	}
 	c.Watch = w
 	return c.checkManagedPaths(settings)
+}
+
+// Collection and query workers must share the managed device policy.
+func (c *Config) applyFreshness(settings nbootstrap.Env, f file, policy *workflow.Policy) error {
+	if settings.Managed() && c.Environment != nil {
+		// The environment owns class-wide defaults. Individual radio dimensions
+		// may carry a shorter, domain-specific age in the module document.
+		policy.DefaultTTL = c.Environment.RuntimeTTL
+		if f.Cache.RetryAfter == 0 {
+			policy.RetryAfter = c.Environment.RetryWindow()
+		}
+		fast := c.Environment.FastAge()
+		for _, dim := range wireless.Dimensions() {
+			ttl := workflow.DimensionTTL(dim, fast, c.Environment.RuntimeTTL, c.Environment.ConfigTTL)
+			if custom, ok := f.Cache.TTL[string(dim)]; ok {
+				ttl = min(ttl, custom)
+			}
+			policy.TTL[dim] = ttl
+		}
+		c.Environment = c.Environment.WithModuleParallel("wireless", f.Parallel)
+		effective, err := c.Environment.ResolveCollection("wireless", 0)
+		if err != nil {
+			return err
+		}
+		c.Parallel = effective.Parallel
+		policy.Timeout = effective.DeviceTimeout
+	}
+	return nil
 }
 
 // Resolve storage against the invocation environment. Lazy credential loading
@@ -520,6 +551,11 @@ func ValidateSettings(body []byte) error {
 
 // ValidateLayoutSettings resolves installed references without opening credentials or devices.
 func ValidateLayoutSettings(layout nbootstrap.Env, body []byte) error {
+	if layout.Managed() {
+		if err := nbootstrap.CheckModuleSettings(body); err != nil {
+			return err
+		}
+	}
 	var f file
 	if err := nbootstrap.DecodeYAML(body, &f); err != nil {
 		return err
@@ -534,6 +570,9 @@ func ValidateLayoutSettings(layout nbootstrap.Env, body []byte) error {
 func (f file) checkLayout(layout nbootstrap.Env) error {
 	if !layout.Managed() {
 		return nil
+	}
+	if f.Cache.Timeout != 0 {
+		return nbootstrap.FieldError("cache.timeout")
 	}
 	if f.Environment != "" {
 		return fmt.Errorf("%w: select an environment with --environment", ErrConfig)

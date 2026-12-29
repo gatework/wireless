@@ -2,14 +2,11 @@ package cli
 
 import (
 	"strings"
-	"time"
 
-	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/cli/cachecmd"
 	"github.com/gatework/netops/v2/cli/settings"
 	"github.com/gatework/netops/v2/evidence"
-	"github.com/gatework/netops/v2/job"
 	op "github.com/gatework/netops/v2/operator"
-	"github.com/gatework/netops/v2/store/archive"
 	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/conflict"
@@ -82,31 +79,13 @@ func OperationSchema(id, effect string) map[string]any {
 func workflowSchema(id string) map[string]any {
 	switch id {
 	case "collect", "cache.refresh":
-		return op.ResultSchemaFor[workflow.Collected]()
+		return op.ResultSchemaFor[collectResult]()
 	case "collect.preview":
 		return op.ResultSchemaFor[collectPreview]()
 	case "watch":
 		return op.ResultSchemaFor[watchResult]()
 	case "status":
-		return op.ResultSchemaFor[struct {
-			Sources     bootstrap.Sources `json:"configuration_sources"`
-			Settings    string            `json:"settings"`
-			Credentials bool              `json:"credentials_configured"`
-			Targets     int               `json:"targets"`
-			CacheDir    string            `json:"cache_dir"`
-			Mode        string            `json:"mode"`
-			Timeout     string            `json:"timeout"`
-			RetryAfter  string            `json:"retry_after"`
-			Snapshot    string            `json:"snapshot"`
-			Days        []string          `json:"journal_days"`
-			Runs        []job.Run         `json:"last_runs"`
-			Controllers []struct {
-				Host     string               `json:"host"`
-				Name     string               `json:"name,omitempty"`
-				Recorded map[string]time.Time `json:"recorded_at"`
-				Refresh  *cache.Status        `json:"refresh,omitempty"`
-			} `json:"controllers"`
-		}]()
+		return op.ResultSchemaFor[statusReport]()
 	case "change.plan":
 		return alternatives(op.ResultSchemaFor[stationPlan](), op.ResultSchemaFor[stationRejection]())
 	case "change.show":
@@ -138,17 +117,7 @@ func alternatives(envelopes ...map[string]any) map[string]any {
 func storageSchema(id string) map[string]any {
 	switch id {
 	case "cache.status":
-		return op.ResultSchemaFor[struct {
-			Environment string `json:"environment"`
-			Devices     []struct {
-				ConfigurationAttempt *cache.Status `json:"configuration_attempt,omitempty"`
-				Configuration        *archive.Head `json:"configuration,omitempty"`
-				Device               string        `json:"device"`
-				Answers              int           `json:"answers"`
-				Recorded             time.Time     `json:"recorded_at,omitzero"`
-				Attempt              *cache.Status `json:"attempt,omitempty"`
-			} `json:"devices"`
-		}]()
+		return op.ResultSchemaFor[cachecmd.StatusResult]()
 	case "cache.import", "cache.import.preview":
 		return op.ResultSchemaFor[struct {
 			snapshot.ImportResult

@@ -211,7 +211,7 @@ func TestTrendIsHistoryOnly(t *testing.T) {
 
 func TestTimelineIsHistoryOnly(t *testing.T) {
 	t.Parallel()
-	for _, catalog := range [][]op.Operation{Operations(), OperationsForEnvironment("lab", t.TempDir())} {
+	for _, catalog := range [][]op.Operation{Operations(), AssistantOperations(), OperationsForEnvironment("lab", t.TempDir())} {
 		found := false
 		for _, item := range catalog {
 			switch item.ID {
@@ -220,7 +220,8 @@ func TestTimelineIsHistoryOnly(t *testing.T) {
 			case "wireless.timeline":
 				found = true
 				props, _ := item.InputSchema["properties"].(map[string]any)
-				if item.Effect != "read" || props["since"] == nil || props["target"] == nil || props["snapshot"] != nil || props["live"] != nil {
+				absent, _ := props["include-absent"].(map[string]any)
+				if item.Effect != "read" || props["since"] == nil || absent["type"] != "boolean" || props["target"] == nil || props["snapshot"] != nil || props["live"] != nil {
 					t.Errorf("unexpected timeline contract %q: %v", item.Effect, props)
 				}
 			}
@@ -282,6 +283,27 @@ func TestLiveAssistantRequiresControllerSelection(t *testing.T) {
 		}
 		if count != 11 {
 			t.Fatalf("review live operations count: %d", count)
+		}
+	}
+}
+
+func TestStatusContractsIncludeCacheWindows(t *testing.T) {
+	lab(t)
+	reg, err := op.NewRegistry(OperationsForEnvironment("lab", t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"wireless.status", "wireless.cache.status"} {
+		doc, err := reg.Call(t.Context(), name, map[string]any{}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		body, err := json.Marshal(doc["result"])
+		if err != nil || !strings.Contains(string(body), "\"windows\"") {
+			t.Errorf("%s missing freshness windows: %s (%v)", name, body, err)
+		}
+		if err := reg.ValidateResult(name, doc); err != nil {
+			t.Errorf("%s rejected its own response: %v", name, err)
 		}
 	}
 }

@@ -10,7 +10,9 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/event"
+	"github.com/gatework/netops/v2/evidence"
 
+	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
 )
 
@@ -68,6 +70,26 @@ func TestLoad_watchRejects(t *testing.T) {
 		write(t, filepath.Join(dir, "wireless.yml"), body, 0o600)
 		if _, err := bootstrap.Load(t.Context(), bootstrap.Options{ConfigPath: filepath.Join(dir, "wireless.yml"), Home: t.TempDir()}); !errors.Is(err, bootstrap.ErrConfig) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestWatchPeriodBySelectedDimension(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		dims []evidence.Dimension
+		want time.Duration
+	}{
+		{nil, 30 * time.Minute},
+		{[]evidence.Dimension{wireless.DimensionBSS}, 2 * time.Hour},
+		{[]evidence.Dimension{wireless.DimensionConfiguration}, 48 * time.Hour},
+		{[]evidence.Dimension{wireless.DimensionConfiguration, wireless.DimensionMAC}, 30 * time.Minute},
+	} {
+		if got := (bootstrap.Watch{}).SamplingInterval(tc.dims); got != tc.want {
+			t.Errorf("watch %v: got %s, want %s", tc.dims, got, tc.want)
+		}
+		if got := (bootstrap.Watch{Interval: time.Minute}).SamplingInterval(tc.dims); got != time.Minute {
+			t.Errorf("explicit interval was overridden for %v", tc.dims)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 func (a *app) timelineCommand() *cobra.Command {
 	var since time.Duration
+	var opts workflow.TimelineOptions
 	cmd := &cobra.Command{Use: "timeline MAC", Short: shortTimeline, Example: exampleTimeline, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if a.live || a.snapshot != "" {
@@ -27,7 +28,7 @@ func (a *app) timelineCommand() *cobra.Command {
 				return err
 			}
 			end := a.env.Now()
-			report, err := workflow.Timeline(cmd.Context(), history, cfg.Vendor(), mac, end.Add(-since), end, cfg.Models.Roaming, expected)
+			report, err := opts.Replay(cmd.Context(), history, cfg.Vendor(), mac, end.Add(-since), end, cfg.Models.Roaming, expected)
 			if err != nil {
 				return err
 			}
@@ -47,6 +48,8 @@ func (a *app) timelineCommand() *cobra.Command {
 			return nil
 		}}
 	cmd.Flags().DurationVar(&since, "since", defaultSince, flagTimelineSince)
+	cmd.Flags().BoolVar(&opts.IncludeAbsent, "include-absent", false, flagTimelineAbsent)
+	ncli.SetCommandScope(cmd, "offline_read", "environment")
 	return cmd
 }
 
@@ -60,6 +63,8 @@ func (a *app) renderTimeline(r workflow.StationTimeline) error {
 		detail := firstNonEmpty(timelineWords[string(e.Transition)], trendWords[e.Gap], e.Gap)
 		if e.Ambiguous {
 			detail = msgTimelineAmbiguous
+		} else if e.Kind == "absent" {
+			detail = msgTimelineAbsent
 		}
 		t.add(timeCell(e.ObservedAt), e.Controller, timelineWords[e.Kind], string(e.Dimension),
 			dash(e.AP), dash(e.SSID), addrCell(e.Address), addrCell(e.IPv6), intCell(e.VLAN), intCell(e.AuthorizedVLAN), dash(detail))

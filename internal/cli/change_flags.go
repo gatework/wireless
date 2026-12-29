@@ -57,6 +57,9 @@ func (a *app) changeCommand() *cobra.Command {
 	f.BoolVar(&o.save, "save", false, flagSave)
 	f.StringVar(&o.journal, "journal", "", "旧版目录选项，执行记录由环境统一管理")
 	cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
+	ncli.DescribeChangeActions(cmd, []string{"action"}, []string{"confirm"})
+	ncli.SetChoices(f.Lookup("action"), "kick", "block", "unblock")
+	ncli.SetFlagContract(f.Lookup("ticket"), ncli.FlagContract{Requires: []string{"plan"}})
 	return cmd
 }
 

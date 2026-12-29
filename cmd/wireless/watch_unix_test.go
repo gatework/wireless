@@ -39,11 +39,20 @@ func TestWatchSIGTERM(t *testing.T) {
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWatchSIGTERM$")
 	cmd.Dir = home
 	root := filepath.Join(home, ".gatework")
-	if err := os.Mkdir(root, 0700); err != nil {
+	// --no-settings skips the module settings only. Give watch a managed
+	// environment with no devices so the child cannot dial a controller.
+	config := filepath.Join(root, "environments", "default", "config")
+	if err := os.MkdirAll(config, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
-		t.Fatal(err)
+	for path, body := range map[string]string{
+		filepath.Join(root, "gatework.yml"):      "layout_version: 4\n",
+		filepath.Join(config, "environment.yml"): "inventory: inventory.yml\n",
+		filepath.Join(config, "inventory.yml"):   "devices: []\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cmd.Env = []string{"WIRELESS_TEST_WATCH_CHILD=1", "HOME=" + home}
 	var stdout bytes.Buffer

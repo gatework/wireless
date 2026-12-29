@@ -63,6 +63,15 @@ func TestTimelineReplaysOneMACWithoutDialing(t *testing.T) {
 	if !association || !auth || r.Incomplete {
 		t.Fatalf("expected association and authorized VLAN: %s", raw)
 	}
+	const unseen = "0200-5eff-fffe"
+	ordinary := decode[workflow.StationTimeline](t, l.run(cli.ExitOK, nil, "timeline", unseen)).Result
+	if len(ordinary.Events) != 0 || ordinary.ClientSamples != 1 {
+		t.Fatalf("default timeline changed: %+v", ordinary)
+	}
+	detailed := decode[workflow.StationTimeline](t, l.run(cli.ExitOK, nil, "timeline", unseen, "--include-absent")).Result
+	if len(detailed.Events) != 1 || detailed.Events[0].Kind != "absent" || !detailed.Events[0].SourceDigest.Valid() || detailed.Incomplete {
+		t.Fatalf("missing complete table evidence: %+v", detailed)
+	}
 	empty := decode[workflow.StationTimeline](t, l.run(cli.ExitIncomplete, nil, "timeline", stationMAC, "--select", "site=elsewhere"))
 	if len(empty.Result.Events) != 0 {
 		t.Fatal("empty selection widened to all controllers")

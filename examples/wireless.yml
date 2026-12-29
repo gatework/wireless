@@ -6,22 +6,21 @@
 # snapshot: "<snapshot ID>"
 
 # Queries read local evidence by default. Use --live for a fresh query
-# or cache refresh to apply the configured TTLs.
+# or cache refresh for an explicit scoped collection.
 cache:
   refresh: auto                  # auto | live | offline
-  timeout: 45s                   # refresh budget of one query
   retry_after: 2m                # leave a failing controller alone this long
-  ttl:
-    clients: 5m
-    dot1x_sessions: 5m
-    mac_sessions: 5m
-    blocked_macs: 10m
-    access_points: 30m
-    bss: 30m
-    ip_conflicts: 1h
-    configuration: 24h
+  # Optional per-dimension overrides only tighten the shared freshness limits.
+  # ttl:
+  #   clients: 30m
+  #   dot1x_sessions: 30m
+  #   mac_sessions: 30m
+  #   blocked_macs: 2h
+  #   access_points: 2h
+  #   bss: 2h
+  #   ip_conflicts: 2h
+  #   configuration: 48h
 
-parallel: 8
 # Zone for controller timestamps when the configuration has no
 # "clock timezone" line.
 timezone: Asia/Shanghai
@@ -32,17 +31,15 @@ changes:
   require_ticket: false
   # windows: ["Mon,Tue,Wed,Thu,Fri 01:00-05:00"]
 
-controllers:
-  - {id: ac1, host: 192.0.2.10, name: AC-HQ, site: hq, role: wlc}
-  - {host: 192.0.2.20, name: AC-BRANCH}
-
-ssh:
-  host_key_policy: strict        # strict | accept-new | replace (requires known_hosts)
-  # known_hosts: known_hosts
-  # jump_host: ops@bastion.example.com
-  login_timeout: 30s
-  command_timeout: 5m            # large controllers print MBs of client detail
-  connect_retries: 1
+# Shared settings belong in config/environment.yml, for example:
+# inventory: devices.yml
+# collect:
+#   max_parallel: 50
+#   modules:
+#     wireless: {parallel: 10, device_timeout: 10m}
+# ssh: {host_key_policy: strict, login_timeout: 30s, command_timeout: 5m}
+# freshness: {fast: 30m, runtime: 2h, running_config: 48h}
+# Put controllers in devices.yml using platform: h3c_wireless.
 
 # Diagnosis thresholds not covered by the quality model.
 thresholds:
@@ -96,7 +93,7 @@ history_days: 7
 # min_severity, signed with $WIRELESS_WEBHOOK_SECRET (HMAC-SHA256 in the
 # X-Netops-Signature header).
 # watch:
-#   interval: 2m
+#   interval: 30m
 #   sweep: "0 */6 * * *"
 #   sweep_timeout: 30m            # includes waiting for a client sampling job
 #   events:

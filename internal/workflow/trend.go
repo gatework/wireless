@@ -12,6 +12,7 @@ import (
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/controller"
 	"github.com/gatework/wireless/trend"
@@ -28,6 +29,17 @@ type observationKey struct {
 	dimension evidence.Dimension
 	at        time.Time
 	digest    evidence.Digest
+}
+
+// An observationReader owns one replay's probe definitions and de-duplication
+// state. Timeline, mobility and fleet trends accept the same command evidence.
+type observationReader struct {
+	vendor Vendor
+	seen   map[observationKey]bool
+}
+
+func newObservationReader(v Vendor) observationReader {
+	return observationReader{vendor: v, seen: map[observationKey]bool{}}
 }
 
 // historyKey validates the member envelope before selecting any commands.
@@ -52,7 +64,7 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 		return trend.Report{}, err
 	}
 	start := opts.End.Add(-opts.Window).Add(-opts.Window)
-	seen := map[observationKey]bool{}
+	reader := newObservationReader(v)
 	err = history.Walk(ctx, start, opts.End, func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -63,7 +75,7 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 		}
 		c.Host = d.Mgmt
 		s := trend.Sample{Collection: id, Controller: d.ID, DeviceKey: key, Site: d.Site, Attempt: at}
-		selected := selectTables(&s, c, r, seen)
+		selected := reader.selectTables(&s, d, c, r)
 		if len(selected.Outputs) > 0 {
 			snap, err := v.DecodeContext(ctx, selected)
 			if err != nil {
@@ -91,7 +103,7 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 	return a.ReportContext(ctx, slices.Sorted(maps.Keys(expected)))
 }
 
-func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[observationKey]bool) capture.Capture {
+func (reader observationReader) selectTables(s *trend.Sample, d device.Device, c capture.Capture, r cache.Receipt) capture.Capture {
 	selected := capture.Capture{Host: c.Host, Prompt: c.Prompt, DeviceKey: s.DeviceKey}
 	if controller.ReceiptFailure(r) != "" {
 		s.Failure = "collection_failed"
@@ -102,7 +114,7 @@ func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[
 		if dim.Dimension != wireless.DimensionClients && dim.Dimension != wireless.DimensionAccessPoints {
 			continue
 		}
-		if reason := includeObservation(s, &selected, c, dim, seen); reason != "" {
+		if reason := reader.includeObservation(s, d, &selected, c, dim); reason != "" {
 			s.Failure = reason
 			if dim.Dimension == wireless.DimensionClients {
 				s.ClientGap = true
@@ -115,9 +127,9 @@ func selectTables(s *trend.Sample, c capture.Capture, r cache.Receipt, seen map[
 	return selected
 }
 
-func includeObservation(s *trend.Sample, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt, seen map[observationKey]bool) string {
+func (reader observationReader) includeObservation(s *trend.Sample, d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) string {
 	n := len(dst.Outputs)
-	if reason := selectObservation(s.DeviceKey, dst, c, dim, seen); reason != "" || len(dst.Outputs) == n {
+	if reason := reader.selectObservation(d, dst, c, dim); reason != "" || len(dst.Outputs) == n {
 		return reason
 	}
 	if dim.Dimension == wireless.DimensionClients {
@@ -130,12 +142,21 @@ func includeObservation(s *trend.Sample, dst *capture.Capture, c capture.Capture
 
 // selectObservation admits a new sample only when every command agrees
 // with the receipt and the sample has not already been counted.
-func selectObservation(deviceKey string, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt, seen map[observationKey]bool) string {
+func (reader observationReader) selectObservation(d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) string {
 	if dim.Source == cache.SourceReused {
 		return ""
 	}
 	if dim.Source != cache.SourceCollected || dim.Identity == cache.IdentityMismatch || !dim.Status.Complete() || dim.ObservedAt.IsZero() || len(dim.Commands) == 0 {
 		return "incomplete_dimension"
+	}
+	// The decoder chooses tables by command, not by receipt dimension. Without
+	// this check a valid client reply listed under an unrelated dimension
+	// could manufacture an association or a negative observation.
+	expected := ops.Commands(reader.vendor, d, []evidence.Dimension{dim.Dimension})
+	if !slices.EqualFunc(expected, dim.Commands, func(want string, got cache.CommandReceipt) bool {
+		return want == got.Command
+	}) {
+		return "missing_command"
 	}
 	var outputs []capture.Output
 	var digests strings.Builder
@@ -156,11 +177,11 @@ func selectObservation(deviceKey string, dst *capture.Capture, c capture.Capture
 	if !oldest.Equal(dim.ObservedAt) {
 		return "incomplete_dimension"
 	}
-	key := observationKey{deviceKey, dim.Dimension, dim.ObservedAt.UTC(), evidence.DigestString(digests.String())}
-	if seen[key] {
+	key := observationKey{dst.DeviceKey, dim.Dimension, dim.ObservedAt.UTC(), evidence.DigestString(digests.String())}
+	if reader.seen[key] {
 		return ""
 	}
-	seen[key] = true
+	reader.seen[key] = true
 	dst.Outputs = append(dst.Outputs, outputs...)
 	return ""
 }

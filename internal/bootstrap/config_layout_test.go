@@ -76,10 +76,25 @@ func TestWirelessLayoutRetainsHistoryAfterCacheRemoval(t *testing.T) {
 	}
 }
 
+func TestWirelessLayoutLegacyParallel(t *testing.T) {
+	t.Parallel()
+	e := nboot.Env{App: "wireless", Environ: map[string]string{"GATEWORK_HOME": t.TempDir()}}
+	for _, value := range []string{"8", "50"} {
+		if err := bootstrap.ValidateLayoutSettings(e, []byte("parallel: "+value)); err != nil {
+			t.Errorf("valid legacy parallel %s: %v", value, err)
+		}
+	}
+	for _, value := range []string{"null", "0", "-1", "2.5", "'8'"} {
+		if err := bootstrap.ValidateLayoutSettings(e, []byte("parallel: "+value)); err == nil {
+			t.Errorf("accepted invalid parallel %s", value)
+		}
+	}
+}
+
 func TestWirelessLayoutRejectsStorageOverrides(t *testing.T) {
 	t.Parallel()
 	e := nboot.Env{App: "wireless", Environ: map[string]string{"GATEWORK_HOME": t.TempDir()}}
-	for _, body := range []string{"cache: {dir: /tmp/old}", "journal: actions", "watch: {events: {file: /tmp/old}}", "environment: prod", "policy: ../../other.yml", "ssh: {known_hosts: /tmp/other}", "netdisco: {cache_directory: old}"} {
+	for _, body := range []string{"ssh: {login_timeout: 2s}", "cache: {timeout: 45s}", "cache: {dir: /tmp/old}", "journal: actions", "watch: {events: {file: /tmp/old}}", "environment: prod", "policy: ../../other.yml", "ssh: {known_hosts: /tmp/other}", "netdisco: {cache_directory: old}"} {
 		if err := bootstrap.ValidateLayoutSettings(e, []byte(body)); err == nil {
 			t.Errorf("accepted %q", body)
 		}
@@ -113,6 +128,10 @@ func TestWirelessLayoutRejectsNestedLinks(t *testing.T) {
 func TestWirelessLayoutReportsSharedControllerCache(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "gatework.yml"), "layout_version: 4\n", 0600)
 	config := filepath.Join(root, "environments", "lab", "config")
 	if err := os.MkdirAll(config, 0700); err != nil {
 		t.Fatal(err)
@@ -131,6 +150,10 @@ func TestWirelessLayoutReportsSharedControllerCache(t *testing.T) {
 func TestManagedWirelessTrustOverlay(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "gatework.yml"), "layout_version: 4\n", 0600)
 	layout := nboot.Env{App: "wireless", Environ: map[string]string{"GATEWORK_HOME": root}}
 	opts := bootstrap.Options{Offline: true, Environ: []string{"GATEWORK_HOME=" + root}}
 	dir := layout.ConfigDir()
@@ -140,10 +163,15 @@ func TestManagedWirelessTrustOverlay(t *testing.T) {
 	write(t, filepath.Join(dir, "devices.yml"), "devices: [{id: ac, mgmt: 192.0.2.10, platform: h3c_wireless}]\n", 0600)
 	write(t, filepath.Join(dir, "environment.yml"), "inventory: devices.yml\n", 0600)
 	write(t, layout.ConfigPath(), "ssh: {host_key_policy: replace}\n", 0600)
+	if _, err := bootstrap.Load(t.Context(), opts); !errors.Is(err, nboot.FieldError("ssh")) {
+		t.Fatalf("module transport override accepted: %v", err)
+	}
+	write(t, layout.ConfigPath(), "{}\n", 0600)
+	write(t, filepath.Join(dir, "environment.yml"), "inventory: devices.yml\nssh: {host_key_policy: replace}\n", 0600)
 	if _, err := bootstrap.Load(t.Context(), opts); !errors.Is(err, nboot.ErrConfig) {
 		t.Fatalf("implicit file allowed for replace: %v", err)
 	}
-	write(t, filepath.Join(dir, "environment.yml"), "inventory: devices.yml\nssh: {known_hosts: trusted}\n", 0600)
+	write(t, filepath.Join(dir, "environment.yml"), "inventory: devices.yml\nssh: {known_hosts: trusted, host_key_policy: replace}\n", 0600)
 	c, err := bootstrap.Load(t.Context(), opts)
 	if err != nil || c.SSH.KnownHosts != filepath.Join(dir, "trusted") {
 		t.Fatalf("explicit trust file not inherited: %v", err)

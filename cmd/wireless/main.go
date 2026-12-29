@@ -2,21 +2,11 @@
 package main
 
 import (
-	"context"
 	"os"
 
-	ncli "github.com/gatework/netops/v2/cli"
-
-	"github.com/gatework/wireless/internal/cli"
+	"github.com/gatework/wireless/command"
 )
 
 func main() {
-	os.Exit(ncli.RunAppProcess("wireless", cli.ProcessCommands, cli.BindResult, run))
-}
-
-func run(ctx context.Context) int {
-	home, _ := os.UserHomeDir()
-	return cli.Run(ctx, os.Args[1:], cli.Env{
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(), Home: home,
-	})
+	os.Exit(command.Main(os.Args[1:]))
 }

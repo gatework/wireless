@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/v2/admission"
+	"github.com/gatework/netops/v2/cache"
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
@@ -39,11 +41,11 @@ func (a *app) watchCommand() *cobra.Command {
 			if interval != 0 && !bootstrap.ValidWatchInterval(interval) {
 				return fmt.Errorf("%w: invalid --interval (minimum %s)", ncli.ErrUsage, bootstrap.MinWatchInterval)
 			}
-			dims, err := flags.resolve(a, false)
+			dims, err := flags.resolve(a, cmd, false)
 			if err != nil {
 				return err
 			}
-			if len(flags.names) == 0 {
+			if len(flags.names) == 0 && !cmd.Flags().Changed("kind") {
 				dims = nil
 			}
 			return a.watch(cmd.Context(), interval, rounds, dims, flags.parallel)
@@ -68,7 +70,7 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int, 
 		return bootstrap.ErrOffline
 	}
 	if interval == 0 {
-		interval = cfg.Watch.Interval
+		interval = cfg.Watch.SamplingInterval(selected)
 	}
 	bus, err := cfg.Events()
 	if err != nil {
@@ -90,7 +92,14 @@ func (a *app) watch(parent context.Context, interval time.Duration, rounds int, 
 		if len(dims) == 0 && name == jobClients {
 			dims = []evidence.Dimension{wireless.DimensionClients}
 		}
-		res, err := a.collectNotify(ctx, dims, parallel, true, notify)
+		ctx = admission.Scheduled(ctx)
+		var refresh *cache.Policy
+		if cfg.Environment != nil && cfg.Environment.Paths.Dir != "" && !a.live {
+			p := cfg.Cache.Cache()
+			p.Mode = cache.ModeAuto
+			refresh = &p
+		}
+		res, err := a.collectWithPolicy(ctx, dims, parallel, true, 0, notify, "", refresh)
 		if res.CollectionID != "" {
 			log.mu.Lock()
 			log.result.CollectionID = res.CollectionID

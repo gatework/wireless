@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	nboot "github.com/gatework/netops/v2/bootstrap"
+
 	"github.com/gatework/netops/v2/batch"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/collection"
@@ -31,6 +33,12 @@ func (a *app) collectSelected(ctx context.Context, dims []evidence.Dimension, pa
 	if err != nil {
 		return workflow.Collected{}, err
 	}
+	ctx, finish, err := nboot.BeginCollection(ctx, cfg.Environment, "wireless", "wireless", plan.Plan.Parallel)
+	if err != nil {
+		return workflow.Collected{}, err
+	}
+	defer finish()
+	plan.admitted = true
 	dialer, err := cfg.ConfigurationDialer(ctx)
 	if err != nil {
 		return workflow.Collected{}, err

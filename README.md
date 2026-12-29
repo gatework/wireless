@@ -2,9 +2,9 @@
 
 [无线运维三轮审查与验收](docs/atomic-review.md) · [按控制器、AP、射频和终端查询](docs/mcp-readiness.md)
 
-## Gatework 目录布局 v3
+## Gatework 目录布局 v4
 
-默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。
+默认根目录为 `~/.gatework`，也可将 `GATEWORK_HOME` 设为独立的绝对路径。升级时在新的空根目录运行 `netops settings init --environment lab`，保留原目录供只读核对。凭据单独交付。历史仅从可验证的原始证据重建，缓存重新采集。
 
 以下路径相对 `environments/<环境>/`。共享配置在 `config/environment.yml`，本模块设置在 `config/wireless.yml`。选择环境使用 `--environment lab` 或 `GATEWORK_ENVIRONMENT=lab`。设置文件及其策略、清单等引用须保留在当前环境的 `config/`。相对路径按所在文件解析，私密凭据另存 `secrets/`。
 
@@ -47,7 +47,21 @@ make check          # 规范门禁：fmt、tidy、vet、lint、arch、test、vul
 
 复制 [examples/wireless.yml](examples/wireless.yml) 到当前环境的 `config/wireless.yml`。用环境配置的 `env_file: ../secrets/devices.env` 引用凭据（权限 0600，参考 [examples/credentials.env.example](examples/credentials.env.example)），也可以直接用环境变量 `NC_H3C_WIRELESS_USERNAME` / `NC_H3C_WIRELESS_PASSWORD`。
 
-YAML 中的相对路径以设置文件所在目录为基准。旧 `WIRELESS_CACHE`、`cache.dir`、`journal` 和自定义事件文件路径均应移除。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT`、YAML 的 `snapshot` 顺序选择。联机凭据可由 `--env-file` 指定，进程环境变量优先于文件中的同名值。`--no-settings` 只跳过可选模块配置。环境设置与设备凭据来源保持有效。
+根目录 `gatework.yml` 设置 `layout_version: 4` 和 `collect: {parallel: 50}`。在 `config/environment.yml` 中配置本环境的设备、并发总额和模块例外。
+
+```yaml
+inventory: devices.yml
+collect:
+  max_parallel: 50
+  modules:
+    wireless: {parallel: 10, device_timeout: 10m}
+ssh: {host_key_policy: strict, login_timeout: 30s, command_timeout: 5m}
+freshness: {fast: 30m, runtime: 2h, running_config: 48h}
+```
+
+控制器清单使用平台 `h3c_wireless`。固定运行快照按 `--snapshot ID`、`WIRELESS_SNAPSHOT` 和模块设置 `snapshot` 的顺序选择。普通查询只读本地证据。显式 `--live` 的设备查询、巡检、补采和重试都受同机同一环境目录的并发总额以及宿主资源限制。同一模块有冲突的发布任务会提前失败。上例默认同时处理 10 台控制器，`--parallel` 可临时调高。每台控制器独立计算 `device_timeout`，调用方的更短时限仍生效。
+
+`netops wireless collect --all --kind runtime --dry-run --json` 返回 `result.kind`、`result.plan.requested_dimensions`、`result.plan.max_age` 和 `result.concurrency`。省略 `--kind` 或指定 `both` 采集运行态和当前配置。指定 `running-config` 只采配置。指定 `--dimension` 可按维度选取，不能同时指定 `--kind`。`cache refresh` 和 `watch` 也支持相同范围。只有显式指定正值 `--max-age` 才允许复用，复用上限取请求值和所有所需维度时效中的最小值。模块中的 `cache.ttl` 只能缩短特定维度的有效期。
 
 `wireless status` 同时列出有数据、缺档和仅有失败记录的控制器。用 `--json` 可读取每台控制器的维度观测时间以及已知的最近刷新结果。
 
@@ -57,7 +71,7 @@ YAML 中的相对路径以设置文件所在目录为基准。旧 `WIRELESS_CACH
 
 ## 配置采集
 
-`wireless collect --all --dimension configuration --parallel 50 --json` 只读采集配置。连接瞬时失败时定向补采一次，两轮各自保留回执。配置对象与原始证据在私有环境库中一同入库。详见[配置采集、私有索引与旧批次回放](docs/configuration-index.md)。
+`wireless collect --all --kind running-config --json` 只读采集配置。连接瞬时失败时定向补采一次，两轮各自保留回执。配置对象与原始证据在私有环境库中一同入库。详见[配置采集、私有索引与旧批次回放](docs/configuration-index.md)。
 
 ## 按采集 ID 复核无线终端
 
@@ -94,6 +108,7 @@ wireless rf --band 5g                    # 信道规划、终端质量最差的 
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
 wireless timeline 0200-5e10-0001 --since 24h --json  # 跨批次关联、认证与冲突记录
+wireless timeline 0200-5e10-0001 --since 30m --include-absent  # 逐台核对完整关联表中的缺席
 wireless watch --all --interval 2m             # 持续采样，人读输出和事件记录
 wireless watch --all --interval 2m --rounds 3 --json  # 三轮结束后输出一份结果
 wireless trend                           # 站点容量与体验，近 24 小时对比前 24 小时
@@ -111,7 +126,6 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 通用参数：
 
-- `--settings FILE` 指定 Wireless 运行设置。
 - `--environment lab` 选择设备环境。环境文件 `~/.gatework/environments/lab/config/environment.yml` 的 `inventory` 指向设备清单。无线控制器的平台为 `h3c_wireless`。
 - `--snapshot ID` 回放该环境内已导入的运行回显。上例的 `SNAPSHOT_ID` 和 `PLAN_ID` 分别取自导入和规划输出。
 - 独立运行的缓存使用 `cache/wireless/`，环境中的控制器回显存入 `cache/shared/`。旧 `--cache-dir` 和 `--journal` 参数已停用。
@@ -136,13 +150,13 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 范围、批次、历史与升级请参见[采集与证据契约](docs/collection-lifecycle.md)。
 
-终端查询、控制器概览和巡检默认读取本地证据。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect --all` 再查询。按年龄复用使用 `wireless collect --select site=hq --max-age 5m`。需要忽略缓存时使用 `wireless cache refresh --select site=hq`。刷新发布新的环境批次，已发布的历史观测保持不变。
+终端查询、控制器概览和健康检查默认读取本地证据。客户端与认证会话默认可复用 30 分钟，其他运行态 2 小时，配置 48 小时。显式启动的 `watch` 默认每 30 分钟检查客户端或认证会话，指定其他运行态维度时每 2 小时检查一次，单独检查配置时每 48 小时一次。混合维度取最短默认周期。显式的 `--interval` 或模块 `watch.interval` 仍然优先。用 `wireless status` 查看数据时间。要查看控制器当前状态，可用 `wireless find alice --live` 刷新本次查询所需的数据，或先运行 `wireless collect --all` 再查询。按年龄复用使用 `wireless collect --select site=hq --max-age 5m`。需要忽略缓存时使用 `wireless cache refresh --select site=hq`。刷新发布新的环境批次，已发布的历史观测保持不变。
 
 `wireless watch --all` 定期采集终端列表、记录终端位置。显式指定 `--dimension` 后只采集所选维度，不执行全量 sweep。`--interval` 最短为 30s，默认使用 `watch.interval`。要定期采集全部维度，可在设置中配置 `watch.sweep`。两类任务串行执行，`watch.sweep_timeout` 默认 30 分钟，包含等待时间。部分控制器失败或本地持久化失败会反映在作业结果中。运行历史可用 `wireless status` 查看。采集或作业失败会写入事件日志，也可配置签名 Webhook。服务与设置示例见 `examples/wireless-watch.service` 和 `examples/wireless.yml`。
 
 ## 历史趋势和处置边界
 
-`timeline MAC` 仅读取已选环境的历史批次。终端关联与认证表有各自的采样时间和来源摘要。认证事件保留初始 VLAN 和授权 VLAN。采样中断、同批多个关联或 SSID 改变时不推断漫游。缺测或多处关联返回已知事件和退出码 1。
+`timeline MAC` 仅读取已选环境的历史批次。终端关联与认证表有各自的采样时间和来源摘要。认证事件保留初始 VLAN 和授权 VLAN。采样中断、同批多个关联或 SSID 改变时不推断漫游。缺测或多处关联返回已知事件和退出码 1。加 `--include-absent` 可查看完整关联表中未见该 MAC 的时间点。单台 AC 未见不能证明终端掉线，先按批次核对其他 AC 和缺测记录。
 
 `health --collect` 将规则汇总和对象证据原子写入本批次。私有环境库保留对象、策略摘要、观测时间及来源。未达到采样门槛、被替换或未再次观测到的对象不能据此认定恢复。
 

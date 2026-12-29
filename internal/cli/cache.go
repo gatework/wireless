@@ -122,19 +122,15 @@ func (a *app) selectedCaptures(ctx context.Context, cfg *bootstrap.Config, dims 
 
 // refresh reads a fixed snapshot or applies the cache policy to the selected targets.
 func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidence.Dimension) ([]capture.Capture, workflow.Freshness, error) {
-	if cfg.Snapshot != "" {
-		if cfg.Cache.Mode == workflow.ModeLive {
-			return nil, workflow.Freshness{}, fmt.Errorf("%w: live refresh conflicts with a fixed snapshot", bootstrap.ErrConfig)
-		}
-		targets, err := a.targets(ctx, cfg)
-		if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
-			return nil, workflow.Freshness{}, err
-		}
-		return a.fixedEvidence(ctx, cfg, targets, dims)
+	if cfg.Snapshot != "" && cfg.Cache.Mode == workflow.ModeLive {
+		return nil, workflow.Freshness{}, fmt.Errorf("%w: live refresh conflicts with a fixed snapshot", bootstrap.ErrConfig)
 	}
 	targets, err := a.targets(ctx, cfg)
 	if err != nil && !errors.Is(err, bootstrap.ErrNoTargets) {
 		return nil, workflow.Freshness{}, err
+	}
+	if cfg.Snapshot != "" {
+		return a.fixedEvidence(ctx, cfg, targets, dims)
 	}
 	if cfg.Cache.Mode != workflow.ModeOffline {
 		if err := collection.ValidateTargets(ctx, targets); err != nil {
@@ -147,6 +143,11 @@ func (a *app) refresh(ctx context.Context, cfg *bootstrap.Config, dims []evidenc
 			return captures, fr, readErr
 		}
 	}
+	ctx, finish, err := cfg.BeginRead(ctx)
+	if err != nil {
+		return nil, workflow.Freshness{}, err
+	}
+	defer finish()
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return nil, workflow.Freshness{}, err

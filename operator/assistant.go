@@ -26,6 +26,24 @@ func WithSensitiveRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sensitiveGrant{}, true)
 }
 
+const findTarget = "IP、网段或完整 MAC"
+
+func describeFind(item *op.Operation, props map[string]any, live bool) {
+	item.Description = "跨控制器定位终端与 AP。默认支持 " + findTarget + "。"
+	item.Usage = "wireless find <IP|网段|完整 MAC> [flags]"
+	if live {
+		item.Description = "在线采集，需限定控制器。" + item.Description
+		item.Usage += " --live --select <控制器>"
+	}
+	if target, ok := props["target"].(map[string]any); ok {
+		target["description"] = findTarget
+	}
+	// Permission projection drops this entire property for non-sensitive users.
+	if field, ok := props["include_sensitive"].(map[string]any); ok {
+		field["description"] = "需 sensitive_read 权限。显式设为 true 后可按账号、AP 名或 MAC 片段查询，并允许返回账号、SSID 和 AP 名。"
+	}
+}
+
 func restrictAssistant(item *op.Operation, id string, bound bool) {
 	// Replay providers already use separate, narrow wire types. Handoffs never
 	// invoke a device or return the reviewed plan's command text.
@@ -44,15 +62,10 @@ func restrictAssistant(item *op.Operation, id string, bound bool) {
 			item.InputSchema["anyOf"] = stationInputs(false)
 		}
 	}
-	envelope, _ := item.OutputSchema["properties"].(map[string]any)
-	shape, _ := envelope["result"].(map[string]any)
-	projectSchema(shape, bound, base == "collect")
-	if defs, ok := item.OutputSchema["$defs"].(map[string]any); ok {
-		for _, value := range defs {
-			decl, _ := value.(map[string]any)
-			projectSchema(decl, bound, false)
-		}
+	if base == "find" {
+		describeFind(item, props, strings.HasSuffix(id, ".live"))
 	}
+	projectResult(item, bound)
 	if strings.HasSuffix(id, ".live") {
 		requireLiveScope(item, props)
 	}
@@ -68,7 +81,13 @@ func restrictAssistant(item *op.Operation, id string, bound bool) {
 			delete(args, "include_sensitive")
 		}
 		if !sensitive && privateSelector(base, args) {
-			return invalid(id), nil
+			doc := invalid(id)
+			if base == "find" && args["target"] != nil {
+				doc["issues"] = []any{map[string]string{
+					"code": "invalid_arguments", "field": "target", "reason": "invalid_value", "expected": findTarget,
+				}}
+			}
+			return doc, nil
 		}
 		doc, err := invoke(ctx, args)
 		if err != nil || doc == nil {
@@ -76,6 +95,28 @@ func restrictAssistant(item *op.Operation, id string, bound bool) {
 		}
 		exported := base == "collect" && in["export"] == true && doc["artifacts"] != nil
 		return projectResponse(doc, sensitive, exported)
+	}
+}
+
+// RestrictResultSchema narrows the advertised result for a caller without
+// sensitive_read. Pass an independent descriptor from Registry.Operations.
+// The invocation still requires an explicit per-request sensitive grant.
+func RestrictResultSchema(item *op.Operation) {
+	props, _ := item.InputSchema["properties"].(map[string]any)
+	if strings.HasPrefix(item.ID, "wireless.") && props["include_sensitive"] != nil {
+		projectResult(item, false)
+	}
+}
+
+func projectResult(item *op.Operation, sensitive bool) {
+	envelope, _ := item.OutputSchema["properties"].(map[string]any)
+	shape, _ := envelope["result"].(map[string]any)
+	projectSchema(shape, sensitive, item.ID == "wireless.collect")
+	if defs, ok := item.OutputSchema["$defs"].(map[string]any); ok {
+		for _, value := range defs {
+			decl, _ := value.(map[string]any)
+			projectSchema(decl, sensitive, false)
+		}
 	}
 }
 

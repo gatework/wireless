@@ -35,7 +35,7 @@ func routes() []op.Route {
 		{Path: "collect", Effect: "collect", Flags: "all dimension parallel max-age"},
 		{Path: "collect", Action: "preview", Effect: "read", Flags: "all dimension parallel max-age", Fixed: []string{"--dry-run"}},
 		{Path: "health", Action: "collect", Effect: "collect", Flags: "all fail-on max-age", Fixed: []string{"--collect"}},
-		{Path: "timeline", Operands: "target", Effect: "read", Flags: "since"},
+		{Path: "timeline", Operands: "target", Effect: "read", Flags: "since include-absent"},
 		{Path: "trend", Effect: "read", Flags: "group-by since top"},
 		{Path: "status", Effect: "read", Flags: "snapshot"},
 		{Path: "watch", Effect: "watch", Flags: "all dimension parallel interval rounds"},
