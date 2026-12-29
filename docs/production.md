@@ -57,7 +57,7 @@ wireless status --settings "$settings" --offline --json
 wireless trend --settings "$settings" --group-by site --select id=ac1 --json
 ```
 
-- 默认立即采样，再按 2 分钟间隔采终端。单轮预算是间隔的两倍。可选 `watch.sweep` 全量采集的 `watch.sweep_timeout` 默认 30 分钟，两类预算都包含排队。只有现场批准后才启用全量采集。核对时区和设备并发限制。
+- 默认立即采样，再按 30 分钟间隔检查终端。单轮预算是间隔的两倍。可选 `watch.sweep` 全量采集的 `watch.sweep_timeout` 默认 30 分钟，两类预算都包含排队。只有现场批准后才启用全量采集。核对时区和设备并发限制。
 - 建议覆盖至少两个完整的 24 小时窗口和业务高峰。每轮比较成功数与计划数，检查各 AC 的观测时间、实际间隔、CPU、常驻内存、磁盘增量及 AC 登录负载。对比采集前后的设备压力。若高峰持续超过采样预算，先缩小范围或调长间隔。
 - 同时查询站点、SSID、AP，按[指标口径](operations-roadmap.md)抽查同批射频、站点映射、跨窗口和断点。只有终端采样时，AP 组与射频经常缺测。趋势退出 1 时看 `result.incomplete`、两期的 `reasons` 和样本数，不能将空值补零。
 - 在测试环境演练单 AC 超时、存储不可写、通知失败、正常停止和重启。恢复后检查下一轮与新历史都可见，核对停止耗时小于单元的 `TimeoutStopSec`。有未解释的数据缺口、资源持续增长或恢复失败时暂停扩容。

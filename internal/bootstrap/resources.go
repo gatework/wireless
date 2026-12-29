@@ -52,6 +52,27 @@ func LocalRequest(ctx context.Context) (context.Context, error) {
 	return limits.Local(ctx)
 }
 
+// CollectionRequest checks file capacity for every collection. Linked calls
+// and watch rounds already carry their own connection and output limits.
+func CollectionRequest(ctx context.Context, workers int, foreground bool) (context.Context, error) {
+	if err := nbootstrap.PrepareFileLimit(ctx, workers); err != nil {
+		return nil, err
+	}
+	if !foreground {
+		return ctx, nil
+	}
+	return ncbootstrap.LocalCollection(ctx, workers)
+}
+
+// BeginRead admits a live query into the same local device limits as a
+// collection. Pinned evidence and cache-only reads never create a job.
+func (c *Config) BeginRead(ctx context.Context) (context.Context, func(), error) {
+	if c.Cache.Mode == workflow.ModeOffline || c.Snapshot != "" {
+		return ctx, func() {}, ctx.Err()
+	}
+	return nbootstrap.BeginCollection(ctx, c.Environment, "wireless", "wireless", c.Parallel)
+}
+
 // Vendor returns the H3C vendor in the configured time zone.
 func (c *Config) Vendor() *h3c.Vendor { return h3c.New(h3c.Options{Location: c.Location}) }
 
@@ -221,6 +242,12 @@ func (c *Config) Targets(ctx context.Context, selectors []string) ([]device.Devi
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	return c.SelectTargets(ctx, sel)
+}
+
+// EmptyInventory distinguishes a loaded, empty environment from a selection
+// that excluded all controllers in a non-empty or unavailable inventory.
+func (c *Config) EmptyInventory() bool {
+	return c.Environment != nil && c.members != nil && c.members.Len() == 0
 }
 
 // SelectTargets resolves controllers using a parsed inventory selector.

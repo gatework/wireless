@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func TestCompareRejectsUncorroboratedFleetClaim(t *testing.T) {
 	row := assess.Observation{Rule: string(health.RuleDuplicateMAC), DeviceKey: "a", Subject: "client:" + mac.H3C(), Status: "fail", ObservationID: "aa"}
 	e := evaluation{rows: []assess.Observation{row}}
 	e.verifyClaims(map[wireless.MAC]int{mac: 2})
-	if e.rows[0] != row {
+	if !reflect.DeepEqual(e.rows[0], row) {
 		t.Fatal(e.rows)
 	}
 	e.verifyClaims(map[wireless.MAC]int{mac: 1})

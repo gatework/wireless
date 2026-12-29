@@ -66,7 +66,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagWeak       = "仅列出有弱信号终端的 AP，详情仅列出正值 RSSI 低于该值的终端，0 表示全部"
 	flagLimit      = "文本列表最多显示的条数，0 表示全部；ap 列表显式指定时也限制 JSON 结果"
 	flagSince      = "本地漫游采样的回看时长，如 1h、24h"
-	flagInterval   = "终端采样间隔，最短 30s，默认取设置中的 watch.interval"
+	flagInterval   = "采样间隔，最短 30s。优先取 watch.interval，否则按所选维度中最短的默认周期"
 	flagBand       = "按 2.4g、5g 或 6g 筛选信道规划"
 	flagFile       = "批量目标文件：每行一个 MAC、IP 或账号，# 开头为注释"
 	flagAll        = "将同一输入命中的所有终端 MAC 纳入计划"
@@ -331,16 +331,18 @@ var trendWords = map[string]string{
 
 const (
 	shortTimeline        = "回看单个 MAC 的关联、认证、漫游和地址冲突记录"
-	exampleTimeline      = "  wireless timeline 0200-5e10-0001 --since 24h --json"
+	exampleTimeline      = "  wireless timeline 0200-5e10-0001 --since 24h --json\n  wireless timeline 0200-5e10-0001 --since 30m --include-absent"
 	flagTimelineSince    = "从现在向前回看的时长，如 1h、24h"
+	flagTimelineAbsent   = "列出各 AC 完整关联表未见该 MAC 的采样，单台未见不能证明全域掉线"
+	msgTimelineAbsent    = "仅此 AC 的完整关联表未见，请核对同批其他 AC"
 	errTimelineSource    = "终端时间线仅读取采集历史，不能使用 --live 或 --snapshot"
 	msgTimelineEmpty     = "所选时段与控制器中没有该 MAC 的观测记录。\n"
-	msgTimelineAmbiguous = "多条关联，无法判定漫游"
+	msgTimelineAmbiguous = "关联证据冲突，无法判定漫游"
 )
 
 var headStationTimeline = []string{"采样时间", "AC", "事件", "数据表", "AP", "SSID", "地址", "IPv6", "VLAN", "授权 VLAN", "说明"}
 var timelineWords = map[string]string{
-	"association": "关联", "authentication": "认证", "ip_conflict": "地址冲突", "gap": "缺测",
+	"association": "关联", "absent": "未见关联", "authentication": "认证", "ip_conflict": "地址冲突", "gap": "缺测",
 	"roam": "漫游", "inter_ac_roam": "跨 AC 漫游", "reassoc": "重新关联",
 }
 

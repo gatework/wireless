@@ -39,6 +39,11 @@ func (a *app) listBlacklist(ctx context.Context) error {
 	if err := collection.ValidateTargets(ctx, targets); err != nil {
 		return err
 	}
+	ctx, finish, err := cfg.BeginRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
 	dialer, err := cfg.Dialer(ctx)
 	if err != nil {
 		return err

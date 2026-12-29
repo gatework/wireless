@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+
 	"github.com/spf13/cobra"
 
 	ncli "github.com/gatework/netops/v2/cli"
@@ -73,13 +75,15 @@ type queryState struct {
 type app struct {
 	commandOptions
 	queryState
-	env               Env
-	invocation        *ncli.Invocation
-	delivery          *ncli.Delivery
-	json, resultReady bool
-	cfg               *bootstrap.Config
-	known             map[netip.Addr]device.Device
-	fresh             *workflow.Freshness
+	collectionPolicy     *nbootstrap.ResolvedCollection
+	env                  Env
+	invocation           *ncli.Invocation
+	delivery             *ncli.Delivery
+	json, resultReady    bool
+	foregroundCollection bool
+	cfg                  *bootstrap.Config
+	known                map[netip.Addr]device.Device
+	fresh                *workflow.Freshness
 }
 
 // Run executes the command line and returns the exit code.
@@ -168,7 +172,10 @@ func (a *app) root() *cobra.Command {
 			if cmd.Flags().Changed("cache-dir") && strings.TrimSpace(a.cacheDir) == "" {
 				return ncli.WithIssue(ncli.ErrUsage, "cache-dir", "invalid_value")
 			}
-			if cmd.Name() != "watch" {
+			// Only a standalone collect may defer admission until target selection.
+			a.foregroundCollection = cmd.Name() == "collect" && cmd.Parent() == cmd.Root() &&
+				!a.env.linked && a.env.OperatorEnvironment == "" && layoutFor(a.env).Environ["GATEWORK_SERVICE_LIMITS"] != "1"
+			if cmd.Name() != "watch" && !a.foregroundCollection {
 				ctx, err := bootstrap.LocalRequest(cmd.Context())
 				if err != nil {
 					return err
@@ -212,13 +219,14 @@ func (a *app) root() *cobra.Command {
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
 		a.rfCommand(), a.roamCommand(), a.trendCommand(), a.timelineCommand(), a.watchCommand(), a.statusCommand(), a.cacheCommand(), a.snapshotCommand(),
 	)
-	ncli.ApplySections(root,
-		ncli.Section{ID: "station", Title: "终端与接入定位：", Commands: []string{"find", "client", "ap", "auth", "conflicts", "timeline"}},
-		ncli.Section{ID: "radio", Title: "无线巡检与漫游：", Commands: []string{"summary", "health", "rf", "roam", "trend"}},
-		ncli.Section{ID: "collection", Title: "采集与运行状态：", Commands: []string{"collect", "cache", "snapshot", "watch", "status", "inspect"}},
-		ncli.Section{ID: "changes", Title: "终端处置与黑名单：", Commands: []string{"change", "block"}},
-		ncli.Section{ID: "settings", Title: "工具设置：", Commands: []string{"settings"}},
-	)
+	(ncli.Workflows{
+		Query:    []string{"find", "client", "ap", "auth", "conflicts", "timeline"},
+		Inspect:  []string{"summary", "health", "rf", "roam", "trend", "status", "inspect"},
+		Collect:  []string{"collect", "watch"},
+		Evidence: []string{"cache", "snapshot"},
+		Change:   []string{"change", "block"},
+		Settings: []string{"settings"},
+	}).Apply(root)
 	return root
 }
 

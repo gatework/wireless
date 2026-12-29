@@ -59,6 +59,17 @@ type StationEvent struct {
 // Timeline never refreshes the cache. Only complete receipts for this exact
 // MAC in [start,end) can supply a fact. Missing samples break movement inference.
 func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start, end time.Time, p roam.Params, expected map[string]bool) (StationTimeline, error) {
+	return TimelineOptions{}.Replay(ctx, h, v, mac, start, end, p, expected)
+}
+
+// TimelineOptions changes the projection, never the movement inference.
+type TimelineOptions struct {
+	IncludeAbsent bool // expose complete, per-controller client tables without a match
+}
+
+// Replay reads verified history only. An absence on one controller says nothing
+// about the station's association on another controller at the same instant.
+func (o TimelineOptions) Replay(ctx context.Context, h History, v Vendor, mac wireless.MAC, start, end time.Time, p roam.Params, expected map[string]bool) (StationTimeline, error) {
 	if err := ctx.Err(); err != nil {
 		return StationTimeline{}, err
 	}
@@ -94,16 +105,26 @@ func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start,
 		return StationTimeline{}, ctx.Err()
 	}
 	out.coverage(observed, expected)
-	out.movements(p)
+	out.movements(p, reader.polls)
+	if !o.IncludeAbsent {
+		out.Events = slices.DeleteFunc(out.Events, func(e StationEvent) bool { return e.Kind == "absent" })
+	}
 	return out, nil
 }
 
 // A reader belongs to one replay. Movement inference and station timelines
 // share device, receipt, command and deduplication checks.
 type stationReader struct {
-	vendor      Vendor
+	observationReader
 	clientsOnly bool
-	seen        map[observationKey]bool
+	polls       map[clientPoll]int
+}
+
+// Reused replies and exact repeats have already been discarded. Two distinct
+// tables for one controller at one instant cannot establish an ordering.
+type clientPoll struct {
+	device string
+	at     time.Time
 }
 
 type stationMember struct {
@@ -114,7 +135,7 @@ type stationMember struct {
 }
 
 func newStationReader(v Vendor, clientsOnly bool) stationReader {
-	return stationReader{vendor: v, clientsOnly: clientsOnly, seen: map[observationKey]bool{}}
+	return stationReader{observationReader: newObservationReader(v), clientsOnly: clientsOnly, polls: map[clientPoll]int{}}
 }
 
 func (r stationReader) read(ctx context.Context, id string, at time.Time, d device.Device, c capture.Capture, receipt cache.Receipt) (stationMember, error) {
@@ -143,7 +164,7 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 		default:
 			continue
 		}
-		if reason := selectObservation(key, &selected, c, dim, r.seen); reason != "" {
+		if reason := r.selectObservation(d, &selected, c, dim); reason != "" {
 			m.gap(dim.Dimension, reason)
 		}
 	}
@@ -153,6 +174,17 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 	snap, err := r.vendor.DecodeContext(ctx, selected)
 	if err != nil {
 		return stationMember{}, err
+	}
+	// A station-scoped reply cannot describe the controller-wide listing.
+	if snap.Station != nil && snap.Clients.Status.Complete() {
+		snap.Clients.Status = evidence.StatusPartial
+	}
+	if snap.Clients.Status.Complete() {
+		poll := clientPoll{key, snap.Clients.ObservedAt.UTC()}
+		r.polls[poll]++
+		if r.clientsOnly && r.polls[poll] > 1 {
+			m.gap(wireless.DimensionClients, "conflicting_observations")
+		}
 	}
 	m.snapshot = snap
 	return m, ctx.Err()
@@ -218,7 +250,7 @@ func tableDigest[T any](table evidence.Observation[T]) evidence.Digest {
 	return ""
 }
 
-func (t *StationTimeline) movements(p roam.Params) {
+func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 	slices.SortStableFunc(t.Events, func(a, b StationEvent) int {
 		return cmp.Or(a.ObservedAt.Compare(b.ObservedAt), cmp.Compare(a.Collection, b.Collection), cmp.Compare(a.DeviceKey, b.DeviceKey))
 	})
@@ -240,6 +272,12 @@ func (t *StationTimeline) movements(p roam.Params) {
 	var last *StationEvent
 	for i := range t.Events {
 		e := &t.Events[i]
+		if (e.Kind == "association" || e.Kind == "absent") && polls[clientPoll{e.DeviceKey, e.ObservedAt.UTC()}] > 1 {
+			e.Ambiguous = true
+			t.Incomplete = true
+			last = nil
+			continue
+		}
 		// A complete table can disprove continuity on the previous AC.
 		// Other ACs reporting no match do not imply a disconnection.
 		if e.Kind == "absent" && claims[e.Collection] == 0 && last != nil && last.DeviceKey == e.DeviceKey {
@@ -267,7 +305,6 @@ func (t *StationTimeline) movements(p roam.Params) {
 		}
 		last = e
 	}
-	t.Events = slices.DeleteFunc(t.Events, func(e StationEvent) bool { return e.Kind == "absent" })
 }
 
 func (e *StationEvent) observation(mac wireless.MAC) roam.Observation {

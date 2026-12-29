@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
@@ -46,26 +47,34 @@ type Policy struct {
 	Mode       Mode
 	TTL        map[evidence.Dimension]time.Duration
 	DefaultTTL time.Duration
-	// Timeout bounds one refresh, so a slow controller cannot stall a query.
+	// Timeout bounds one controller. The caller owns the whole request deadline.
 	Timeout time.Duration
 	// RetryAfter is the back-off after a failed refresh.
 	RetryAfter time.Duration
 }
 
-// DefaultPolicy refreshes station data every five minutes, APs and BSS
-// every half hour, conflicts hourly and configuration daily.
+// DimensionTTL applies the same class assignment to defaults, explicit
+// environment limits and scheduled sampling.
+func DimensionTTL(dim evidence.Dimension, fast, runtime, config time.Duration) time.Duration {
+	switch dim {
+	case wireless.DimensionClients, wireless.DimensionDot1X, wireless.DimensionMAC:
+		return fast
+	case wireless.DimensionConfiguration:
+		return config
+	default:
+		return runtime
+	}
+}
+
+// DefaultPolicy uses Gatework's fast, runtime and configuration windows.
 func DefaultPolicy() Policy {
+	ttl := make(map[evidence.Dimension]time.Duration)
+	for _, dim := range wireless.Dimensions() {
+		ttl[dim] = DimensionTTL(dim, bootstrap.DefaultFastTTL, bootstrap.DefaultRuntimeTTL, bootstrap.DefaultConfigTTL)
+	}
 	return Policy{
-		Mode: ModeAuto,
-		TTL: map[evidence.Dimension]time.Duration{
-			wireless.DimensionClients: 5 * time.Minute, wireless.DimensionDot1X: 5 * time.Minute,
-			wireless.DimensionMAC: 5 * time.Minute, wireless.DimensionBlocked: 10 * time.Minute,
-			wireless.DimensionAccessPoints: 30 * time.Minute, wireless.DimensionBSS: 30 * time.Minute,
-			wireless.DimensionConflicts: time.Hour, wireless.DimensionConfiguration: 24 * time.Hour,
-		},
-		DefaultTTL: 30 * time.Minute,
-		Timeout:    45 * time.Second,
-		RetryAfter: 2 * time.Minute,
+		Mode: ModeAuto, TTL: ttl, DefaultTTL: bootstrap.DefaultRuntimeTTL,
+		Timeout: 45 * time.Second, RetryAfter: bootstrap.DefaultRetryAfter,
 	}
 }
 
@@ -202,7 +211,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	req := ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor,
 		Dialer: r.Dialer, Snapshots: r.Cache, Policy: r.Policy.Cache(), RequireIdentity: r.Policy.Mode == ModeLive,
-		Workers: r.Workers, Events: r.Events, Now: r.Now, OnCapture: observeFresh(r.Vendor, r.Sightings, dims),
+		Workers: r.Workers, Timeout: r.Policy.Timeout, Events: r.Events, Now: r.Now, OnCapture: observeFresh(r.Vendor, r.Sightings, dims),
 	}
 	// Without a dialer we can only report the available evidence, including
 	// usable rows from a partial table.
@@ -233,9 +242,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 		}
 		return nil
 	}
-	rctx, cancel := context.WithTimeout(ctx, r.Policy.Timeout)
-	defer cancel()
-	err := ops.Read(rctx, req, consume)
+	err := ops.Read(ctx, req, consume)
 	if err != nil || len(r.CachedOnly) == 0 || r.Policy.Mode == ModeLive {
 		return captures, f, err
 	}
@@ -243,7 +250,7 @@ func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshnes
 	// Legacy caches can include controllers no longer in inventory. Read
 	// only these extra hosts, without making them eligible for a refresh.
 	req.Devices, req.Dialer, req.Policy.Mode = r.CachedOnly, nil, ModeOffline
-	err = ops.Read(rctx, req, func(group ops.Refreshed) error {
+	err = ops.Read(ctx, req, func(group ops.Refreshed) error {
 		for i := range group.Freshness {
 			if len(group.Freshness[i].Stale) != 0 {
 				group.Freshness[i].Skipped = SkipNotConfigured
@@ -277,6 +284,11 @@ func SnapshotFreshness(v Vendor, policy Policy, targets []device.Device, capture
 	for host, d := range members {
 		e := cache.Entry{Device: d, Recorded: ops.Recorded(v, d, byHost[host], dims)}
 		f := p.Fresh(now, e, dims, p.Decide(now, e, dims), false)
+		// Fixed snapshots have no polling state. Do not serialize a moving
+		// wall-clock age into otherwise reproducible evidence.
+		for i := range f.Windows {
+			f.Windows[i].Age = ""
+		}
 		c := byHost[host]
 		source := cache.SourceStored
 		if c.Empty() {

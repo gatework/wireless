@@ -36,6 +36,7 @@ func (a *app) trendCommand() *cobra.Command {
 	cmd.Flags().StringVar(&group, "group-by", string(trend.BySite), flagTrendGroup)
 	cmd.Flags().DurationVar(&opts.Window, "since", defaultSince, flagTrendSince)
 	cmd.Flags().IntVar(&opts.Top, "top", 20, flagTrendTop)
+	ncli.SetCommandScope(cmd, "offline_read", "environment")
 	return cmd
 }
 

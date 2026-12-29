@@ -20,6 +20,7 @@ import (
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/ops"
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/netops/v2/term"
@@ -43,9 +44,18 @@ func (a *app) collectCommand() *cobra.Command {
 			if err := ncli.ValidateCollection(true, maxAge); err != nil {
 				return err
 			}
-			selected, err := flags.resolve(a, dryRun)
+			selected, err := flags.resolve(a, cmd, dryRun)
 			if err != nil {
 				return err
+			}
+			if !cmd.Flags().Changed("max-age") && !a.live && operator.DeviceAuthorization(cmd.Context()) == nil {
+				cfg, err := a.loadConfig(cmd.Context(), bootstrap.Options{Reuse: true, Offline: dryRun, Current: dryRun})
+				if err != nil {
+					return err
+				}
+				// Individual dimension limits come from the controller policy.
+				// A short client TTL must not shorten the configuration TTL.
+				maxAge = cfg.Environment.AutomaticAge(false, false)
 			}
 			if dryRun {
 				return a.previewCollect(cmd.Context(), selected, flags.parallel, maxAge)
@@ -74,7 +84,7 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 		_ = term.Printf(a.env.Stderr, msgCollectionStorage)
 	}
 	if a.json {
-		if err := a.emitJSON(res); err != nil {
+		if err := a.emitJSON(collectResult{Collected: res, Kind: collectionKind(res.Plan.Requested), Concurrency: a.collectionPolicy}); err != nil {
 			return err
 		}
 	} else {
@@ -98,10 +108,20 @@ func (a *app) finishCollect(res workflow.Collected, err error, selected []eviden
 	return nil
 }
 
+type collectResult struct {
+	workflow.Collected
+	Kind        string                         `json:"kind"`
+	Concurrency *nbootstrap.ResolvedCollection `json:"concurrency,omitempty"`
+}
+
 type collectPreview struct {
-	Plan           workflow.CollectionPlan `json:"plan"`
-	Targets        []device.Device         `json:"targets"`
-	DynamicPending bool                    `json:"dynamic_pending,omitempty"`
+	Kind           string `json:"kind"`
+	maxAge         time.Duration
+	admitted       bool
+	Concurrency    *nbootstrap.ResolvedCollection `json:"concurrency,omitempty"`
+	Plan           workflow.CollectionPlan        `json:"plan"`
+	Targets        []device.Device                `json:"targets"`
+	DynamicPending bool                           `json:"dynamic_pending,omitempty"`
 }
 
 func (a *app) previewCollect(ctx context.Context, dims []evidence.Dimension, parallel int, maxAge time.Duration) error {
@@ -132,11 +152,6 @@ func (a *app) previewCollect(ctx context.Context, dims []evidence.Dimension, par
 	return nil
 }
 
-// Watch always collects a new round.
-func (a *app) collectNotify(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, n ops.Notify) (workflow.Collected, error) {
-	return a.collect(ctx, dims, parallel, quiet, 0, n, "")
-}
-
 func (a *app) collect(ctx context.Context, dims []evidence.Dimension, parallel int, quiet bool, maxAge time.Duration, n ops.Notify, output string) (res workflow.Collected, err error) {
 	return a.collectWithPolicy(ctx, dims, parallel, quiet, maxAge, n, output, nil)
 }
@@ -150,7 +165,16 @@ func (a *app) collectWithPolicy(ctx context.Context, dims []evidence.Dimension, 
 	if err != nil {
 		return workflow.Collected{}, err
 	}
-	req := workflow.CollectRequest{Dialer: dialer, MaxAge: maxAge, Refresh: refresh, Notify: n}
+	if refresh == nil && maxAge > 0 && plan.Concurrency != nil {
+		policy := cfg.Cache.Cache()
+		policy.Mode = cache.ModeAuto
+		policy.DefaultTTL = min(policy.DefaultTTL, maxAge)
+		for dim, ttl := range policy.TTL {
+			policy.TTL[dim] = min(ttl, maxAge)
+		}
+		refresh = &policy
+	}
+	req := workflow.CollectRequest{Dialer: dialer, Refresh: refresh, Notify: n}
 	return a.executeCollection(ctx, cfg, plan, req, quiet, output)
 }
 
@@ -169,17 +193,41 @@ func (a *app) prepareCollection(ctx context.Context, dims []evidence.Dimension, 
 	return cfg, plan, nil
 }
 
+func (p collectPreview) begin(ctx context.Context, cfg *bootstrap.Config) (context.Context, func(), error) {
+	if p.admitted {
+		return ctx, func() {}, ctx.Err()
+	}
+	if nbootstrap.IsScheduledRefresh(ctx) {
+		return nbootstrap.BeginRefresh(ctx, cfg.Environment, "wireless", p.Plan.Parallel, true)
+	}
+	return nbootstrap.BeginCollection(ctx, cfg.Environment, "wireless", "wireless", p.Plan.Parallel)
+}
+
+func (p collectPreview) configure(req *workflow.CollectRequest) {
+	req.Targets, req.Dimensions = p.Targets, p.Plan.Requested
+	req.Workers, req.MaxAge = p.Plan.Parallel, p.maxAge
+	if p.Concurrency != nil {
+		req.Timeout = p.Concurrency.DeviceTimeout
+	}
+}
+
 func (a *app) executeCollection(ctx context.Context, cfg *bootstrap.Config, plan collectPreview, req workflow.CollectRequest, quiet bool, output string) (res workflow.Collected, err error) {
 	targets := plan.Targets
+	ctx, finish, err := plan.begin(ctx, cfg)
+	if err != nil {
+		return workflow.Collected{}, err
+	}
+	defer finish()
+	defer plan.Concurrency.Observe(ctx)
 	st, err := cfg.RuntimeStore(targets)
 	if err != nil {
 		return workflow.Collected{}, err
 	}
-	if err := nbootstrap.PrepareFileLimit(ctx, plan.Plan.Parallel); err != nil {
+	if ctx, err = bootstrap.CollectionRequest(ctx, plan.Plan.Parallel, a.foregroundCollection); err != nil {
 		return workflow.Collected{}, err
 	}
-	req.Targets, req.Dimensions, req.Vendor = targets, plan.Plan.Requested, cfg.Vendor()
-	req.Store, req.Workers, req.Now = st, plan.Plan.Parallel, a.env.Now
+	plan.configure(&req)
+	req.Vendor, req.Store, req.Now = cfg.Vendor(), st, a.env.Now
 	layout := nbootstrap.Env{App: "wireless", Home: a.env.Home, Environ: nbootstrap.Environ(a.env.Environ)}
 	var export *bootstrap.CollectionExport
 	if output != "" {
