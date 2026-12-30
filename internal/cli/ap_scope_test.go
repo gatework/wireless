@@ -2,6 +2,9 @@ package cli
 
 import (
 	"testing"
+	"time"
+
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
 )
@@ -10,7 +13,10 @@ func TestAPDetailsRetainSnapshotIdentity(t *testing.T) {
 	t.Parallel()
 	controller := func(name string, id int) *wireless.Snapshot {
 		s := &wireless.Snapshot{Controller: wireless.Controller{Host: "192.0.2.1", Name: name}}
-		s.AccessPoints.Facts = []wireless.AccessPoint{{Name: "shared", ID: id}}
+		at := time.Date(2026, 11, 12, 11, 0, 0, 0, time.UTC)
+		s.AccessPoints.Status, s.AccessPoints.ObservedAt = evidence.StatusComplete, at
+		s.Clients.Status, s.Clients.ObservedAt = evidence.StatusComplete, at
+		s.AccessPoints.Facts = []wireless.AccessPoint{{Name: "shared", ID: id, State: wireless.APRun}}
 		s.Clients.Facts = []wireless.Client{{MAC: wireless.MAC{2, 0, 0, 0, 0, 1}, APName: "shared", APID: id, RSSI: 10}}
 		s.BSS.Facts = []wireless.BSS{{APName: "shared", VLAN: id}}
 		return s
@@ -34,6 +40,11 @@ func TestAPDetailsRetainSnapshotIdentity(t *testing.T) {
 	}
 	if len(a.weakAPs(ix, 10)) != 0 || len(a.weakAPs(ix, 11)) != 2 {
 		t.Fatal("weak filter crossed identity or included equal RSSI")
+	}
+	second.Clients.ObservedAt = time.Time{}
+	a = &app{}
+	if rows := a.weakAPs(wireless.NewIndex(first, second), 11); len(rows) != 1 || !rows[&first.AccessPoints.Facts[0]] || a.partialRead == nil {
+		t.Fatal("unknown clock should affect only its own AP")
 	}
 }
 

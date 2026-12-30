@@ -19,6 +19,7 @@ import (
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/inspect"
+	"github.com/gatework/wireless/internal/inspection"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
@@ -70,9 +71,30 @@ func configInspection(t *testing.T, skew time.Duration) (map[string]map[string]a
 	ctx := (op.Operation{}).WithDeviceAuthorization(t.Context(), func(module string, d device.Device) bool { return module == "wireless" && d.ID == "ac1" })
 	docs := map[string]map[string]any{}
 	pairs := map[string]any{}
-	for _, name := range []string{"config.aps", "config.services", "ap.check", "radio.check", "service.check", "radio.list", "bss.list"} {
+	for _, spec := range inspection.Specs() {
+		name := spec.Name
+		if name == "risk.compare" || name == "assessment.list" {
+			continue
+		}
 		args := map[string]any{"collection_id": batch.ID, "device_key": req.DeviceKey}
 		switch name {
+		case "collection.resolve":
+			delete(args, "collection_id")
+			args["operation"] = "ap.list"
+		case "controller.list":
+			delete(args, "collection_id")
+			args["mgmt_ip"] = "192.0.2.1"
+		case "client.list", "client.associations", "client.diagnose":
+			args["target"] = "192.0.2.10"
+		case "auth.sessions":
+			args["target"] = "02:00:5e:10:00:01"
+		case "ap.list":
+			args["ap_id"] = 3
+			args["inventory_only"] = true
+		case "risk.summary", "risk.list":
+			args["rule"] = "wireless.radio_busy"
+		case "ap.peers", "ap.get":
+			args["ap_key"] = APKey(req.DeviceKey, "AP-1F-01")
 		case "radio.check", "radio.list", "bss.list":
 			args["ap_key"], args["radio_id"] = APKey(req.DeviceKey, "AP-1F-01"), 1
 		case "service.check":
@@ -103,15 +125,16 @@ func configInspection(t *testing.T, skew time.Duration) (map[string]map[string]a
 				t.Fatalf("%s exposed %q", name, token)
 			}
 		}
-		if strings.HasSuffix(name, ".list") {
-			continue
-		}
-		doc["request_id"] = "7CGWCYXDDLUWMOZZJG2LQNKV46" // Deterministic example across replays.
-		id := "wireless." + name
-		params := map[string]any{"name": strings.ReplaceAll(id, ".", "_"), "arguments": args}
-		pairs[id] = map[string]any{"request": map[string]any{"method": "tools/call", "params": params, "jsonrpc": "2.0", "id": 1}, "structuredContent": doc}
+		recordExchange(pairs, name, args, doc)
 	}
 	return docs, pairs
+}
+
+func recordExchange(pairs map[string]any, name string, args, doc map[string]any) {
+	doc["request_id"] = "7CGWCYXDDLUWMOZZJG2LQNKV46" // Deterministic example across replays.
+	id := "wireless." + name
+	params := map[string]any{"name": strings.ReplaceAll(id, ".", "_"), "arguments": args}
+	pairs[id] = map[string]any{"request": map[string]any{"method": "tools/call", "params": params, "jsonrpc": "2.0", "id": 1}, "structuredContent": doc}
 }
 
 func TestConfigInspection(t *testing.T) {

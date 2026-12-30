@@ -53,6 +53,40 @@ func add(t *testing.T, a *trend.Analyzer, s trend.Sample) {
 	}
 }
 
+func TestNewFreezesScoringModel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(quality.Profile)
+	}{
+		{"curve", func(p quality.Profile) { p.Signal[2].Score = 10 }},
+		{"weight", func(p quality.Profile) { p.Weights[quality.FactorSignal] = 4 }},
+		{"slack", func(p quality.Profile) { p.Slack[quality.FactorSignal] = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := trend.Options{
+				End: end, Window: 2 * time.Hour, GroupBy: trend.BySite,
+				Quality: quality.DefaultProfile(), Roaming: roam.DefaultParams(),
+			}
+			a, err := trend.New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			add(t, a, sample(end.Add(-3*time.Hour), "ac1", "one", 20, 10))
+			tc.edit(opts.Quality)
+			add(t, a, sample(end.Add(-time.Hour), "ac1", "one", 20, 10))
+			g := a.Report(nil).Groups[0]
+			if g.Change.MeanQuality == nil {
+				t.Fatal("missing comparison for two complete samples")
+			}
+			if *g.Change.MeanQuality != 0 {
+				t.Fatalf("equal inputs scored differently: %v -> %v", *g.Previous.MeanQuality, *g.Current.MeanQuality)
+			}
+		})
+	}
+}
+
 func TestAdjacentWindowsAndSharedRadios(t *testing.T) {
 	t.Parallel()
 	a := analyzer(t, trend.BySSID)

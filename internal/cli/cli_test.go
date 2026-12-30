@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -431,7 +432,17 @@ func TestRun_cacheLifecycle(t *testing.T) {
 	}
 	// No flag needed afterwards; nothing is imported again.
 	code, again, errOut := env("summary", "--offline")
-	if code != cli.ExitOK || again != out || strings.Contains(errOut, "导入") {
+	// A pinned follow-up must use the same snapshot ID. A mutable cache
+	// also reports expiry. Everything else must agree byte for byte.
+	fixedStep := "wireless health --environment lab --snapshot " + id + " --offline"
+	storedStep := "wireless health --environment lab --offline"
+	expected := strings.Replace(out, fixedStep, storedStep, 1)
+	if !strings.Contains(out, fixedStep) || strings.Contains(out, "证据提醒") || strings.Contains(again, "--snapshot") {
+		t.Fatal("summary lost its evidence scope", out, again)
+	}
+	lines := strings.Split(again, "\n")
+	lines = slices.DeleteFunc(lines, func(s string) bool { return strings.HasPrefix(s, "证据提醒  ") })
+	if code != cli.ExitOK || strings.Join(lines, "\n") != expected || strings.Contains(errOut, "导入") {
 		t.Fatalf("cached run: %d\n%s\n%s", code, again, errOut)
 	}
 	if code, out, _ := env("status"); code != cli.ExitOK || !strings.Contains(out, "AC-1") || !strings.Contains(out, "天前") {

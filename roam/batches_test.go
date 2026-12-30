@@ -95,6 +95,81 @@ func TestRecoveryAfterMissingPoll(t *testing.T) {
 	}
 }
 
+func TestAnalyzeVerifiedBatches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		points          []string
+		events, bounces int
+	}{
+		{"no new return across rejected endpoints", []string{"A", "B", "X", "B", "A"}, 2, 0},
+		{"independent returns on both sides", []string{"A", "B", "A", "X", "D", "E", "D"}, 4, 2},
+		{"prior gaps still separate moves", []string{"A", "B", "", "B", "A", "X", "D", "E", "D"}, 4, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var complete bool
+			tracks, err := roam.DefaultParams().AnalyzeVerifiedBatches(t.Context(), func(visit func(roam.Batch) error) error {
+				for i, ap := range tc.points {
+					batch := roam.Batch{Gap: ap == ""}
+					if ap != "" {
+						o := sight(i, "ac1", ap, 1, 30, time.Hour)
+						o.DeviceKey, o.SSID = "key", "office"
+						batch.Clients = []roam.Observation{o}
+					}
+					if err := visit(batch); err != nil {
+						return err
+					}
+				}
+				complete = true
+				return nil
+			}, func(o roam.Observation) bool {
+				if !complete {
+					t.Fatal("validated a sighting before the final poll")
+				}
+				return o.AP != "X"
+			})
+			if err != nil || len(tracks) != 1 {
+				t.Fatalf("tracks=%+v err=%v", tracks, err)
+			}
+			tr := tracks[0]
+			if !tr.HasGaps || tr.Insufficient || len(tr.Events) != tc.events {
+				t.Fatalf("lost evidence: %+v", tr)
+			}
+			for _, e := range tr.Events {
+				if e.From.AP == "X" || e.To.AP == "X" {
+					t.Fatalf("contradictory poll formed a move: %+v", e)
+				}
+			}
+			if (tr.PingPong == nil) != (tc.bounces == 0) || tr.PingPong != nil && tr.PingPong.Bounces != tc.bounces {
+				t.Fatalf("got %+v, want %d independent returns", tr.PingPong, tc.bounces)
+			}
+		})
+	}
+}
+
+func TestAnalyzeVerifiedBatchesRanksOnlyConfirmedMoves(t *testing.T) {
+	t.Parallel()
+	tracks, err := roam.DefaultParams().AnalyzeVerifiedBatches(t.Context(), func(visit func(roam.Batch) error) error {
+		for i, ap := range []string{"A", "X", "A"} {
+			a := sight(i, "ac1", ap, 1, 30, time.Hour)
+			b := sight(i, "ac2", "B", 1, 30, time.Hour)
+			b.MAC[5]++
+			if i > 0 {
+				b.AP = "C"
+			}
+			if err := visit(roam.Batch{Clients: []roam.Observation{a, b}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(o roam.Observation) bool { return o.AP != "X" })
+	if err != nil || len(tracks) != 2 || tracks[0].Host != "ac2" || len(tracks[0].Events) != 1 ||
+		len(tracks[1].Events) != 0 || tracks[1].PingPong != nil || tracks[1].Sightings != 3 {
+		t.Fatalf("ranked a discarded return: %+v err=%v", tracks, err)
+	}
+}
+
 func TestReturnRequiresOriginalControllerAndAP(t *testing.T) {
 	t.Parallel()
 	start := sight(0, "ac1", "lobby", 1, 30, time.Hour)

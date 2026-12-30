@@ -5,9 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/gatework/netops/v2/cache"
-	"github.com/gatework/netops/v2/capture"
-	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/roam"
 )
@@ -21,42 +19,29 @@ func Mobility(ctx context.Context, h History, v Vendor, start, end time.Time, p 
 	if !start.Before(end) || p.Validate() != nil {
 		return nil, false, errors.New("mobility: invalid window or roaming policy")
 	}
-	scan := mobilityScan{reader: newStationReader(v, true), start: start, end: end, keep: keep}
-	tracks, err := p.AnalyzeBatches(ctx, func(yield func(roam.Batch) error) error {
-		err := h.Walk(ctx, start, end, func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error {
-			m, err := scan.reader.read(ctx, id, at, d, c, r)
-			if err != nil {
-				return err
-			}
-			if !m.clients {
-				return nil
-			}
-			if id != scan.id {
-				if err := scan.flush(yield); err != nil {
+	reader := newStationReader(v, true)
+	scan := mobilityScan{start: start, end: end, keep: keep, batch: roam.Batch{Complete: make(map[string]bool)}}
+	tracks, err := p.AnalyzeVerifiedBatches(ctx, func(yield func(roam.Batch) error) error {
+		return reader.walk(ctx, h, start, end, func(batch []stationMember) error {
+			for i := range batch {
+				if err := scan.add(ctx, &batch[i]); err != nil {
 					return err
 				}
-				scan.id = id
-				if scan.batch.Complete == nil {
-					scan.batch.Complete = make(map[string]bool)
-				}
 			}
-			return scan.add(ctx, m)
+			return scan.flush(yield)
 		})
-		if err != nil {
-			return err
-		}
-		return scan.flush(yield)
+	}, func(o roam.Observation) bool {
+		return reader.polls[clientPoll{o.DeviceKey, o.At.UTC()}] == 1 && !scan.order.affected(o.DeviceKey, o.At)
 	})
 	return tracks, scan.found, err
 }
 
 type mobilityScan struct {
-	reader     stationReader
 	start, end time.Time
 	keep       func(wireless.MAC) bool
-	id         string
 	batch      roam.Batch
 	found      bool
+	order      clientOrder
 }
 
 func (s *mobilityScan) flush(yield func(roam.Batch) error) error {
@@ -74,13 +59,13 @@ func (s *mobilityScan) flush(yield func(roam.Batch) error) error {
 	return err
 }
 
-func (s *mobilityScan) add(ctx context.Context, m stationMember) error {
+func (s *mobilityScan) add(ctx context.Context, m *stationMember) error {
 	for _, gap := range m.gaps {
 		if !gap.ObservedAt.Before(s.start) && gap.ObservedAt.Before(s.end) {
 			s.batch.Gap = true
 		}
 	}
-	if m.snapshot == nil {
+	if m.snapshot == nil || m.snapshot.Clients.Status == evidence.StatusNotRequested {
 		return nil
 	}
 	clients := m.snapshot.Clients
@@ -91,22 +76,28 @@ func (s *mobilityScan) add(ctx context.Context, m stationMember) error {
 	if at.Before(s.start) || !at.Before(s.end) {
 		return nil
 	}
+	key := m.base.DeviceKey
+	if s.order.observe(key, at) {
+		// Keep the sightings, but prevent either side of a late poll
+		// from connecting to the next interval.
+		s.batch.Gap = true
+	}
 	if !clients.Status.Complete() || clients.ObservedAt.IsZero() {
 		s.batch.Gap = true
 		return nil
 	}
-	key := m.base.DeviceKey
 	s.batch.Complete[key] = true
 	for i := range clients.Facts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		client := &clients.Facts[i]
-		if s.keep != nil && !s.keep(client.MAC) {
+		if m.tunnels.ClientReplica(client) || s.keep != nil && !s.keep(client.MAC) {
 			continue
 		}
 		o := roam.ObserveClient(m.snapshot, client)
-		o.Collection, o.DeviceKey = s.id, key
+		o.Tunnel = m.tunnelFor(client)
+		o.Collection, o.DeviceKey = m.base.Collection, key
 		s.batch.Clients = append(s.batch.Clients, o)
 	}
 	return nil

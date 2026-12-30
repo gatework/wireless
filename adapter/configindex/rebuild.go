@@ -29,7 +29,7 @@ func Rebuild(ctx context.Context, path string, ref environment.CollectionRef) (e
 			return fmt.Errorf("wireless: batch identity: %w", err)
 		}
 		var err error
-		indexes, err = prepareBatch(ctx, path, ref)
+		indexes, err = prepareBatch(ctx, db, path, ref)
 		return err
 	})
 	if err != nil || len(indexes) == 0 {
@@ -63,14 +63,14 @@ func Rebuild(ctx context.Context, path string, ref environment.CollectionRef) (e
 	})
 }
 
-func prepareBatch(ctx context.Context, path string, ref environment.CollectionRef) ([]projection, error) {
+func prepareBatch(ctx context.Context, db *sql.DB, path string, ref environment.CollectionRef) ([]projection, error) {
 	var indexes []projection
 	keys, err := environment.HandoffKeys(ctx, path, ref)
 	if err != nil {
 		return nil, err
 	}
 	for _, key := range keys {
-		m, err := environment.PinnedMember(ctx, path, ref, key)
+		m, err := environment.PinnedMemberInView(ctx, db, ref, key)
 		if err != nil {
 			return nil, err
 		}

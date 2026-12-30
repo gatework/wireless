@@ -98,7 +98,7 @@ func parseClients(o capture.Output) evidence.Observation[wireless.Client] {
 
 func parseClientsContext(ctx context.Context, o capture.Output, target wireless.MAC) evidence.Observation[wireless.Client] {
 	reply := newReply(o)
-	records := reply.parseFlat(ctx, flatSpec{start: "mac", count: "Total number of clients", labels: clientLabels})
+	records := reply.parseFlat(ctx, flatSpec{start: "mac", labels: clientLabels})
 	clients := make([]wireless.Client, 0, len(records))
 	for _, r := range records {
 		if reply.cancelled(ctx) {
@@ -171,7 +171,7 @@ func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 // "display mac-authentication connection", which share one layout.
 func (v *Vendor) parseSessionsContext(ctx context.Context, dim evidence.Dimension, kind wireless.AuthKind, o capture.Output, loc *time.Location) evidence.Observation[wireless.AuthSession] {
 	reply := newReply(o)
-	records := reply.parseFlat(ctx, flatSpec{start: "mac", count: "Total connections", labels: sessionLabels})
+	records := reply.parseFlat(ctx, flatSpec{start: "mac", labels: sessionLabels})
 	sessions := make([]wireless.AuthSession, 0, len(records))
 	for _, r := range records {
 		if reply.cancelled(ctx) {
@@ -220,7 +220,7 @@ func session(kind wireless.AuthKind, r *record, loc *time.Location, sc *parse.Sc
 // parseBSS decodes "display wlan bss all verbose".
 func parseBSS(ctx context.Context, o capture.Output) evidence.Observation[wireless.BSS] {
 	reply := newReply(o)
-	records := reply.parseFlat(ctx, flatSpec{start: "ap_name", count: "Current BSS number", labels: bssLabels})
+	records := reply.parseFlat(ctx, flatSpec{start: "ap_name", labels: bssLabels})
 	out := make([]wireless.BSS, 0, len(records))
 	for _, r := range records {
 		if reply.cancelled(ctx) {

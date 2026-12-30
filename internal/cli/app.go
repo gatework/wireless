@@ -43,6 +43,7 @@ var errNotFound = errors.New("cli: not found")
 type Env struct {
 	linked              bool
 	OperatorEnvironment string
+	Program             string
 	Stdin               io.Reader
 	Stdout, Stderr      io.Writer
 	Environ             []string
@@ -57,7 +58,7 @@ type Env struct {
 type commandOptions struct {
 	noSettings, live, offline, verbose                   bool
 	configPath, envPath, environment, snapshot, cacheDir string
-	controllers                                          []string
+	controllers, excluded                                []string
 	limit                                                int
 }
 
@@ -70,6 +71,7 @@ type queryState struct {
 	journalTracks        map[wireless.MAC]roam.Track
 	partialRead          error
 	indexed, unavailable bool
+	joinAuth             bool
 }
 
 type app struct {
@@ -116,8 +118,16 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if a.partialRead != nil && (err == nil || errors.Is(err, errFindings) || errors.Is(err, errNotFound)) {
 		ncli.ConfigureFailure(output, cmd, args, queryIssue(a.partialRead))
 		fmt.Fprintln(env.Stderr, output.Diagnostic(ExitIncomplete, errText(a.partialRead)))
-		err = errIncomplete
+		// Preserve an explicitly triggered threshold alongside the coverage warning.
+		if !errors.Is(err, errFindings) {
+			err = errIncomplete
+		}
 	}
+	return a.exitCode(ctx, err)
+}
+
+func (a *app) exitCode(ctx context.Context, err error) int {
+	output := a.delivery.Output
 	switch {
 	case err == nil:
 		return ncli.ExitCode(nil)
@@ -144,7 +154,7 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 		case errors.Is(err, wireless.ErrEmptyQuery), errors.Is(err, bootstrap.ErrOffline):
 			code = ncli.ExitCode(ncli.ErrUsage)
 		}
-		fmt.Fprintln(env.Stderr, output.Diagnostic(code, errText(err)))
+		fmt.Fprintln(a.env.Stderr, output.Diagnostic(code, errText(err)))
 		return code
 	}
 }
@@ -182,10 +192,7 @@ func (a *app) root() *cobra.Command {
 				}
 				cmd.SetContext(ctx)
 			}
-			var err error
-			a.selector, err = ncli.DeviceSelector(cmd)
-			a.exclude = cmd.Flags().Changed("exclude")
-			if err != nil {
+			if err := a.readSelector(cmd); err != nil {
 				return err
 			}
 			return validateCounts(cmd, args)
@@ -230,6 +237,22 @@ func (a *app) root() *cobra.Command {
 	return root
 }
 
+func (a *app) readSelector(cmd *cobra.Command) error {
+	var err error
+	a.exclude = cmd.Flags().Changed("exclude")
+	if a.exclude {
+		a.excluded, err = cmd.Flags().GetStringArray("exclude")
+		if err != nil {
+			return err
+		}
+	}
+	a.selector, err = ncli.DeviceSelector(cmd)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 // validateCounts runs before any command reads the cache or opens a controller.
 func validateCounts(cmd *cobra.Command, _ []string) error {
 	flags := cmd.Flags()
@@ -269,10 +292,7 @@ func (a *app) lookup(ctx context.Context, text string) error {
 		return err
 	}
 	r := ix.Find(q)
-	if len(r.Clients) == 1 && !a.json {
-		return a.showClients(ctx, ix, r.Clients, defaultSince)
-	}
-	err = a.writeMatches(q, r)
+	err = a.lookupMatches(ctx, ix, q, r)
 	if !a.json && errors.Is(err, errNotFound) {
 		a.printf(msgLookupHint)
 	}

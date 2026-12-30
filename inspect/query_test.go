@@ -17,6 +17,15 @@ func TestQueryRejectsUnusedFilters(t *testing.T) {
 		name string
 		q    Query
 	}{
+		{"collection.resolve", Query{Operation: "ap.list", Rule: "wireless.radio_busy"}},
+		{"collection.resolve", Query{Operation: "refresh"}},
+		{"collection.resolve", Query{Operation: "assessment.list"}},
+		{"collection.resolve", Query{Operation: "ap.list", CollectionID: "b"}},
+		{"controller.list", Query{MgmtIP: "192.0.2.0/24"}},
+		{"ap.list", Query{CollectionID: "a", APID: -1}},
+		{"ap.list", Query{CollectionID: "a", APIP: "ff02::1"}},
+		{"ap.get", Query{CollectionID: "a", DeviceKey: "d", APKey: "p", InventoryOnly: true}},
+		{"risk.summary", Query{CollectionID: "a", Confirmation: "resolved"}},
 		{"other", Query{CollectionID: "a"}}, {"controller.get", Query{CollectionID: "a"}},
 		{"ap.get", Query{CollectionID: "a", DeviceKey: "d"}},
 		{"client.diagnose", Query{CollectionID: "a", Target: "192.0.2.1/24"}},

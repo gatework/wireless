@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/store/environment"
 )
 
@@ -24,7 +25,7 @@ type History struct {
 
 type batchMember struct {
 	reference
-	at time.Time
+	digest evidence.Digest
 }
 
 // Use the same fixed-width nanosecond timestamps and expression as the
@@ -32,15 +33,17 @@ type batchMember struct {
 const historyTime = "2006-01-02T15:04:05.000000000Z"
 
 const historySQL = `
-SELECT collection_id,device_key,started_at
+SELECT collection_id,device_key,started_at,coalesce(digest,'')
 FROM v1_collections JOIN v1_members USING(collection_id)
+LEFT JOIN collection_hash USING(collection_id)
 WHERE module='wireless'
 AND coalesce(nullif(finished_at,''),started_at)>=?
 AND started_at<?
 AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))
 ORDER BY started_at,collection_id,device_key`
 
-// Walk pins the reference list once and verifies one member at a time.
+// Walk pins the list and batch digests once and verifies one member at a time.
+// On failure callers must discard any accumulated results.
 func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error) error {
 	if h.Path == "" || h.Targets != nil && len(h.Targets) == 0 {
 		if err := ctx.Err(); err != nil {
@@ -52,8 +55,7 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 	if err != nil {
 		return fmt.Errorf("history: %w", err)
 	}
-	ctx = environment.WithPrivateEnvironment(ctx, name)
-	refs, err := h.references(ctx, start, end)
+	refs, err := h.references(environment.WithPrivateEnvironment(ctx, name), start, end)
 	if err != nil {
 		return err
 	}
@@ -61,8 +63,7 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("history: %w", err)
 		}
-		batch := environment.CollectionRef{Environment: name, Module: "wireless", ID: ref.id}
-		m, err := environment.PinnedMember(ctx, h.Path, batch, ref.key)
+		m, err := ref.load(ctx, h.Path, name)
 		if err != nil {
 			return err
 		}
@@ -82,6 +83,34 @@ func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id s
 	return nil
 }
 
+// Keep callbacks outside the read guard so a concurrent append does not
+// invalidate a pinned walk. A restored database may reuse the same IDs.
+func (ref batchMember) load(ctx context.Context, path, name string) (environment.Member, error) {
+	batch := environment.CollectionRef{Environment: name, Module: "wireless", ID: ref.id}
+	var member environment.Member
+	err := environment.Read(ctx, path, func(db *sql.DB) error {
+		// PinnedMemberInView verifies the private environment and batch.
+		m, err := environment.PinnedMemberInView(ctx, db, batch, ref.key)
+		if err != nil {
+			return err
+		}
+		var digest evidence.Digest
+		const query = "SELECT digest FROM collection_hash WHERE collection_id=?"
+		if err := db.QueryRowContext(ctx, query, ref.id).Scan(&digest); err != nil {
+			return fmt.Errorf("history: batch digest: %w", err)
+		}
+		if digest != ref.digest {
+			return environment.ErrGenerationChanged
+		}
+		member = m.Member
+		return nil
+	})
+	if err != nil {
+		return environment.Member{}, err
+	}
+	return member, nil
+}
+
 func (h History) references(ctx context.Context, start, end time.Time) ([]batchMember, error) {
 	keys := deviceKeys(h.Targets)
 	var members []batchMember
@@ -98,11 +127,14 @@ func (h History) references(ctx context.Context, start, end time.Time) ([]batchM
 		for rows.Next() {
 			var m batchMember
 			var ts string
-			if err := rows.Scan(&m.id, &m.key, &ts); err != nil {
+			if err := rows.Scan(&m.id, &m.key, &ts, &m.digest); err != nil {
 				return fmt.Errorf("history: scan: %w", err)
 			}
 			if h.Targets != nil && !keys[m.key] {
 				continue
+			}
+			if !m.digest.Valid() {
+				return fmt.Errorf("history: invalid batch digest: %w", environment.ErrReplayUnavailable)
 			}
 			m.at, err = time.Parse(time.RFC3339Nano, ts)
 			if err != nil {

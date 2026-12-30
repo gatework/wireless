@@ -22,7 +22,7 @@ func Main(args []string) int {
 func run(ctx context.Context, args []string) int {
 	home, _ := os.UserHomeDir()
 	return cli.Run(ctx, args, cli.Env{
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(), Home: home,
+		Program: os.Args[0], Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Environ: os.Environ(), Home: home,
 	})
 }
 

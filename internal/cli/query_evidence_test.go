@@ -77,6 +77,29 @@ func TestRFAndConflictEvidence(t *testing.T) {
 	if err := st.Save(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}
+	// The old AP can still supply a channel plan, but cannot identify this
+	// client's band or quality. Keep the client's own RSSI independently.
+	skew := importRuntime(t, home, src)
+	if code, text, _ := labRun(t, home, "rf", "--snapshot", skew); code != cli.ExitIncomplete || !strings.Contains(text, "6G") || !strings.Contains(text, "跳过 1 台 AC") || strings.Contains(text, "0/0/3") {
+		t.Fatalf("misaligned radio: exit=%d %s", code, text)
+	}
+	if code, text, _ := labRun(t, home, "client", "0200-5e10-0002", "--snapshot", skew); code != cli.ExitOK || strings.Contains(text, "6G") || !strings.Contains(text, "RSSI 10") {
+		t.Fatalf("misaligned client: exit=%d %s", code, text)
+	}
+	if code, text, _ := labRun(t, home, "ap", "--weak", "20", "--snapshot", skew); code != cli.ExitIncomplete || strings.Contains(text, "LAB-1") {
+		t.Fatalf("misaligned AP: exit=%d %s", code, text)
+	}
+	// Bring the RF tables into the same window while preserving the
+	// independent conflict table clock thirty days earlier.
+	for i := range c.Outputs {
+		o := &c.Outputs[i]
+		if o.Command == h3c.CommandAccessPoints || o.Command == h3c.CommandConfiguration {
+			o.RecordedAt = o.RecordedAt.Add(30 * 24 * time.Hour)
+		}
+	}
+	if err := st.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
 	id := importRuntime(t, home, src)
 	runQuery := func(args ...string) string {
 		t.Helper()

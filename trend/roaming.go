@@ -18,7 +18,19 @@ type sighting struct {
 
 type station struct {
 	last  sighting
-	moves []roam.Observation
+	moves []roam.Event
+}
+
+// Keep only verified moves. Shifting a full window overwrites the evicted
+// event, releasing its names. Grow on demand, even for a large Burst.
+func (s *station) addMove(params roam.Params, event roam.Event) bool {
+	if len(s.moves) < params.Burst {
+		s.moves = append(s.moves, event)
+	} else {
+		copy(s.moves, s.moves[1:])
+		s.moves[len(s.moves)-1] = event
+	}
+	return params.ClosesPingPong(s.moves)
 }
 
 // A parsed field may share its backing storage with a multi-megabyte reply.
@@ -32,7 +44,8 @@ func retainName(previous, current string) string {
 
 // A station observed on two controllers in the same batch cannot provide
 // ordered transitions. Drop both locations from the mobility calculation.
-func (p *period) observe(controller string, at time.Time, k key, v *wireless.ClientView) {
+func (p *period) observe(s *sampleView, k key, v *wireless.ClientView) {
+	controller, at := s.Controller, s.ClientsAt
 	c := v.Client
 	if c.MAC.IsZero() {
 		return
@@ -52,6 +65,14 @@ func (p *period) observe(controller string, at time.Time, k key, v *wireless.Cli
 	k.name = retainName(last.group.name, k.name)
 	o := roam.Observation{MAC: c.MAC, Host: v.Controller.Host, AP: retainName(last.obs.AP, c.APName), At: at,
 		SSID: retainName(last.obs.SSID, c.SSID), DeviceKey: controller, APID: c.APID, BSSID: c.BSSID, Radio: c.RadioID, Channel: c.Channel, RSSI: c.RSSI, Online: c.Online, OnlineKnown: c.OnlineKnown}
+	// Bind has verified the local AP name and any reported AP IDs.
+	if v.AP != nil && v.AP.Running() && s.ClientsAt.Sub(s.APsAt).Abs() <= wireless.TunnelWindow {
+		o.Tunnel.MAC = v.AP.MAC
+		o.Tunnel.Serial = retainName(last.obs.Tunnel.Serial, v.AP.HardwareSerial())
+		if s.tunnels != nil {
+			o.Tunnel.PeerHost = s.tunnels.PeerHost(v.AP)
+		}
+	}
 	p.arrivals = append(p.arrivals, sighting{obs: o, controller: controller, group: k})
 }
 
@@ -121,6 +142,7 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 func (p *period) releaseBatch() {
 	clear(p.sampled)
 	clear(p.pending)
+	p.partial = nil
 	clear(p.arrivals)
 	p.arrivals = p.arrivals[:0]
 }
@@ -140,26 +162,9 @@ func (p *period) transition(prev *station, to sighting, params roam.Params, gap 
 	if !ok {
 		return
 	}
-	kind := event.Kind
-	bounce := false
-	if kind != roam.EventReassoc {
-		prev.moves = append(prev.moves, from, to.obs)
-		if limit := max(4, 2*params.Burst); len(prev.moves) > limit {
-			prev.moves = prev.moves[len(prev.moves)-limit:]
-		}
-		// Only count a return when this move closes it. An earlier return
-		// retained in the rolling burst window cannot be counted a second time.
-		moves := prev.moves
-		if len(moves) >= 4 {
-			bounce = params.Analyze(moves[len(moves)-4:]).PingPong != nil
-		}
-		if !bounce && len(moves)/2 >= params.Burst {
-			pp := params.Analyze(moves).PingPong
-			bounce = pp != nil && pp.Bounces == 0
-		}
-	}
+	bounce := event.Kind != roam.EventReassoc && prev.addMove(params, event)
 	for _, c := range buckets {
-		switch kind {
+		switch event.Kind {
 		case roam.EventRoam:
 			c.Roams++
 		case roam.EventInterAC:

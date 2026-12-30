@@ -97,7 +97,7 @@ func clientsTable(views []wireless.ClientView) *table {
 	t := newTable(headFindClients...)
 	for _, v := range views {
 		c := v.Client
-		t.add(v.Controller.Label(), c.APName, fmt.Sprintf("R%d/%s ch%d", c.RadioID, dash(v.Band().String()), c.Channel), c.SSID,
+		t.add(v.Controller.Label(), c.APName, fmt.Sprintf("R%d/%s ch%d", c.RadioID, dash(associationBand(&v).String()), c.Channel), c.SSID,
 			intCell(c.VLAN), addrCell(c.IPv4), macCell(c.MAC), dash(username(v)), dash(v.Access.String()),
 			rssiCell(c.RSSI), durationCell(c.Online))
 	}
@@ -105,11 +105,23 @@ func clientsTable(views []wireless.ClientView) *table {
 }
 
 func sessionsTable(views []wireless.SessionView) *table {
-	t := newTable(headSessions...)
+	return sessionTable(views, nil)
+}
+
+func sessionTable(views []wireless.SessionView, states map[*wireless.AuthSession]string) *table {
+	header := headSessions
+	if states != nil {
+		header = append([]string{authColumn}, header...)
+	}
+	t := newTable(header...)
 	for _, v := range views {
 		s := v.Session
-		t.add(v.Controller.Label(), s.Kind.String(), macCell(s.MAC), dash(s.Username), dash(s.Domain), dash(s.Method),
-			addrCell(s.IPv4), dash(s.APName), dash(s.SSID), intCell(s.AuthorizedVLAN), durationCell(s.Online))
+		row := []string{v.Controller.Label(), s.Kind.String(), macCell(s.MAC), dash(s.Username), dash(s.Domain), dash(s.Method),
+			addrCell(s.IPv4), dash(s.APName), dash(s.SSID), intCell(s.AuthorizedVLAN), durationCell(s.Online)}
+		if states != nil {
+			row = append([]string{firstNonEmpty(states[s], accessUnknown)}, row...)
+		}
+		t.add(row...)
 	}
 	return t
 }
@@ -122,7 +134,7 @@ func apsTable(views []wireless.APView) *table {
 		if v.APConflict {
 			count = "-"
 		}
-		t.add(v.Controller.Label(), ap.Name, dash(string(ap.State)), dash(ap.Model), addrCell(ap.IP), macCell(ap.MAC),
+		t.add(v.Controller.Label(), ap.Name, dash(string(ap.State)), dash(ap.TunnelRole.String()), dash(ap.Model), addrCell(ap.IP), macCell(ap.MAC),
 			count, durationCell(ap.Online), dash(ap.Software))
 	}
 	return t
@@ -208,6 +220,9 @@ func (a *app) conflictsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !a.json {
+				a.observationSummary(ix)
+			}
 			var groups []conflict.Group
 			for _, s := range ix.Snapshots() {
 				var since time.Time
@@ -230,7 +245,7 @@ func (a *app) conflictsCommand() *cobra.Command {
 			if a.json {
 				return a.emitJSON(groups)
 			}
-			return a.renderConflicts(groups)
+			return a.renderConflicts(groups, ix)
 		},
 	}
 	cmd.Flags().StringVar(&ip, "ip", "", flagIP)
@@ -239,8 +254,9 @@ func (a *app) conflictsCommand() *cobra.Command {
 }
 
 // renderConflicts shows a per-pattern summary with advice, then the
-// addresses, most frequent first.
-func (a *app) renderConflicts(groups []conflict.Group) error {
+// addresses, with multiple current claimants first, then by frequency.
+func (a *app) renderConflicts(groups []conflict.Group, ix *wireless.Index) error {
+	current := a.conflictOverview(groups, ix)
 	counts := map[conflict.Pattern]int{}
 	for _, g := range groups {
 		counts[g.Pattern]++
@@ -268,7 +284,7 @@ func (a *app) renderConflicts(groups []conflict.Group) error {
 		if len(g.MACs) > 3 {
 			macs = append(macs, fmt.Sprintf("…+%d", len(g.MACs)-3))
 		}
-		t.add(g.Controller.Label(), g.IP.String(), fmt.Sprint(g.Count), timeCell(g.Latest), g.Pattern.Word(),
+		t.add(g.Controller.Label(), g.IP.String(), fmt.Sprint(g.Count), timeCell(g.Latest), g.Pattern.Word(), current[conflictKey{g.Controller.Host, g.IP}],
 			strings.Join(macs, " "), dash(strings.Join(notes, "；")))
 	}
 	return a.list(t)
@@ -283,9 +299,16 @@ func (a *app) authCommand() *cobra.Command {
 			if err := filter.vlans.UnmarshalText([]byte(vlans)); err != nil {
 				return fmt.Errorf("%w: --vlan: %w", ncli.ErrUsage, err)
 			}
+			if method != "" && method != "dot1x" && method != "mac" {
+				return fmt.Errorf("%w: --method %q", ncli.ErrUsage, method)
+			}
+			a.joinAuth = !a.json && !a.live
 			ix, err := a.index(cmd.Context(), wireless.DimensionDot1X, wireless.DimensionMAC)
 			if err != nil {
 				return err
+			}
+			if !a.json {
+				a.observationSummary(ix)
 			}
 			views := filter.views(ix.Snapshots())
 			if len(views) == 0 {
@@ -294,7 +317,8 @@ func (a *app) authCommand() *cobra.Command {
 			if a.json {
 				return a.emitJSON(views)
 			}
-			if err := a.list(sessionsTable(views)); err != nil {
+			states := a.sessionOverview(ix, views)
+			if err := a.list(sessionTable(views, states)); err != nil {
 				return err
 			}
 			a.printf("\n" + msgStatsTitle)

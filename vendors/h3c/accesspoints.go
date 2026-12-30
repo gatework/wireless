@@ -2,6 +2,7 @@ package h3c
 
 import (
 	"context"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -30,8 +31,9 @@ type apParser struct {
 }
 
 type apRecord struct {
-	fields *record
-	radios []*record
+	fields     *record
+	radios     []*record
+	roleFields map[string]string
 }
 
 // parseAccessPoints decodes the AP list and the license header.
@@ -71,13 +73,18 @@ func parseAccessPoints(ctx context.Context, o capture.Output) (evidence.Observat
 }
 
 func (p *apParser) line(e entry) {
-	if p.current != nil && p.startRadio(e) {
+	if len(p.aps) != 0 && p.startRadio(e) {
 		return
 	}
 	switch e.kind {
 	case entryBlank:
 	case entrySeparator:
-		p.radio, p.section = nil, ""
+		// An indented divider inside a radio must not promote the
+		// following radio fields to attributes of the AP itself.
+		if e.indent == 0 {
+			p.current, p.radio = nil, nil
+		}
+		p.section = ""
 	case entryText:
 		p.text(e)
 	case entryField:
@@ -100,6 +107,9 @@ func (p *apParser) startRadio(e entry) bool {
 	if !numbered && (e.indent > 0 || e.kind == entryField && e.value != "") {
 		return false // e.g. Radio type
 	}
+	// Comware can separate radio sections with a top-level divider.
+	// Only an explicit radio heading can resume the last AP this way.
+	p.current = p.aps[len(p.aps)-1]
 	p.radio, p.section = newRecord(e.Number), ""
 	// Use the same ID domain as the shared Comware configuration decoder.
 	n, err := strconv.ParseUint(id, 10, 31)
@@ -113,29 +123,44 @@ func (p *apParser) startRadio(e entry) bool {
 }
 
 func (p *apParser) field(e entry) {
-	if key, ok := apLabels.Field(e.label); ok && key == "name" && e.indent == 0 {
+	key, _ := apLabels.Field(e.label)
+	// Totals and licenses describe the whole table, including when a
+	// controller places them after its last AP.
+	switch key {
+	case "total":
+		p.declared.read(p.sc, e.Number, e.value)
+		return
+	case "connected", "maximum", "licenses", "remaining":
+		if old, seen := p.header[key]; seen && old != e.value {
+			p.sc.Issue("conflicting_field", e.Number, evidence.Field{Key: "field", Value: key})
+			p.header[key] = ""
+			return
+		}
+		p.header[key] = e.value
+		return
+	}
+	if key == "name" && e.indent == 0 {
 		p.current = &apRecord{fields: newRecord(e.Number)}
 		p.aps = append(p.aps, p.current)
 		p.radio, p.section = nil, ""
 	}
 	if p.current == nil {
-		name := parse.NormalizeLabel(e.label)
-		if name == "total number of aps" {
-			p.declared.read(p.sc, e.Number, e.value)
+		if key != "" {
+			p.sc.Issue("misplaced_ap_field", e.Number, evidence.Field{Key: "field", Value: key})
 		}
-		switch name {
-		case "total ap licenses", "remaining local ap licenses", "maximum supported aps", "total number of connected aps":
-			if old, seen := p.header[name]; seen && old != e.value {
-				p.sc.Issue("conflicting_field", e.Number, evidence.Field{Key: "field", Value: name})
-				p.header[name] = ""
-				return
-			}
-		}
-		p.header[name] = e.value
 		return
 	}
 	if p.radio == nil || e.indent == 0 {
 		p.radio, p.section = nil, ""
+		if key == "tunnel_role" {
+			// Preserve the original extra field even for unfamiliar values.
+			// Compare aliases in the same normalized form before accepting a role.
+			if p.current.roleFields == nil {
+				p.current.roleFields = make(map[string]string)
+			}
+			p.current.roleFields[e.label] = e.value
+			e.value = strings.ToLower(e.value)
+		}
 		p.current.fields.set(p.sc, apLabels, e)
 		return
 	}
@@ -184,15 +209,15 @@ func (p *apParser) count(label string) int {
 }
 
 func (p *apParser) capacity() wireless.APCapacity {
-	licenses, totalOK := parseCount(p.header["total ap licenses"])
-	remaining, remainingOK := parseCount(p.header["remaining local ap licenses"])
+	licenses, totalOK := parseCount(p.header["licenses"])
+	remaining, remainingOK := parseCount(p.header["remaining"])
 	if !totalOK || remaining > licenses {
 		remaining, remainingOK = 0, false
 	}
 	return wireless.APCapacity{
-		Total:                    p.count("total number of aps"),
-		Connected:                p.count("total number of connected aps"),
-		Max:                      p.count("maximum supported aps"),
+		Total:                    max(0, p.declared.count),
+		Connected:                p.count("connected"),
+		Max:                      p.count("maximum"),
 		Licenses:                 licenses,
 		LicensesRemaining:        remaining,
 		LicensesRemainingUnknown: !remainingOK,
@@ -222,6 +247,19 @@ func (r *apRecord) accessPoint(sc *parse.Scanner) wireless.AccessPoint {
 		LostEchoes:          lost,
 		EchoLossUnknown:     !echoOK || !lostOK || echo == 0 || lost > echo,
 		Extra:               f.extras(),
+	}
+	// Idle registrations can omit the address. A malformed value must
+	// not silently turn into a serial-only identity during comparison.
+	if f.str("mac") != "" && (ap.MAC.IsZero() || !ap.MAC.Unicast()) {
+		sc.Issue("invalid_mac", f.line)
+	}
+	if role := wireless.TunnelRole(f.str("tunnel_role")); role.Valid() {
+		ap.TunnelRole = role
+	}
+	if ap.Extra == nil {
+		ap.Extra = r.roleFields
+	} else {
+		maps.Copy(ap.Extra, r.roleFields)
 	}
 	ap.Online, _ = duration(f.str("online"))
 	ap.Uptime, _ = duration(f.str("uptime"))

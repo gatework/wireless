@@ -21,6 +21,48 @@ type ClientWitness struct {
 	DeviceKey     string
 	ObservationID string
 	ObservedAt    time.Time
+	// AP evidence is optional. A reused table cannot suppress a duplicate.
+	APObservationID string
+	APObservedAt    time.Time
+}
+
+// An immutable assessment has one collection. A missing or reused AP
+// receipt prevents only that member from establishing a pair.
+func witnessedTunnels(snapshots []*wireless.Snapshot, witnesses map[string]ClientWitness) map[string]wireless.TunnelSource {
+	if witnesses == nil {
+		return nil
+	}
+	count := make(map[string]int)
+	for _, w := range witnesses {
+		count[strings.TrimSpace(w.APObservationID)]++
+		count[strings.TrimSpace(w.ObservationID)]++
+	}
+	sources := make(map[string]wireless.TunnelSource, len(witnesses))
+	for _, s := range snapshots {
+		w := witnesses[s.Controller.Host]
+		id := strings.TrimSpace(w.APObservationID)
+		if id != "" && count[id] == 1 && w.APObservedAt.Equal(s.AccessPoints.ObservedAt) {
+			sources[s.Controller.Host] = wireless.TunnelSource{APs: "sweep", Clients: "sweep"}
+		}
+	}
+	return sources
+}
+
+// WitnessedView uses the same fresh receipts as an immutable assessment.
+// An incomplete fleet cannot corroborate replicated clients.
+func WitnessedView(ix *wireless.Index, witnesses map[string]ClientWitness) *wireless.Index {
+	if witnesses == nil {
+		return ix.Physical()
+	}
+	snapshots := ix.Snapshots()
+	sources := witnessedTunnels(snapshots, witnesses)
+	if _, status := fleetClients(snapshots, witnesses); !status.Complete() {
+		for host, source := range sources {
+			source.Clients = ""
+			sources[host] = source
+		}
+	}
+	return ix.ServiceView(sources)
 }
 
 // RunWitnessed evaluates an immutable collection. Witnesses are keyed by
@@ -61,7 +103,8 @@ func fleetClients(snapshots []*wireless.Snapshot, witnesses map[string]ClientWit
 		if len(snapshots) > 1 && !window.include(w.ObservedAt) {
 			return nil, evidence.StatusPartial
 		}
-		if host == "" || fleet[host].snapshot != nil || w.DeviceKey == "" || keys[w.DeviceKey] || !s.Clients.Status.Complete() || s.AmbiguousIdentity(wireless.DimensionClients) {
+		if host == "" || fleet[host].snapshot != nil || w.DeviceKey == "" || keys[w.DeviceKey] ||
+			!s.HasFullClientTable() || s.AmbiguousIdentity(wireless.DimensionClients) {
 			return nil, evidence.StatusPartial
 		}
 		keys[w.DeviceKey] = true

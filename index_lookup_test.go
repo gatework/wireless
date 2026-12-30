@@ -187,3 +187,130 @@ func TestDuplicateConfigurationCannotSupplyTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestRadioLoadNeedsUniqueController(t *testing.T) {
+	t.Parallel()
+	s := fleet().Snapshots()[0]
+	other := wireless.NewSnapshot(wireless.Controller{Host: s.Controller.Host, Name: "other"}, s.CollectedAt)
+	if load := wireless.NewIndex(s).RadioLoad(s.Controller.Host, "AP-1", 1); load.Clients != 1 {
+		t.Fatal("missing measured load", load)
+	}
+	for _, snaps := range [][]*wireless.Snapshot{{s, other}, {other, s}} {
+		ix := wireless.NewIndex(snaps...)
+		if load := ix.RadioLoad(s.Controller.Host, "AP-1", 1); load != (wireless.RadioLoad{}) {
+			t.Fatalf("borrowed load from one of two views at the same address: %+v", load)
+		}
+		if v := ix.ClientLinks(s); len(v) != 2 || v[0].RadioLoad.Clients != 1 {
+			t.Fatal("lost load on an explicitly identified snapshot")
+		}
+	}
+}
+
+func TestStationIndexKeepsAdjacentSessionRowsIndependent(t *testing.T) {
+	t.Parallel()
+	a, b := mac("0200-5e10-0001"), mac("0200-5e10-0002")
+	s := wireless.NewSnapshot(wireless.Controller{Host: "192.0.2.1"}, time.Time{})
+	x := wireless.AuthSession{MAC: a, Kind: wireless.AuthDot1X, Username: "alice"}
+	y := wireless.AuthSession{MAC: b, Kind: wireless.AuthDot1X, Username: "bob"}
+	s.Dot1X = observation(wireless.DimensionDot1X, x, y, x)
+	s.Clients = observation(wireless.DimensionClients, wireless.Client{MAC: a}, wireless.Client{MAC: b})
+	peer := wireless.NewSnapshot(wireless.Controller{Host: "192.0.2.2"}, time.Time{})
+	peer.Dot1X = observation(wireless.DimensionDot1X, y)
+	ix := wireless.NewIndex(s, peer)
+	vs := ix.ClientLinks(s)
+	if len(vs) != 2 || len(vs[0].Sessions) != 2 || vs[0].Sessions[1] != &s.Dot1X.Facts[2] ||
+		len(vs[1].Sessions) != 1 || vs[1].Sessions[0] != &s.Dot1X.Facts[1] {
+		t.Fatal("duplicate session overwrote the next station", vs)
+	}
+	if r := find(t, ix, "bob"); len(r.Clients) != 1 || len(r.Clients[0].Elsewhere) != 0 || len(r.Sessions) != 1 || r.Sessions[0].Controller != peer.Controller {
+		t.Fatal("session-only controller became an active source", r)
+	}
+}
+
+func TestAssociationRequiresAllThreeClocks(t *testing.T) {
+	t.Parallel()
+	s, _ := tunnelSnapshots()
+	s.Dot1X.ObservedAt = s.Clients.ObservedAt.Add(-20 * time.Minute)
+	s.Dot1X.Facts[0].ObservedAt = s.Clients.ObservedAt.Add(20 * time.Minute)
+	ix := wireless.NewIndex(s)
+	q, _ := wireless.ParseQuery("alice")
+	r := ix.Find(q)
+	if len(r.Clients) != 1 || r.Clients[0].SessionStatus != wireless.SessionUnverified || len(wireless.Actionable(ix.Resolve(q))) != 0 {
+		t.Fatal("row and table receipts are forty minutes apart", r)
+	}
+}
+
+func TestIPv4OwnersPreserveEveryClaimInOrder(t *testing.T) {
+	t.Parallel()
+	ip := netip.MustParseAddr("192.0.2.10")
+	mapped := netip.MustParseAddr("::ffff:192.0.2.10")
+	a, b := tunnelSnapshots()
+	a.Clients.Facts = []wireless.Client{
+		{IPv4: ip}, {IPv4: ip, IPv4State: wireless.AddressUnknown},
+		{IPv4: mapped}, {IPv4: ip.Next()}, {IPv4: ip, IPv4State: wireless.AddressInvalid},
+	}
+	b.Clients.Facts = []wireless.Client{{IPv4: mapped}, {IPv4: netip.MustParseAddr("2001:db8::1")}}
+	ix := wireless.NewIndex(a, nil, b)
+	want := []*wireless.Client{&a.Clients.Facts[0], &a.Clients.Facts[2], &b.Clients.Facts[0]}
+	for _, query := range []netip.Addr{ip, mapped} {
+		var got []*wireless.Client
+		for ctrl, c := range ix.IPv4Owners(query) {
+			if (ctrl == b.Controller) != (c == want[2]) {
+				t.Fatalf("wrong controller for row %d", len(got))
+			}
+			got = append(got, c)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("owners %s: got %v, want %v", query, got, want)
+		}
+		for _, first := range ix.IPv4Owners(query) {
+			if first != want[0] {
+				t.Fatal("early stop changed order")
+			}
+			break
+		}
+	}
+	for _, query := range []netip.Addr{{}, netip.MustParseAddr("2001:db8::1"), ip.Prev()} {
+		for range ix.IPv4Owners(query) {
+			t.Fatal("unexpected owner", query)
+		}
+	}
+}
+
+func TestFindAPExactIdentifiersThatLookLikeAddresses(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"0200-5e10-0001", "02005E100001", "192.0.2.10", "0000-0000-0000"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			q, err := wireless.ParseQuery(name)
+			if err != nil || q.Textual() {
+				t.Fatal("expected address-shaped input", err)
+			}
+			s := wireless.NewSnapshot(wireless.Controller{Host: "192.0.2.3"}, time.Time{})
+			s.AccessPoints = observation(wireless.DimensionAccessPoints,
+				wireless.AccessPoint{Name: name, State: wireless.APIdle},
+				wireless.AccessPoint{Name: "another", Serial: name},
+				wireless.AccessPoint{Name: "prefix-" + name},
+			)
+			ix := wireless.NewIndex(s)
+			details, result := ix.FindAPs(q), ix.Find(q)
+			if len(details) != 2 || len(result.APs) != 2 || details[0].AP.Name != name || result.APs[1].AP.Serial != name {
+				t.Errorf("exact name and serial: got %d details and %d matches", len(details), len(result.APs))
+			}
+			if !reflect.DeepEqual(ix.Resolve(q), wireless.NewIndex().Resolve(q)) {
+				t.Error("AP match became a station target")
+			}
+		})
+	}
+}
+
+func TestFindAPNamePreservesStationMatch(t *testing.T) {
+	t.Parallel()
+	a, _ := tunnelSnapshots()
+	m := a.Clients.Facts[0].MAC
+	a.AccessPoints.Facts[1].Name = m.H3C()
+	r := find(t, wireless.NewIndex(a), m.H3C())
+	if len(r.Clients) != 1 || len(r.APs) != 1 || r.APs[0].AP.State != wireless.APIdle {
+		t.Fatalf("address hides an exact inventory name: %d clients, %d APs", len(r.Clients), len(r.APs))
+	}
+}

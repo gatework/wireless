@@ -72,46 +72,81 @@ func trendValue(v *float64, suffix string) string {
 	return fmt.Sprintf("%.1f%s", *v, suffix)
 }
 
-func trendCount(v *int) string {
-	if v == nil {
-		return "-"
-	}
-	return fmt.Sprint(*v)
-}
-
 func trendReasons(reasons []string) string {
 	var words []string
 	for _, reason := range reasons {
-		words = append(words, firstNonEmpty(trendWords[reason], reason))
+		words = append(words, firstNonEmpty(historyReasons[reason], trendWords[reason], reason))
 	}
 	return strings.Join(words, "、")
 }
 
-func (a *app) renderTrend(r trend.Report) error {
+func (a *app) trendCoverage(r trend.Report) bool {
+	var measuredGroups, increased int
+	for _, g := range r.Groups {
+		if g.Change.Weak != nil {
+			measuredGroups++
+			if *g.Change.Weak > 0 {
+				increased++
+			}
+		}
+	}
+	switch {
+	case r.Total == 0 && r.Previous.ClientSamples+r.Previous.APSamples+r.Current.ClientSamples+r.Current.APSamples == 0:
+		a.printf(msgTrendEmpty)
+	case r.Total == 0:
+		a.printf(msgTrendNoGroups)
+	default:
+		a.printf(msgTrendConclusion, len(r.Groups), r.Total, measuredGroups, increased)
+		if r.Previous.ClientSamples == 0 {
+			a.printf(msgTrendBaseline)
+		}
+	}
 	for _, window := range []struct {
 		name string
 		c    trend.Coverage
 	}{{trendPrevious, r.Previous}, {trendCurrent, r.Current}} {
 		c := window.c
 		a.printf(msgTrendCoverage, window.name, timeCell(c.Start), timeCell(c.End), len(c.Collections), len(c.Controllers), c.ClientSamples, c.APSamples, trendReasons(c.Reasons))
+		if len(c.MissingControllers) > 0 || c.Skipped > 0 {
+			a.printf(msgTrendCoverageGap, len(c.MissingControllers), c.Skipped)
+		}
 	}
+	return increased > 0
+}
+
+func (a *app) renderTrend(r trend.Report) error {
+	increased := a.trendCoverage(r)
 	if r.Total == 0 {
-		a.printf(msgTrendEmpty)
+		a.printf(msgTrendMeasure)
 		return nil
 	}
-	table := newTable(headTrend...)
+	table := newTable(append(headTrend, trendPreviousWeak, trendPreviousGaps)...)
 	for _, g := range r.Groups {
 		name := firstNonEmpty(g.Name, trendUnknown)
 		if g.Controller != "" {
 			name = g.Controller + "/" + name
 		}
 		m := g.Current
-		table.add(name, trendCount(m.Peak), trendCount(m.P95), trendValue(m.WeakPercent, "%"), trendValue(g.Change.Weak, ""), trendCount(m.P10), trendValue(m.BusyPercent, "%"), trendValue(m.CongestedPercent, "%"), trendValue(m.RoamRate, ""), trendReasons(m.Reasons))
+		delta := trendValue(g.Change.Weak, "")
+		if g.Change.Weak != nil && *g.Change.Weak > 0 {
+			delta = "+" + delta
+		}
+		table.add(name, optionalInt(m.Peak), optionalInt(m.P95), trendValue(m.WeakPercent, "%"), delta, optionalInt(m.P10),
+			trendValue(m.BusyPercent, "%"), trendValue(m.CongestedPercent, "%"), trendValue(m.RoamRate, ""), trendReasons(m.Reasons),
+			trendValue(g.Previous.WeakPercent, "%"), trendReasons(g.Previous.Reasons))
 	}
 	if err := table.render(a.env.Stdout); err != nil {
 		return err
 	}
 	a.printf(msgTrendFoot, len(r.Groups), r.Total)
+	if r.Incomplete {
+		a.printf(msgTrendMissing)
+	}
+	if increased {
+		a.printf(msgTrendNext)
+	} else {
+		a.printf(msgTrendMeasure)
+	}
 	return nil
 }
 

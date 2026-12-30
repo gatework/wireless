@@ -40,3 +40,28 @@ func TestControllerDiscoveryBeforeFirstCapture(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestFleetDuplicateMACRequiresVerifiedTunnelEvidence(t *testing.T) {
+	t.Parallel()
+	in, err := health.New(assess.Policy{}, nil, health.Options{Quality: quality.DefaultProfile(), Roaming: roam.DefaultParams()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		reused bool
+		want   int
+	}{{"paired", false, 1}, {"reused AP", true, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, b := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
+			b.reused = tc.reused
+			r := stationSamples(t, 0, a, b)
+			r.Inspector = in
+			p, err := r.Risks(t.Context(), Query{CollectionID: "stations", Rule: string(health.RuleDuplicateMAC)})
+			if err != nil || p.Total != tc.want || len(p.Gaps) != 0 {
+				t.Fatal("client on unrelated AP must still be reported", p, err)
+			}
+		})
+	}
+}

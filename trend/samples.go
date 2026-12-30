@@ -18,7 +18,7 @@ type servingRadio struct {
 // as Index without building reverse lookups for MACs, addresses or sessions.
 type radioLoads = *wireless.ServingRadios
 
-func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool) (radioLoads, error) {
+func (a *Analyzer) clients(ctx context.Context, p *period, s sampleView, paired bool) (radioLoads, error) {
 	snap := s.Snapshot
 	var aps []wireless.AccessPoint
 	if paired {
@@ -41,6 +41,9 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 			return nil, err
 		}
 		c := &snap.Clients.Facts[i]
+		if paired && s.replica(p, c) {
+			continue
+		}
 		key := servingRadio{c.APName, c.RadioID}
 		v := wireless.ClientView{Controller: snap.Controller, Client: c}
 		loads.Bind(&v, snap.Clients.Status == evidence.StatusComplete)
@@ -48,15 +51,20 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 		if v.AP != nil {
 			group = v.AP.Group
 		}
-		k := a.group(s, c.APName, group, c.SSID)
+		k := a.group(s.Sample, c.APName, group, c.SSID)
 		// Even a rejected AP binding competes with a simultaneous claim
 		// on another controller. Register it before filtering by group.
-		p.observe(s.Controller, s.ClientsAt, k, &v)
+		p.observe(&s, k, &v)
 		if v.APConflict {
 			p.note("ambiguous_ap")
 			if a.opts.GroupBy == ByAP {
 				continue
 			}
+		}
+		// A distinct association on a backup remains evidence of a client,
+		// but its mirrored radio must not supply a second measurement.
+		if s.tunnels != nil && s.tunnels.APReplica(v.AP) {
+			v.Radio, v.RadioLoad = nil, wireless.RadioLoad{}
 		}
 		input := quality.InputOf(&v)
 		total, grade := a.opts.Quality.Rating(input)
@@ -74,7 +82,7 @@ func (a *Analyzer) clients(ctx context.Context, p *period, s Sample, paired bool
 	return loads, nil
 }
 
-func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioLoads) error {
+func (a *Analyzer) radios(ctx context.Context, p *period, s sampleView, loads radioLoads) error {
 	inventory := loads
 	if inventory == nil {
 		inventory = wireless.NewServingRadios(s.Snapshot.AccessPoints.Facts)
@@ -84,6 +92,9 @@ func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioL
 			return err
 		}
 		ap := &s.Snapshot.AccessPoints.Facts[i]
+		if s.tunnels != nil && s.tunnels.APReplica(ap) {
+			continue
+		}
 		if !inventory.HasAP(ap.Name) {
 			if ap.AmbiguousRadios() {
 				p.note("ambiguous_radio")
@@ -92,7 +103,7 @@ func (a *Analyzer) radios(ctx context.Context, p *period, s Sample, loads radioL
 			}
 			continue
 		}
-		k := a.group(s, ap.Name, ap.Group, "")
+		k := a.group(s.Sample, ap.Name, ap.Group, "")
 		if loads != nil && !loads.Conflicting(ap.Name) {
 			for _, c := range p.at(k, s.ClientsAt) {
 				c.sample(s.Collection)

@@ -86,3 +86,54 @@ func TestInferredStationNeedsOneConsistentAssociation(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveRequiresOneSourceAndAlignedSession(t *testing.T) {
+	t.Parallel()
+	m := mac("0200-5e10-0001")
+	client := wireless.Client{MAC: m, UserAuth: "802.1x"}
+	auth := wireless.AuthSession{MAC: m, Kind: wireless.AuthDot1X, Username: "alice"}
+	query, _ := wireless.ParseQuery("alice")
+	for _, tc := range []struct {
+		name        string
+		split       bool
+		sessionOnly bool
+		skew        time.Duration
+		ambiguous   bool
+	}{
+		{name: "row on boundary", skew: 30 * time.Minute},
+		{name: "stale row", skew: 30*time.Minute + time.Nanosecond, ambiguous: true},
+		{name: "stale orphan", sessionOnly: true, skew: -time.Hour, ambiguous: true},
+		{name: "session without association", sessionOnly: true},
+		{name: "separate views at same address", split: true, ambiguous: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ac := wireless.Controller{Host: "192.0.2.1", Name: "first"}
+			s := wireless.NewSnapshot(ac, time.Time{})
+			s.Clients = observation(wireless.DimensionClients, client)
+			if tc.sessionOnly {
+				s.Clients.Facts = nil
+			}
+			snaps := []*wireless.Snapshot{s}
+			if tc.split {
+				ac.Name = "second"
+				s = wireless.NewSnapshot(ac, time.Time{})
+				s.Clients = observation[wireless.Client](wireless.DimensionClients)
+				snaps = append(snaps, s)
+			}
+			s.Dot1X = observation(wireless.DimensionDot1X, auth)
+			s.Dot1X.Facts[0].ObservedAt = s.Dot1X.ObservedAt.Add(tc.skew)
+			ix := wireless.NewIndex(snaps...)
+			got := ix.Resolve(query)
+			if len(got) != 1 || got[0].Ambiguous != tc.ambiguous {
+				t.Fatalf("resolved targets = %+v", got)
+			}
+			if tc.ambiguous && (len(got[0].Sources) != len(snaps) || len(wireless.Actionable(got)) != 0) {
+				t.Fatalf("competing or unverified sources = %+v", got)
+			}
+			if tc.sessionOnly && (len(ix.Controllers(m)) != 0 || len(got[0].Online) != 0) {
+				t.Fatal("authentication by itself cannot establish an association")
+			}
+		})
+	}
+}

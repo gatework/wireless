@@ -1,0 +1,224 @@
+package cli
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	ncli "github.com/gatework/netops/v2/cli"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/wireless/inspect"
+	"github.com/gatework/wireless/internal/inspection"
+)
+
+const inspectionKeyWidth = 12
+
+// Only the standalone command accepts human references. Both the public
+// operation and all generated follow-ups still use exact object keys.
+func targetFlags(cmd *cobra.Command, spec inspection.Spec) {
+	f := cmd.Flags()
+	if key := f.Lookup("device-key"); key != nil {
+		delete(key.Annotations, cobra.BashCompOneRequiredFlag)
+		key.Usage = msgInspectDeviceKey
+		f.String("ac", "", flagInspectAC)
+	}
+	if key := f.Lookup("ap-key"); key != nil {
+		delete(key.Annotations, cobra.BashCompOneRequiredFlag)
+		key.Usage = msgInspectAPKey
+		f.String("ap", "", flagInspectAP)
+	}
+	var name string
+	switch spec.Name {
+	case "controller.get":
+		name, cmd.Example = "ac", controllerGetExamples
+	case "ap.get":
+		name, cmd.Example = "ap", apGetExamples
+	case "client.diagnose", "client.associations", "auth.sessions", "service.check":
+		name = "target"
+	default:
+		return
+	}
+	cmd.Use += " [" + f.Lookup(name).Usage + "]"
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return nil
+		}
+		if len(args) > 1 || cmd.Flags().Changed(name) {
+			return fmt.Errorf("%w: "+msgInspectOneValue, ncli.ErrUsage, name)
+		}
+		return cmd.Flags().Set(name, args[0])
+	}
+}
+
+type inventoryRef struct {
+	addr netip.Addr
+	key  string
+	id   int
+}
+
+func parseInventoryRef(cmd *cobra.Command, name string) (inventoryRef, error) {
+	f := cmd.Flags().Lookup(name)
+	if f == nil || !f.Changed {
+		return inventoryRef{}, nil
+	}
+	s := f.Value.String()
+	if ip, ok := inspect.InventoryAddress(s); ok {
+		return inventoryRef{addr: ip}, nil
+	}
+	if len(s) == inspectionKeyWidth || len(s) == 64 {
+		if _, err := hex.DecodeString(s); err == nil {
+			return inventoryRef{key: strings.ToLower(s)}, nil
+		}
+	}
+	if name == "ap" && len(s) <= 10 {
+		if n, err := strconv.ParseUint(s, 10, 31); err == nil && n > 0 {
+			return inventoryRef{id: int(n)}, nil
+		}
+	}
+	return inventoryRef{}, fmt.Errorf("%w: --%s %s", ncli.ErrUsage, name, f.Usage)
+}
+
+func (ref inventoryRef) matches(key string, address netip.Addr) bool {
+	return ref.key != "" && strings.HasPrefix(key, ref.key) || ref.addr.IsValid() && address.Unmap() == ref.addr
+}
+
+func (ref inventoryRef) matchesAP(ap inspect.AccessPoint) bool {
+	return ref.id != 0 && ap.APID == ref.id || ref.matches(ap.Object.APKey, ap.Address)
+}
+
+func (a *app) resolveInspection(ctx context.Context, cmd *cobra.Command, rt inspection.Runtime, v *inspectionView) error {
+	ac, err := parseInventoryRef(cmd, "ac")
+	if err != nil {
+		return err
+	}
+	ap, err := parseInventoryRef(cmd, "ap")
+	if err != nil {
+		return err
+	}
+	hasAP, hasAC := ap != (inventoryRef{}), ac != (inventoryRef{})
+	if hasAP {
+		v.ap = cmd.Flags().Lookup("ap").Value.String()
+	}
+	needDevice := slices.Contains(strings.Fields(v.spec.Required), "device_key") && v.args["device_key"] == nil && !hasAP
+	if !v.auto && !needDevice && !hasAC && !hasAP {
+		return nil
+	}
+	rows, err := batchControllers(ctx, rt, v.args)
+	if err != nil && !errors.Is(err, errIncomplete) {
+		return err
+	}
+	if hasAC || needDevice {
+		if hasAC {
+			rows = slices.DeleteFunc(rows, func(d inspect.Controller) bool { return !ac.matches(d.DeviceKey, d.Address) })
+		}
+		if len(rows) != 1 {
+			if !a.json {
+				a.controllerChoices(rows, *v)
+			}
+			return errIncomplete
+		}
+		v.args["device_key"] = rows[0].DeviceKey
+	}
+	if v.auto {
+		id, err := a.inspectionBatch(rows, *v)
+		if err != nil {
+			return err
+		}
+		v.args["collection_id"] = id
+	}
+	if hasAP {
+		return a.resolveAP(ctx, rt, *v, rows, ap)
+	}
+	return nil
+}
+
+const maxTargetChoices = 10
+
+func (a *app) controllerChoices(rows []inspect.Controller, v inspectionView) {
+	if len(rows) == 0 {
+		a.printf(msgInspectNoAC)
+	} else {
+		a.printf(msgInspectChooseAC, len(rows), min(len(rows), maxTargetChoices))
+		id, _ := v.args["collection_id"].(string)
+		for _, row := range rows[:min(len(rows), maxTargetChoices)] {
+			args := maps.Clone(v.args)
+			args["device_key"] = row.DeviceKey
+			a.printf(msgInspectACPick, addrCell(row.Address), a.nextCommand(a.candidateArgs(v, args, id)...))
+		}
+	}
+	a.batchHint("")
+}
+
+// Match within the selected collection. A result page of size one is not
+// evidence of uniqueness, and an incomplete AP table can hide another match.
+func (a *app) resolveAP(ctx context.Context, rt inspection.Runtime, v inspectionView, controllers []inspect.Controller, ref inventoryRef) error {
+	item := inspection.AccessPointList(ref.matchesAP).Operation(rt)
+	reg, err := op.NewRegistry([]op.Operation{item})
+	if err != nil {
+		return err
+	}
+	q := map[string]any{"limit": maxTargetChoices}
+	for _, k := range []string{"environment", "collection_id", "device_key"} {
+		if val, ok := v.args[k]; ok {
+			q[k] = val
+		}
+	}
+	doc, err := reg.Call(ctx, item.ID, q, nil)
+	if err != nil {
+		return err
+	}
+	p, ok := doc["result"].(inspect.Page[inspect.AccessPoint])
+	if ok && len(p.Gaps) == 0 && p.Total == 1 && len(p.Rows) == 1 {
+		obj := p.Rows[0].Object
+		if obj.APKey != "" && obj.DeviceKey != "" {
+			v.args["ap_key"], v.args["device_key"] = obj.APKey, obj.DeviceKey
+			return nil
+		}
+	}
+	if !a.json {
+		if !ok {
+			if err := a.renderInspectionIssues(doc); err != nil {
+				return err
+			}
+			key, _ := v.args["device_key"].(string)
+			a.batchHint(key)
+		} else {
+			a.apChoices(p, controllers, v)
+		}
+	}
+	return errIncomplete
+}
+
+func (a *app) apChoices(p inspect.Page[inspect.AccessPoint], controllers []inspect.Controller, v inspectionView) {
+	a.batchGaps(p.Gaps)
+	switch {
+	case len(p.Gaps) > 0:
+		a.printf(msgInspectAPUnknown)
+	case p.Total == 0:
+		a.printf(msgInspectNoAP)
+	default:
+		a.printf(msgInspectChooseAP, p.Total, len(p.Rows))
+		addresses := make(map[string]netip.Addr, len(controllers))
+		for _, d := range controllers {
+			addresses[d.DeviceKey] = d.Address
+		}
+		v.ap = "" // Each candidate now has both exact keys.
+		for _, row := range p.Rows {
+			args := maps.Clone(v.args)
+			args["device_key"], args["ap_key"] = row.Object.DeviceKey, row.Object.APKey
+			next := a.candidateArgs(v, args, p.Scope.CollectionID)
+			a.printf(msgInspectAPPick, addrCell(addresses[row.Object.DeviceKey]), intCell(row.APID), addrCell(row.Address), row.State)
+			a.printf(msgHistoryNext, a.nextCommand(next...))
+		}
+	}
+	list := savedDevice([]string{"inspect", "ap", "list", "--collection-id", p.Scope.CollectionID}, p.Scope)
+	a.printf(msgInspectAPList, a.nextCommand(list...))
+}

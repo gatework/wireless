@@ -2,6 +2,7 @@ package observations_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/netip"
 	"os"
@@ -55,6 +56,79 @@ func TestHistoryPinsSelectedMembersInExactTimeOrder(t *testing.T) {
 	})
 	if visits != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("visits = %d, err = %v", visits, err)
+	}
+}
+
+func TestHistoryRejectsReplacedBatch(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	later := epoch.Add(time.Minute)
+	for _, tc := range []struct {
+		name, env string
+		want      error
+	}{
+		{name: "same environment and IDs", env: "test", want: environment.ErrGenerationChanged},
+		{name: "different environment", env: "other", want: environment.ErrReplayUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			path := publish(t, root, "first", epoch, member(d, epoch, wireless.DimensionClients))
+			publish(t, root, "second", later, member(d, later, wireless.DimensionClients))
+
+			// A restored copy has the same batch, clock and device identity
+			// but a different receipt for the second batch.
+			replacement := t.TempDir()
+			run := environment.Collection{
+				ID: "second", Module: "wireless", Started: later, Finished: later,
+				Devices: []environment.Member{member(d, later, wireless.DimensionDot1X)},
+			}
+			if err := environment.Publish(t.Context(), replacement, tc.env, run); err != nil {
+				t.Fatal(err)
+			}
+			other, err := environment.Path(replacement, tc.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := observations.History{Path: path}
+			var visited []string
+			err = h.Walk(t.Context(), epoch, epoch.Add(time.Hour), func(
+				id string, _ time.Time, _ device.Device, _ capture.Capture, _ cache.Receipt,
+			) error {
+				visited = append(visited, id)
+				if id == "first" {
+					return os.Rename(other, path)
+				}
+				return nil
+			})
+			if !errors.Is(err, tc.want) || !slices.Equal(visited, []string{"first"}) {
+				t.Fatalf("visited %v, err = %v", visited, err)
+			}
+		})
+	}
+}
+
+func TestHistoryRejectsMissingBatchDigest(t *testing.T) {
+	t.Parallel()
+	lab, db := newReplayLab(t)
+	ctx := t.Context()
+	run := lab.collection(t, 0)
+	if err := db.Save(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM collection_hash WHERE collection_id=?", run.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := observations.History{Path: lab.path}
+	err := h.Walk(ctx, epoch, epoch.Add(time.Hour), func(string, time.Time, device.Device, capture.Capture, cache.Receipt) error {
+		t.Fatal("unverified batch reached the visitor")
+		return nil
+	})
+	if !errors.Is(err, environment.ErrReplayUnavailable) {
+		t.Fatalf("expected unavailable history, got %v", err)
 	}
 }
 

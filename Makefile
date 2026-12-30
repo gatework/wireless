@@ -37,11 +37,11 @@ stability:
 # Offline ticket replay, contract drift and allocation samples. No private input.
 assurance:
 	$(GO) test -count=1 -shuffle=on . ./inspect ./internal/inspection ./operator ./diagnose ./health ./roam ./vendors/h3c ./internal/workflow
-	$(GO) test -run '^$$' -bench '^Benchmark(RadioPolicyResolution|CompareServiceGroup|DeploymentPage|TimelineAbsent)$$' -benchmem -benchtime=200ms -cpu=1 -count=1 . ./inspect ./internal/workflow
+	$(GO) test -run '^$$' -bench '^Benchmark(RadioPolicyResolution|CompareServiceGroup|DeploymentPage|APLookup|TimelineAbsent)$$' -benchmem -benchtime=200ms -cpu=1 -count=1 . ./inspect ./internal/workflow
 
 
 inspect-examples:
-	$(GO) test -run '^Test(ConfigInspection|InspectionCLIAndRegistry)$$' ./operator -args -update-config-examples
+	$(GO) test -run '^Test(ConfigInspection|InspectionCLIAndRegistry|InspectionTransitions)$$' ./operator -args -update-config-examples
 
 inspect-schema:
 	$(GO) test -run '^TestPublishedSchemas$$' ./internal/inspection -args -update-inspect-schemas

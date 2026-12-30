@@ -94,6 +94,13 @@ func (s *Snapshot) Coverage() evidence.Coverage {
 	return evidence.Cover(s.Clients, s.AccessPoints, s.BSS, s.Dot1X, s.MAC, s.Conflicts, s.Blocked, s.Configuration)
 }
 
+// HasFullClientTable distinguishes a complete controller-wide poll from
+// a successful query for one station or its radio peers. Consumers still
+// need to check the receipt, timestamps and join keys for their purpose.
+func (s *Snapshot) HasFullClientTable() bool {
+	return s.Station == nil && s.Clients.Status.Complete()
+}
+
 // Config returns the parsed configuration, if exactly one was observed.
 func (s *Snapshot) Config() (*Configuration, bool) {
 	if len(s.Configuration.Facts) != 1 {
@@ -240,4 +247,29 @@ func ambiguous[T any, K comparable](rows []T, key func(T) K) bool {
 		seen[k] = true
 	}
 	return false
+}
+
+// ObservedAt returns the actual table time. The collection time cannot
+// certify a join between two tables or freshness after a partial poll.
+func (s *Snapshot) ObservedAt(dim evidence.Dimension) time.Time {
+	switch dim {
+	case DimensionClients:
+		return s.Clients.ObservedAt
+	case DimensionAccessPoints:
+		return s.AccessPoints.ObservedAt
+	case DimensionConfiguration:
+		return s.Configuration.ObservedAt
+	case DimensionBSS:
+		return s.BSS.ObservedAt
+	case DimensionDot1X:
+		return s.Dot1X.ObservedAt
+	case DimensionMAC:
+		return s.MAC.ObservedAt
+	case DimensionConflicts:
+		return s.Conflicts.ObservedAt
+	case DimensionBlocked:
+		return s.Blocked.ObservedAt
+	default:
+		return time.Time{}
+	}
 }

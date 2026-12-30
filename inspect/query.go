@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"net/netip"
 	"regexp"
 
 	"github.com/gatework/netops/v2/assess"
@@ -19,6 +20,16 @@ func ValidateQuery(name string, q Query) error {
 	for _, s := range []string{q.DeviceKey, q.APKey, q.CollectionID, q.Before, q.After} {
 		if s != "" && !reference.MatchString(s) {
 			return ErrQuery
+		}
+	}
+	if q.APID < 0 || q.APID > 2147483647 {
+		return ErrQuery
+	}
+	for _, ip := range []string{q.APIP, q.MgmtIP} {
+		if ip != "" {
+			if _, ok := InventoryAddress(ip); !ok {
+				return ErrQuery
+			}
 		}
 	}
 	if q.Target != "" {
@@ -49,7 +60,14 @@ func ValidateQuery(name string, q Query) error {
 func allowedFilters(name string, q Query) error {
 	accepted := Query{Offset: q.Offset, Limit: q.Limit, DeviceKey: q.DeviceKey}
 	switch name {
-	case "controller.list", "assessment.list":
+	case "controller.list":
+		accepted.MgmtIP = q.MgmtIP
+	case "assessment.list":
+	case "collection.resolve":
+		if len(PrimaryDimensions(q.Operation, q.Rule)) == 0 {
+			return ErrQuery
+		}
+		accepted.Operation, accepted.Rule = q.Operation, q.Rule
 	case "risk.compare":
 		if q.Before == "" || q.After == "" || q.Before == q.After {
 			return ErrQuery
@@ -77,6 +95,7 @@ func collectionFilters(name string, q Query, accepted *Query) error {
 			return ErrQuery
 		}
 	case "ap.list":
+		accepted.APID, accepted.APIP, accepted.InventoryOnly = q.APID, q.APIP, q.InventoryOnly
 	case "ap.check":
 		if q.DeviceKey == "" {
 			return ErrQuery
@@ -92,7 +111,7 @@ func collectionFilters(name string, q Query, accepted *Query) error {
 			return ErrQuery
 		}
 		accepted.Target = q.Target
-	case "ap.get":
+	case "ap.get", "ap.peers":
 		if q.APKey == "" || q.DeviceKey == "" {
 			return ErrQuery
 		}
@@ -107,7 +126,11 @@ func collectionFilters(name string, q Query, accepted *Query) error {
 			return ErrQuery
 		}
 		accepted.Target = q.Target
-	case "risk.list":
+	case "risk.list", "risk.summary":
+		if q.Confirmation != "" && q.Confirmation != ConfirmationObserved && q.Confirmation != ConfirmationNeedsVerification {
+			return ErrQuery
+		}
+		accepted.Confirmation = q.Confirmation
 		if q.APKey != "" && q.Rule != "" && !health.AppliesToAP(assess.RuleID(q.Rule)) {
 			return ErrQuery
 		}
@@ -116,4 +139,14 @@ func collectionFilters(name string, q Query, accepted *Query) error {
 		return ErrQuery
 	}
 	return nil
+}
+
+// InventoryAddress parses one controller or AP address for exact matching.
+func InventoryAddress(raw string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	return addr, !addr.IsUnspecified() && !addr.IsMulticast() && addr != netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }

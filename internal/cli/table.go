@@ -78,3 +78,10 @@ func timeCell(t time.Time) string {
 }
 
 func percentCell(n int) string { return fmt.Sprintf("%d%%", n) }
+
+func optionalInt(v *int) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprint(*v)
+}

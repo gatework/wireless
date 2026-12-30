@@ -14,11 +14,11 @@ import (
 type trackBuilder struct {
 	track      Track
 	last       Observation
-	start      time.Time
+	start, end time.Time
 	startKnown bool
 	ambiguous  bool
 	gaps, long int
-	segment    int
+	breaks     []int
 	broken     bool
 	recovering bool
 	samples    int
@@ -43,24 +43,22 @@ func (b *trackBuilder) add(p Params, o Observation) {
 		b.track.Insufficient = true
 	}
 	a := b.last
-	if b.track.Sightings > 0 && a == o {
+	simultaneous := b.track.Sightings > 0 && a.At.Equal(o.At)
+	if simultaneous && sameSighting(a, o) {
 		return
 	}
 	b.last = o
 	b.track.Sightings++
+	b.includeTime(o)
 	if b.track.Sightings == 1 {
 		b.track.MAC = o.MAC
-		b.start, b.startKnown = o.At, o.Start
 		return
 	}
 	if b.ambiguous {
 		return
 	}
-	if a.MAC != o.MAC || a.At.Equal(o.At) && !sameSighting(a, o) {
+	if a.MAC != o.MAC || simultaneous {
 		b.ambiguous = true
-		return
-	}
-	if a.At.Equal(o.At) {
 		return
 	}
 	if a.Host == "" || o.Host == "" || a.AP == "" || o.AP == "" {
@@ -68,7 +66,7 @@ func (b *trackBuilder) add(p Params, o Observation) {
 		return
 	}
 	if b.broken || a.Incomplete || o.Incomplete {
-		b.endSegment(p)
+		b.endSegment()
 		b.broken = false
 		return
 	}
@@ -77,7 +75,7 @@ func (b *trackBuilder) add(p Params, o Observation) {
 		b.long++
 	}
 	if !p.Continuous(a, o) {
-		b.endSegment(p)
+		b.endSegment()
 		return
 	}
 	b.recovering = false
@@ -86,27 +84,56 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	}
 }
 
-// Simultaneous samples cannot be ordered. Reject incompatible claims
-// even when they share an AP name, independently of arrival order.
-func sameSighting(a, b Observation) bool {
-	return a.position() == b.position() && a.SSID == b.SSID && a.Radio == b.Radio &&
-		a.BSSID == b.BSSID && a.Incomplete == b.Incomplete && a.Start == b.Start
-}
-
-// Never form a bounce or burst out of moves on opposite sides of a gap.
-func (b *trackBuilder) endSegment(p Params) {
-	if len(b.track.Events)-b.segment < 2 {
-		b.segment = len(b.track.Events)
+// The last callback follows acquisition order. Overlapping acquisitions
+// can deliver the earliest sighting last, even when no move is provable.
+func (b *trackBuilder) includeTime(o Observation) {
+	if o.At.IsZero() {
 		return
 	}
-	pp := p.pingPong(b.track.Events[b.segment:])
-	b.segment = len(b.track.Events)
+	if b.start.IsZero() || o.At.Before(b.start) {
+		b.start, b.startKnown = o.At, o.Start
+	}
+	if !o.At.Before(b.end) {
+		b.end, b.track.Host = o.At, o.Host
+	}
+}
+
+// The same evidence may reappear in another collection. Uptime affects
+// reassociation and event time, channel and signal affect bounce diagnosis.
+// Independent collection IDs and IP changes do not alter those inferences.
+func sameSighting(a, b Observation) bool {
+	sameAssociation := a.MAC == b.MAC && a.position() == b.position() && a.SSID == b.SSID &&
+		a.Radio == b.Radio && a.BSSID == b.BSSID
+	sameMeasurements := a.Online == b.Online && a.OnlineKnown == b.OnlineKnown &&
+		a.Channel == b.Channel && a.RSSI == b.RSSI
+	sameEvidence := a.Incomplete == b.Incomplete && a.Start == b.Start && a.Tunnel == b.Tunnel
+	return sameAssociation && sameMeasurements && sameEvidence
+}
+
+// Store at most one boundary per event. Repeated gaps and unchanged polls
+// never add state. Later evidence may still invalidate an earlier move.
+func (b *trackBuilder) endSegment() {
+	n := len(b.track.Events)
+	if n > 0 && (len(b.breaks) == 0 || b.breaks[len(b.breaks)-1] < n) {
+		b.breaks = append(b.breaks, n)
+	}
+}
+
+// Append a run of verified, continuous moves. Never form a bounce or burst
+// out of moves on opposite sides of a gap.
+func (t *Track) appendSegment(p Params, segment []Event) {
+	start := len(t.Events)
+	t.Events = append(t.Events, segment...)
+	if t.Insufficient || len(segment) < 2 {
+		return
+	}
+	pp := p.pingPong(t.Events[start:])
 	if pp == nil {
 		return
 	}
-	total := b.track.PingPong
+	total := t.PingPong
 	if total == nil {
-		b.track.PingPong = pp
+		t.PingPong = pp
 		return
 	}
 	total.Bounces += pp.Bounces
@@ -123,17 +150,43 @@ func (b *trackBuilder) endSegment(p Params) {
 }
 
 func (b *trackBuilder) finish(p Params) Track {
-	b.endSegment(p)
+	return b.finishVerified(p, nil)
+}
+
+func (b *trackBuilder) finishVerified(p Params, valid func(Observation) bool) Track {
 	t := b.track
-	t.Host, t.Span = b.last.Host, b.last.At.Sub(b.start)
+	t.Span = b.end.Sub(b.start)
+	t.Insufficient = t.Insufficient || b.recovering || b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
 	if b.ambiguous || t.Events == nil {
 		t.Events = []Event{}
+		return t
 	}
-	t.Insufficient = t.Insufficient || b.recovering || b.ambiguous || (!b.startKnown && b.gaps > 0 && b.long >= (b.gaps+1)/2)
-	if t.Insufficient {
-		t.PingPong = nil
+	// Compact in place. Only events before the current read cursor can
+	// be overwritten, and the cleared tail releases removed observations.
+	events := t.Events
+	t.Events = events[:0]
+	start := 0
+	for _, end := range b.breaks {
+		t.retainSegment(p, events[start:end], valid)
+		start = end
 	}
+	t.retainSegment(p, events[start:], valid)
+	clear(events[len(t.Events):])
 	return t
+}
+
+func (t *Track) retainSegment(p Params, events []Event, valid func(Observation) bool) {
+	start := 0
+	if valid != nil {
+		for i := range events {
+			if !valid(events[i].From) || !valid(events[i].To) {
+				t.HasGaps = true
+				t.appendSegment(p, events[start:i])
+				start = i + 1
+			}
+		}
+	}
+	t.appendSegment(p, events[start:])
 }
 
 // AnalyzeStream reads a replayable series of sightings. For chronological

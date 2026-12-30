@@ -11,7 +11,6 @@ import (
 // with the same label, such as clients, BSSs and authentication sessions.
 type flatSpec struct {
 	start  string
-	count  string
 	labels *parse.LabelTable
 }
 
@@ -22,7 +21,7 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 	var records []*record
 	var current *record
 	var declared total
-	var indent int
+	var indent, separatorLine int
 	for _, l := range r.body(ctx) {
 		if r.cancelled(ctx) {
 			return nil
@@ -31,13 +30,14 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 		switch e.kind {
 		case entryBlank:
 		case entrySeparator:
+			separatorLine = e.Number
 			current = nil
 		case entryField:
-			if strings.EqualFold(e.label, spec.count) {
+			key, known := spec.labels.Field(e.label)
+			if key == "total" {
 				declared.read(r.sc, e.Number, e.value)
 				continue
 			}
-			key, known := spec.labels.Field(e.label)
 			if known && key == spec.start {
 				current = newRecord(e.Number)
 				records = append(records, current)
@@ -59,10 +59,16 @@ func (r *reply) parseFlat(ctx context.Context, spec flatSpec) []*record {
 			current.extend(e.value)
 		}
 	}
-	// Max and Bound are independent of the number of advertised BSSs.
-	// A transcript containing only those headers cannot prove an empty table.
-	if spec.labels == bssLabels && declared.line == 0 && len(records) == 0 && r.sc.Status(true).Complete() {
-		r.sc.Issue("missing_bss_table", 0)
+	// Comware may reply to a station listing with just an echo and a
+	// prompt. A separator without rows or a total is only a fragment.
+	if declared.line == 0 && len(records) == 0 && r.sc.Status(true).Complete() {
+		switch {
+		case spec.labels == bssLabels:
+			// Max and Bound are independent of the advertised BSS count.
+			r.sc.Issue("missing_bss_table", 0)
+		case separatorLine != 0:
+			r.sc.Issue("missing_station_table", separatorLine)
+		}
 	}
 	declared.check(r.sc, len(records))
 	return records

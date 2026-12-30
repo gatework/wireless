@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/health"
@@ -66,6 +68,11 @@ func (r *Reader) controllers(ctx context.Context, q Query, observed bool) (Page[
 	if len(keys) == 0 {
 		return p, environment.ErrReplayUnavailable
 	}
+	if q.MgmtIP != "" {
+		addr := netip.MustParseAddr(q.MgmtIP).Unmap()
+		keys = slices.DeleteFunc(keys, func(k string) bool { return current[k].Mgmt.WithZone("").Unmap() != addr })
+		p.Scope.Devices = len(keys)
+	}
 	for _, key := range keys {
 		if p.take() {
 			p.Rows = append(p.Rows, Controller{DeviceKey: key, Address: current[key].Mgmt.WithZone("")})
@@ -82,11 +89,7 @@ func (r *Reader) controllers(ctx context.Context, q Query, observed bool) (Page[
 	for _, row := range p.Rows {
 		pageKeys = append(pageKeys, row.DeviceKey)
 	}
-	states, err := environment.CurrentDimensionKeys(ctx, r.Path, r.Environment, "wireless", pageKeys, nil)
-	if err != nil {
-		return p, err
-	}
-	allowed, err := r.visibleStates(ctx, states, pageKeys)
+	allowed, err := r.controllerStates(ctx, pageKeys, nil)
 	if err != nil {
 		return p, err
 	}
@@ -103,6 +106,17 @@ func (r *Reader) controllers(ctx context.Context, q Query, observed bool) (Page[
 		}
 	}
 	return p, ctx.Err()
+}
+
+func (r *Reader) controllerStates(ctx context.Context, keys []string, dims []evidence.Dimension) (map[string][]environment.DimensionState, error) {
+	if len(keys) == 0 {
+		return nil, environment.ErrReplayUnavailable
+	}
+	states, err := environment.CurrentDimensionKeys(ctx, r.Path, r.Environment, "wireless", keys, dims)
+	if err != nil {
+		return nil, err
+	}
+	return r.visibleStates(ctx, states, keys)
 }
 
 func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], error) {
@@ -135,6 +149,7 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 		defer rows.Close()
 		var previous string
 		var include bool
+		var visible [][2]string
 		for rows.Next() {
 			var id, key string
 			var raw []byte
@@ -153,9 +168,13 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 			}
 			if include {
 				p.Rows[len(p.Rows)-1].Devices++
+				visible = append(visible, [2]string{id, key})
 			}
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return assessmentMetadata(ctx, db, visible, p.Rows)
 	})
 	p.Scope.Devices = len(devices)
 	return p, err
@@ -182,6 +201,7 @@ func (r *Reader) ref(id string) environment.CollectionRef {
 
 func newPage[T any](r *Reader, q Query) (Page[T], error) {
 	p := Page[T]{Scope: Scope{Environment: r.Environment, CollectionID: q.CollectionID, DeviceKey: q.DeviceKey, Before: q.Before, After: q.After, AuthorizedOnly: true,
+		Operation: q.Operation, MgmtIP: q.MgmtIP, APID: q.APID, APIP: q.APIP, InventoryOnly: q.InventoryOnly, Confirmation: q.Confirmation,
 		APKey: q.APKey, RadioID: q.RadioID, Rule: q.Rule, Severity: q.Severity},
 		Rows: []T{}, Observations: []ObservationRef{}, Gaps: []string{}, Limit: cmp.Or(q.Limit, 50), Offset: q.Offset}
 	if q.Weak {
@@ -222,6 +242,7 @@ func (p *Page[T]) take() bool {
 func (p *Page[T]) gap(code string) {
 	if !slices.Contains(p.Gaps, code) {
 		p.Gaps = append(p.Gaps, code)
+		p.EvidenceIssues = append(p.EvidenceIssues, issueFor[T](code))
 	}
 }
 

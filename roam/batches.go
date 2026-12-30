@@ -19,23 +19,22 @@ type Batch struct {
 // AnalyzeBatches retains one association per station and the resulting
 // events. Never order competing claims within an acquisition by poll time.
 func (p Params) AnalyzeBatches(ctx context.Context, scan func(func(Batch) error) error) ([]Track, error) {
+	return p.AnalyzeVerifiedBatches(ctx, scan, nil)
+}
+
+// AnalyzeVerifiedBatches checks event endpoints after a single complete scan.
+// A later table may contradict an earlier sighting even if the later table
+// is empty. Returning false from valid removes moves touching that sighting
+// and splits the bounce calculation. Physical sighting counts are unchanged.
+// Pass nil when no endpoint can be invalidated later.
+func (p Params) AnalyzeVerifiedBatches(ctx context.Context, scan func(func(Batch) error) error, valid func(Observation) bool) ([]Track, error) {
 	stations := map[wireless.MAC]*trackBuilder{}
 	claims := map[wireless.MAC]int{}
 	err := scan(func(batch Batch) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		clear(claims)
-		for _, o := range batch.Clients {
-			claims[o.MAC]++
-		}
-		for mac, b := range stations {
-			if batch.Gap {
-				b.missingPoll()
-			} else if claims[mac] == 0 && batch.Complete[b.last.DeviceKey] {
-				b.broken = true
-			}
-		}
+		batch.markAbsences(stations, claims)
 		for _, o := range batch.Clients {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -65,10 +64,29 @@ func (p Params) AnalyzeBatches(ctx context.Context, scan func(func(Batch) error)
 	}
 	out := make([]Track, 0, len(stations))
 	for _, b := range stations {
-		out = append(out, b.finish(p))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out = append(out, b.finishVerified(p, valid))
 	}
 	sortTracks(out)
 	return out, ctx.Err()
+}
+
+// An empty table ends continuity only for stations on that controller.
+// A failed poll can hide competing claims anywhere in the sweep.
+func (batch Batch) markAbsences(stations map[wireless.MAC]*trackBuilder, claims map[wireless.MAC]int) {
+	clear(claims)
+	for _, o := range batch.Clients {
+		claims[o.MAC]++
+	}
+	for mac, b := range stations {
+		if batch.Gap {
+			b.missingPoll()
+		} else if claims[mac] == 0 && batch.Complete[b.last.DeviceKey] {
+			b.broken = true
+		}
+	}
 }
 
 func retainedName(previous, current string) string {

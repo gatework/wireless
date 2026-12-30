@@ -88,3 +88,43 @@ func TestHealthReportsMixedRadioCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthThresholdWithPartialReceipt(t *testing.T) {
+	t.Parallel()
+	home, src := labHome(t, ac1), snapshotRoot(t)
+	st, err := snapshot.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := st.Load(t.Context(), netip.MustParseAddr("198.51.100.1"))
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	for i, o := range c.Outputs {
+		if o.Command == h3c.CommandClients {
+			c.Outputs[i].Raw = "unrecognized client table"
+		}
+	}
+	if err := st.Save(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	id := importRuntime(t, home, src)
+	args := []string{"health", "--snapshot", id, "--focus", "security", "--severity", "low"}
+	for _, tc := range []struct {
+		threshold string
+		exit      int
+		status    string
+	}{
+		{"critical", cli.ExitIncomplete, "partial"},
+		{"high", cli.ExitFindings, "findings"},
+	} {
+		code, body, diag := labRun(t, home, append(args, "--fail-on", tc.threshold, "--json")...)
+		var doc struct {
+			Status string
+			Result health.Report
+		}
+		if err := json.Unmarshal([]byte(body), &doc); err != nil || code != tc.exit || doc.Status != tc.status || !strings.Contains(body, string(health.RuleAPNotRunning)) {
+			t.Fatalf("threshold=%s exit=%d status=%q err=%v diag=%s", tc.threshold, code, doc.Status, err, diag)
+		}
+	}
+}

@@ -201,13 +201,17 @@ func (r CollectRequest) collectBounded(ctx context.Context, dims []evidence.Dime
 		}
 		return valid, ctx.Err()
 	}
+	observer := freshObserver{vendor: r.Vendor, sightings: r.Sightings, dims: dims}
+	if policy.Mode == cache.ModeLive {
+		observer.live = make(map[string]map[evidence.Dimension]DimensionSummary)
+	}
 	out.Summary = batch.Summary{Schema: batch.SchemaVersion, Requested: len(r.Targets), Counts: map[batch.State]int{}}
 	err := ops.Read(ctx, ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor, Dialer: r.Dialer, Snapshots: r.Store, Policy: policy,
 		Workers: r.Workers, Timeout: r.Timeout, Now: now, Events: r.Events, Notify: r.Notify, OnPlan: r.OnPlan,
-		Eligible: eligible, OnCapture: observeFresh(r.Vendor, r.Sightings, dims), RequireIdentity: policy.Mode == cache.ModeLive,
+		Eligible: eligible, OnCapture: observer.observe, RequireIdentity: policy.Mode == cache.ModeLive,
 	}, func(group ops.Refreshed) error {
-		return out.addCollectedGroup(ctx, r, dims, group)
+		return out.addCollectedGroup(ctx, r, &observer, group)
 	})
 	out.Summary.Interrupted = out.Summary.Interrupted || ctx.Err() != nil
 	return err
@@ -229,7 +233,26 @@ func proveCollectedDimensions(valid map[evidence.Dimension]bool, stored *cache.R
 	}
 }
 
-func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, dims []evidence.Dimension, group ops.Refreshed) error {
+// A mixed read can replace entire tables with cached evidence. Decode the
+// selected capture in that case, or if the live hook failed before decoding.
+func (o *freshObserver) summary(ctx context.Context, id string, c capture.Capture) (map[evidence.Dimension]DimensionSummary, error) {
+	if o.live != nil {
+		o.mu.Lock()
+		decoded := o.live[id]
+		delete(o.live, id)
+		o.mu.Unlock()
+		if decoded != nil {
+			return decoded, ctx.Err()
+		}
+	}
+	snap, err := o.vendor.DecodeContext(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return summarize(snap, o.dims), nil
+}
+
+func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, observer *freshObserver, group ops.Refreshed) error {
 	attempts := make(map[string]batch.DeviceSummary)
 	for _, round := range group.Rounds {
 		out.Summary.Interrupted = out.Summary.Interrupted || round.Interrupted
@@ -244,13 +267,13 @@ func (out *Collected) addCollectedGroup(ctx context.Context, r CollectRequest, d
 	for _, fr := range group.Freshness {
 		c := chosen[fr.Device.Mgmt]
 		if !c.Empty() {
-			snapshot, err := r.Vendor.DecodeContext(ctx, c)
+			decoded, err := observer.summary(ctx, fr.Device.ID, c)
 			if err != nil {
 				return err
 			}
-			out.Dimensions[fr.Device.ID] = summarize(snapshot, dims)
+			out.Dimensions[fr.Device.ID] = decoded
 		}
-		receipt := out.recordController(dims, fr, attempts[fr.Device.ID])
+		receipt := out.recordController(observer.dims, fr, attempts[fr.Device.ID])
 		if r.Refresh != nil {
 			fr.Receipt, fr.Failure = &receipt, receipt.Failure
 			out.Freshness = append(out.Freshness, controllerFreshness(fr))

@@ -20,16 +20,36 @@ const (
 // Known reports whether the CAPWAP state has defined semantics here.
 func (s APState) Known() bool { return s == APRun || s == APIdle }
 
+// TunnelRole describes one AP's relationship to one controller at capture
+// time. It is not the controller's stack role or an authority to make changes.
+type TunnelRole string
+
+// A running tunnel can carry either master or backup evidence.
+const (
+	TunnelUnknown TunnelRole = ""
+	TunnelMaster  TunnelRole = "master"
+	TunnelBackup  TunnelRole = "backup"
+	TunnelIdle    TunnelRole = "idle"
+)
+
+func (r TunnelRole) String() string { return string(r) }
+
+// Valid reports whether the tunnel role is a recognized observation.
+func (r TunnelRole) Valid() bool {
+	return r == TunnelMaster || r == TunnelBackup || r == TunnelIdle
+}
+
 // AccessPoint is one AP as the controller reports it.
 type AccessPoint struct {
-	Name   string     `json:"name"`
-	ID     int        `json:"id"`
-	Group  string     `json:"group,omitempty"`
-	State  APState    `json:"state"`
-	Model  string     `json:"model,omitempty"`
-	Serial string     `json:"serial,omitempty"`
-	MAC    MAC        `json:"mac,omitzero"`
-	IP     netip.Addr `json:"ip,omitzero"`
+	Name       string     `json:"name"`
+	ID         int        `json:"id"`
+	Group      string     `json:"group,omitempty"`
+	State      APState    `json:"state"`
+	TunnelRole TunnelRole `json:"tunnel_role,omitempty"`
+	Model      string     `json:"model,omitempty"`
+	Serial     string     `json:"serial,omitempty"`
+	MAC        MAC        `json:"mac,omitzero"`
+	IP         netip.Addr `json:"ip,omitzero"`
 
 	Software     string        `json:"software,omitempty"`
 	Online       time.Duration `json:"online_ns,omitempty"`
@@ -51,7 +71,23 @@ type AccessPoint struct {
 	Extra  map[string]string `json:"extra,omitempty"`
 }
 
-// Running reports whether the AP is joined and serving.
+// HardwareSerial excludes common placeholder values from cross-controller
+// identity checks. The raw serial remains available on the physical record.
+func (a *AccessPoint) HardwareSerial() string {
+	serial := strings.TrimSpace(a.Serial)
+	if strings.Trim(serial, "0- ") == "" {
+		return ""
+	}
+	for _, missing := range [...]string{"unknown", "n/a", "none", "null", "not configured"} {
+		if strings.EqualFold(serial, missing) {
+			return ""
+		}
+	}
+	return a.Serial
+}
+
+// Running reports whether the AP has an established tunnel. A backup
+// tunnel can also be running.
 func (a *AccessPoint) Running() bool { return a.State == APRun }
 
 // EchoSample returns the observed loss fraction and whether both counters

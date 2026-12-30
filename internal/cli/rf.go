@@ -35,14 +35,13 @@ func (a *app) rfCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			for v := range ix.AccessPoints() {
-				if v.APConflict && a.partialRead == nil {
-					a.partialRead = errIncomplete
-					break
-				}
+			clientGaps, policyGaps := rfClockGaps(ix)
+			channels, coverage := channelPlan(ix, want)
+			if (clientGaps+policyGaps > 0 || coverage.conflict) && a.partialRead == nil {
+				a.partialRead = errIncomplete
 			}
 			report := rfReport{
-				Channels: channelPlan(ix, want),
+				Channels: channels,
 				APs:      apQuality(ix, cfg.Models.Quality),
 				Policies: policyIssues(ix),
 			}
@@ -53,12 +52,37 @@ func (a *app) rfCommand() *cobra.Command {
 				}
 				return a.emitJSON(report)
 			}
+			a.observationSummary(ix)
+			if clientGaps+policyGaps > 0 {
+				a.printf(msgRFClock, clientGaps, policyGaps)
+			}
+			if coverage.unknown > 0 {
+				a.printf(msgRFUnknown, coverage.unknown)
+			}
 			return a.renderRF(report, top)
 		},
 	}
 	cmd.Flags().StringVar(&band, "band", "", flagBand)
 	cmd.Flags().IntVar(&top, "top", 20, flagTop)
 	return cmd
+}
+
+// A gap in one join does not invalidate the AP channel plan or another
+// join. Missing receipts are reported separately by the query reader.
+func rfClockGaps(ix *wireless.Index) (clients, policies int) {
+	for _, s := range ix.Snapshots() {
+		if !s.AccessPoints.Status.Complete() || len(s.AccessPoints.Facts) == 0 {
+			continue
+		}
+		at := s.AccessPoints.ObservedAt
+		if s.Clients.Status.Complete() && len(s.Clients.Facts) > 0 && !wireless.SessionTimeVerified(s.Clients.ObservedAt, at) {
+			clients++
+		}
+		if s.Configuration.Status.Complete() && !wireless.SessionTimeVerified(s.Configuration.ObservedAt, at) {
+			policies++
+		}
+	}
+	return clients, policies
 }
 
 // rfReport is the fleet RF picture.
@@ -70,15 +94,16 @@ type rfReport struct {
 
 // channelRow is the channel plan of one AP group on one band.
 type channelRow struct {
-	Controller wireless.Controller `json:"controller"`
-	Group      string              `json:"group"`
-	Band       wireless.Band       `json:"band"`
-	Radios     int                 `json:"radios"`
-	Channels   map[int]int         `json:"channels"`
-	Busy       int                 `json:"busy"`
-	Noisy      int                 `json:"noisy"`
-	PowerMin   int                 `json:"power_min"`
-	PowerMax   int                 `json:"power_max"`
+	usageSamples, noiseSamples int
+	Controller                 wireless.Controller `json:"controller"`
+	Group                      string              `json:"group"`
+	Band                       wireless.Band       `json:"band"`
+	Radios                     int                 `json:"radios"`
+	Channels                   map[int]int         `json:"channels"`
+	Busy                       int                 `json:"busy"`
+	Noisy                      int                 `json:"noisy"`
+	PowerMin                   int                 `json:"power_min"`
+	PowerMax                   int                 `json:"power_max"`
 }
 
 // busyUsage and noisyFloor mark radios worth a look in the channel plan.
@@ -87,7 +112,13 @@ const (
 	noisyFloor = -80
 )
 
-func channelPlan(ix *wireless.Index, want wireless.Band) []channelRow {
+type channelCoverage struct {
+	conflict bool
+	unknown  int
+}
+
+func channelPlan(ix *wireless.Index, want wireless.Band) ([]channelRow, channelCoverage) {
+	var coverage channelCoverage
 	type key struct {
 		host, group string
 		band        wireless.Band
@@ -95,12 +126,19 @@ func channelPlan(ix *wireless.Index, want wireless.Band) []channelRow {
 	rows := map[key]*channelRow{}
 	var order []key
 	for v := range ix.AccessPoints() {
+		coverage.conflict = coverage.conflict || v.APConflict
 		if v.APConflict || !v.AP.Running() {
 			continue
 		}
 		for _, r := range v.AP.Radios {
 			b := r.Band()
-			if r.StateUnknown || !r.Up || r.Channel == 0 || want != wireless.BandUnset && b != want {
+			switch {
+			case r.Channel <= 0 || want != wireless.BandUnset && b != want:
+				continue
+			case !r.OperationalKnown():
+				coverage.unknown++
+				continue
+			case !r.Up:
 				continue
 			}
 			k := key{v.Controller.Host, v.AP.Group, b}
@@ -110,22 +148,32 @@ func channelPlan(ix *wireless.Index, want wireless.Band) []channelRow {
 				rows[k] = row
 				order = append(order, k)
 			}
-			row.Radios++
-			row.Channels[r.Channel]++
-			if r.Measured() && r.Usage >= busyUsage {
-				row.Busy++
-			}
-			if n, ok := r.Noise(); ok && n > noisyFloor {
-				row.Noisy++
-			}
-			row.PowerMin, row.PowerMax = min(row.PowerMin, r.MaxPower), max(row.PowerMax, r.MaxPower)
+			row.observe(&r)
 		}
 	}
 	out := make([]channelRow, 0, len(order))
 	for _, k := range order {
 		out = append(out, *rows[k])
 	}
-	return out
+	return out, coverage
+}
+
+func (row *channelRow) observe(r *wireless.Radio) {
+	row.Radios++
+	row.Channels[r.Channel]++
+	if r.Measured() {
+		row.usageSamples++
+		if r.Usage >= busyUsage {
+			row.Busy++
+		}
+	}
+	if n, ok := r.Noise(); ok {
+		row.noiseSamples++
+		if n > noisyFloor {
+			row.Noisy++
+		}
+	}
+	row.PowerMin, row.PowerMax = min(row.PowerMin, r.MaxPower), max(row.PowerMax, r.MaxPower)
 }
 
 // apQualityRow summarizes the link quality of one AP's clients.
@@ -175,7 +223,7 @@ func apQuality(ix *wireless.Index, p quality.Profile) []apQualityRow {
 	per := map[*wireless.AccessPoint]*apScores{}
 	var order []*apScores
 	for v := range ix.Associations() {
-		if v.APConflict || v.AP == nil {
+		if !v.APVerified {
 			continue
 		}
 		total, grade, cause := p.Classify(quality.InputOf(&v))
@@ -224,10 +272,11 @@ type policyRow struct {
 
 func policyIssues(ix *wireless.Index) []policyRow {
 	var out []policyRow
-	configs := make(map[string]*wireless.Configuration)
+	configs := make(map[string]*wireless.RadioPolicies)
 	for _, s := range ix.Snapshots() {
-		if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() {
-			configs[s.Controller.Host] = cfg
+		if cfg, ok := s.Config(); ok && s.Configuration.Status.Complete() && s.AccessPoints.Status.Complete() &&
+			wireless.SessionTimeVerified(s.Configuration.ObservedAt, s.AccessPoints.ObservedAt) {
+			configs[s.Controller.Host] = cfg.RadioPolicies()
 		}
 	}
 	for v := range ix.AccessPoints() {
@@ -235,7 +284,8 @@ func policyIssues(ix *wireless.Index) []policyRow {
 		if cfg == nil || v.APConflict {
 			continue
 		}
-		for _, issue := range roam.CheckPolicy(cfg, v.AP) {
+		issues, _ := roam.CheckPolicyIndexed(cfg, v.AP)
+		for _, issue := range issues {
 			out = append(out, policyRow{Controller: v.Controller, Issue: issue})
 		}
 	}
@@ -243,20 +293,36 @@ func policyIssues(ix *wireless.Index) []policyRow {
 }
 
 func (a *app) renderRF(r rfReport, top int) error {
+	a.rfOverview(r)
 	a.printf(msgRFChannels)
-	t := newTable(headChannels...)
-	for _, c := range r.Channels {
-		t.add(c.Controller.Label(), dash(c.Group), c.Band.String(), fmt.Sprint(c.Radios), channelText(c.Channels),
-			intCell(c.Busy), intCell(c.Noisy), fmt.Sprintf("%d–%d dBm", c.PowerMin, c.PowerMax))
+	slices.SortStableFunc(r.Channels, func(a, b channelRow) int {
+		return cmp.Or(cmp.Compare(b.Busy, a.Busy), cmp.Compare(b.Noisy, a.Noisy), cmp.Compare(b.Radios, a.Radios))
+	})
+	header := headChannels
+	if a.verbose {
+		header = append(slices.Clone(header), headChannelDetail...)
 	}
-	if err := t.render(a.env.Stdout); err != nil {
+	t := newTable(header...)
+	for _, c := range r.Channels {
+		row := []string{c.Controller.Label(), dash(c.Group), c.Band.String(), fmt.Sprint(c.Radios), peakChannel(c.Channels),
+			sampleRatio(c.Busy, c.usageSamples), sampleRatio(c.Noisy, c.noiseSamples)}
+		if a.verbose {
+			power := "-"
+			if c.PowerMin > 0 {
+				power = fmt.Sprintf("%d–%d dBm", c.PowerMin, c.PowerMax)
+			}
+			row = append(row, channelText(c.Channels), power)
+		}
+		t.add(row...)
+	}
+	if err := a.list(t); err != nil {
 		return err
 	}
 	a.printf(msgRFQuality, min(top, len(r.APs)))
 	q := newTable(headAPQuality...)
 	for _, row := range r.APs[:min(top, len(r.APs))] {
 		q.add(row.Controller.Label(), row.AP, fmt.Sprint(row.Clients), fmt.Sprintf("%d/%d/%d", row.Band24, row.Band5, row.Band6),
-			fmt.Sprint(row.Mean), fmt.Sprint(row.P10), intCell(row.Poor), dash(row.Cause.Word()))
+			fmt.Sprint(row.Mean), fmt.Sprint(row.P10), sampleRatio(row.Poor, row.Clients), dash(row.Cause.Word()))
 	}
 	if err := q.render(a.env.Stdout); err != nil {
 		return err
@@ -284,6 +350,51 @@ func channelText(m map[int]int) string {
 		parts[i] = fmt.Sprintf("%d:%d", ch, m[ch])
 	}
 	return strings.Join(parts, " ")
+}
+
+// peakChannel breaks ties by lower channel number. The complete plan
+// remains available in JSON.
+func peakChannel(counts map[int]int) string {
+	ch, peak := 0, 0
+	for c, n := range counts {
+		if n > peak || n == peak && c < ch {
+			ch, peak = c, n
+		}
+	}
+	if peak == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d × %d", ch, peak)
+}
+
+func sampleRatio(n, total int) string {
+	if total == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d/%d", n, total)
+}
+
+func (a *app) rfOverview(r rfReport) {
+	var radios, busy, usage, noisy, noise, poor, clients int
+	for _, c := range r.Channels {
+		radios += c.Radios
+		busy += c.Busy
+		usage += c.usageSamples
+		noisy += c.Noisy
+		noise += c.noiseSamples
+	}
+	for _, p := range r.APs {
+		poor += p.Poor
+		clients += p.Clients
+	}
+	a.printf(msgRFTotals, sampleRatio(busy, usage), busyUsage, sampleRatio(noisy, noise), noisyFloor, radios)
+	a.printf(msgRFLoad, len(r.APs), sampleRatio(poor, clients), len(r.Policies))
+	a.printf(msgRFHint)
+	if i := slices.IndexFunc(r.APs, func(p apQualityRow) bool { return p.Poor > 0 }); i >= 0 {
+		p := r.APs[i]
+		a.printf(msgRFCheck, p.Controller.Label(), p.AP, p.P10, p.Poor, p.Clients, p.Cause.Advice())
+	}
+	a.printf(msgHealthStep, a.nextCommand("health", "--focus", "rf", "--detail"))
 }
 
 func parseBand(s string) (wireless.Band, error) {

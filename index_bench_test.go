@@ -105,3 +105,110 @@ func BenchmarkRadioAssociations(b *testing.B) {
 		})
 	}
 }
+
+// Exercise address and controller lookups on a complete sweep, including
+// addresses shared across controllers and a broad station selector.
+func BenchmarkStationIndex(b *testing.B) {
+	snapshots := benchmarkControllers()
+	for _, s := range snapshots {
+		for j := range s.Clients.Facts {
+			ip := netip.AddrFrom4([4]byte{192, 0, 2, byte(j%250 + 1)})
+			s.Clients.Facts[j].IPv4 = ip
+			s.Dot1X.Facts[j].IPv4 = ip
+		}
+	}
+	b.Run("BuildIPv4", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			wireless.NewIndex(snapshots...)
+		}
+	})
+	ix := wireless.NewIndex(snapshots...)
+	q, err := wireless.ParseQuery("192.0.2.0/24")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("ResolveSubnet", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if targets := ix.Resolve(q); len(targets) != 2000 || targets[0].Ambiguous {
+				b.Fatal("incorrect subnet resolution")
+			}
+		}
+	})
+}
+
+func BenchmarkSnapshotLookup(b *testing.B) {
+	snaps := make([]*wireless.Snapshot, 200)
+	for i := range snaps {
+		host := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}).String()
+		snaps[i] = wireless.NewSnapshot(wireless.Controller{Host: host}, time.Time{})
+	}
+	ix := wireless.NewIndex(snaps...)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, snap := range snaps {
+			if got, ok := ix.Snapshot(snap.Controller.Host); !ok || got != snap {
+				b.Fatal("missing controller")
+			}
+		}
+	}
+}
+
+// Each radio has its own station addresses. Limit the input to the
+// three documentation prefixes so no real endpoints are needed.
+func BenchmarkDistinctIPv4(b *testing.B) {
+	prefixes := [][3]byte{{192, 0, 2}, {198, 51, 100}, {203, 0, 113}}
+	snaps := benchmarkControllers()[:len(prefixes)]
+	for i, s := range snaps {
+		s.Clients.Facts = s.Clients.Facts[:250]
+		s.Dot1X.Facts = s.Dot1X.Facts[:250]
+		p := prefixes[i]
+		for j := range s.Clients.Facts {
+			ip := netip.AddrFrom4([4]byte{p[0], p[1], p[2], byte(j + 1)})
+			s.Clients.Facts[j].IPv4, s.Dot1X.Facts[j].IPv4 = ip, ip
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		wireless.NewIndex(snaps...)
+	}
+}
+
+// Two controllers serve their own APs and mirror the first dozen APs.
+// A non-empty standby table exercises the station matching pass too.
+func BenchmarkReconcileTunnels(b *testing.B) {
+	a, standby := tunnelSnapshots()
+	for _, s := range []*wireless.Snapshot{a, standby} {
+		template := s.AccessPoints.Facts[0]
+		s.AccessPoints.Facts = nil
+		for i := range 450 {
+			ap := template
+			n := i
+			if s == standby && i >= 12 {
+				n += 450
+				ap.TunnelRole = wireless.TunnelMaster
+			}
+			ap.Name, ap.Serial = fmt.Sprintf("lab-%d", n), fmt.Sprintf("SN%08d", n)
+			ap.MAC, ap.ID = wireless.MAC{2, 0, 0, 1, byte(n >> 8), byte(n)}, i+template.ID
+			s.AccessPoints.Facts = append(s.AccessPoints.Facts, ap)
+		}
+		client := s.Clients.Facts[0]
+		s.Clients.Facts = nil
+		for i := range 600 {
+			c := client
+			ap := s.AccessPoints.Facts[i%12]
+			c.MAC = wireless.MAC{2, 0, 0, 2, byte(i >> 8), byte(i)}
+			c.APName, c.APID, c.BSSID = ap.Name, ap.ID, ap.MAC
+			s.Clients.Facts = append(s.Clients.Facts, c)
+		}
+	}
+	snaps := []*wireless.Snapshot{a, standby}
+	b.ReportAllocs()
+	for b.Loop() {
+		got := wireless.ReconcileTunnels(snaps).Totals()
+		if got.APs != 888 || got.ClientReplicas != 600 {
+			b.Fatal(got)
+		}
+	}
+}

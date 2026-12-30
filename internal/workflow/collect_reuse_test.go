@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,92 @@ import (
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/vendors/h3c"
 )
+
+type countingDecoder struct {
+	*h3c.Vendor
+	calls, mixed atomic.Int64
+}
+
+func (v *countingDecoder) DecodeContext(ctx context.Context, c capture.Capture) (*wireless.Snapshot, error) {
+	v.calls.Add(1)
+	_, clients := c.Output(h3c.CommandClients)
+	_, sessions := c.Output(h3c.CommandMAC)
+	if clients && sessions {
+		v.mixed.Add(1)
+	}
+	return v.Vendor.DecodeContext(ctx, c)
+}
+
+func TestCollectLiveDecodesOnce(t *testing.T) {
+	t.Parallel()
+	// More devices than workers exercise the overlap of capture and export.
+	targets := acs(5)
+	dial := &dialer{acs: map[netip.Addr]*controller{}}
+	for _, d := range targets[:4] {
+		dial.acs[d.Mgmt] = newController(t)
+	}
+	dial.acs[targets[1].Mgmt].answers[h3c.CommandClients] = "Total number of clients: 0"
+	dial.acs[targets[2].Mgmt].answers[h3c.CommandClients] = "Total number of clients: 5"
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &countingDecoder{Vendor: h3c.New(h3c.Options{})}
+	exported := make(map[string]cache.Receipt)
+	got, err := workflow.Collect(t.Context(), workflow.CollectRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients},
+		Vendor: v, Store: store, Dialer: dial, Workers: 2, Now: func() time.Time { return t0 },
+		Export: func(_ context.Context, _ capture.Capture, r cache.Receipt) error {
+			exported[r.Device.ID] = r
+			return nil
+		},
+	})
+	if err == nil || got.Summary.Counts[batch.StateFailed] != 2 || len(exported) != len(targets) {
+		t.Fatalf("summary=%+v exported=%d err=%v", got.Summary, len(exported), err)
+	}
+	if v.calls.Load() != 4 {
+		t.Errorf("decoded %d times for four captures", v.calls.Load())
+	}
+	if _, ok := got.Dimensions[targets[4].ID]; ok || exported[targets[4].ID].Failure != failure.CodeUnreachable {
+		t.Fatal("unreachable controller produced a table or lost its receipt")
+	}
+	wantFacts := []int{2, 0, 0, 2}
+	for i, d := range targets[:4] {
+		stats := got.Dimensions[d.ID][wireless.DimensionClients]
+		dims := exported[d.ID].Dimensions
+		want := evidence.StatusComplete
+		if i == 2 {
+			want = evidence.StatusPartial
+		}
+		if stats.Status != want || stats.Facts != wantFacts[i] || len(dims) != 1 || dims[0].Status != want {
+			t.Errorf("controller %s: summary=%+v receipt=%+v", d.ID, stats, exported[d.ID])
+		}
+	}
+}
+
+func TestCollectLiveCancelledAfterDecode(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	targets := acs(1)
+	store, err := snapshot.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported := false
+	got, err := workflow.Collect(ctx, workflow.CollectRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients},
+		Vendor: &cancelDecoder{Vendor: h3c.New(h3c.Options{}), cancel: cancel},
+		Store:  store, Dialer: &dialer{acs: map[netip.Addr]*controller{targets[0].Mgmt: newController(t)}},
+		Export: func(context.Context, capture.Capture, cache.Receipt) error {
+			exported = true
+			return nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) || !got.Summary.Interrupted || exported {
+		t.Fatalf("cancelled collection: summary=%+v exported=%v err=%v", got.Summary, exported, err)
+	}
+}
 
 func TestCollectBoundedReuse(t *testing.T) {
 	t.Parallel()
@@ -38,6 +125,7 @@ func TestCollectBoundedReuse(t *testing.T) {
 		{name: "different receipt bytes", refresh: true},
 		{name: "different receipt time", refresh: true},
 		{name: "decoded count mismatch", refresh: true},
+		{name: "separator without client table", refresh: true},
 		{name: "future observation", age: -time.Second, refresh: true},
 		{name: "stale", age: time.Minute + time.Nanosecond, refresh: true},
 		{name: "failed stale refresh", age: time.Hour, refresh: true, failed: true},
@@ -66,6 +154,8 @@ func TestCollectBoundedReuse(t *testing.T) {
 				c.DeviceKey = cache.DeviceKey(d, "other")
 			case "decoded count mismatch":
 				c.Outputs[0].Raw = strings.Replace(c.Outputs[0].Raw, "Total number of clients: 2", "Total number of clients: 100", 1)
+			case "separator without client table":
+				c.Outputs[0].Raw = "-----"
 			}
 			proof := ops.Receipt(d, v, dims, c, cache.SourceCollected, nil)
 			proof.Stored = true
@@ -146,7 +236,11 @@ func TestCollectReusesOneDimensionWhileRefreshingAnother(t *testing.T) {
 	delete(ac.answers, h3c.CommandClients)
 	ac.answers[h3c.CommandMAC] = h3c.CommandMAC + "\nTotal connections: 0\n<AC-1>"
 	rec := &recorder{}
-	req := workflow.CollectRequest{Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionMAC}, Vendor: h3c.New(h3c.Options{}), Dialer: dial, Store: st, Sightings: rec, MaxAge: time.Minute, Now: func() time.Time { return t0 }}
+	v := &countingDecoder{Vendor: h3c.New(h3c.Options{})}
+	req := workflow.CollectRequest{
+		Targets: targets, Dimensions: []evidence.Dimension{wireless.DimensionClients, wireless.DimensionMAC},
+		Vendor: v, Dialer: dial, Store: st, Sightings: rec, MaxAge: time.Minute, Now: func() time.Time { return t0 },
+	}
 	got, err := workflow.Collect(t.Context(), req)
 	if err != nil || got.Summary.Counts[batch.StateSucceeded] != 1 || len(got.Receipts) != 1 {
 		t.Fatalf("mixed refresh: %+v %v", got, err)
@@ -154,6 +248,9 @@ func TestCollectReusesOneDimensionWhileRefreshingAnother(t *testing.T) {
 	dims := got.Receipts[0].Dimensions
 	if dims[0].Source != cache.SourceReused || dims[1].Source != cache.SourceCollected || len(rec.obs) != 0 {
 		t.Fatalf("mixed provenance: %+v, sightings %d", dims, len(rec.obs))
+	}
+	if v.mixed.Load() != 1 || got.Dimensions[d.ID][wireless.DimensionClients].Facts != 2 {
+		t.Fatalf("mixed capture decoded %d times, summary %+v", v.mixed.Load(), got.Dimensions[d.ID])
 	}
 	got, err = workflow.Collect(t.Context(), req)
 	if err != nil || dial.opens != 1 || got.Summary.Counts[batch.StateSucceeded] != 1 || got.Receipts[0].Source != cache.SourceReused {

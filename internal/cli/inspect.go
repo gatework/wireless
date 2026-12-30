@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,6 +26,9 @@ func (a *app) inspectCommand() *cobra.Command {
 			root.AddCommand(group)
 		}
 		cmd := spec.Command()
+		if !a.env.linked && a.env.OperatorEnvironment == "" {
+			a.inspectGuidance(cmd, spec)
+		}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return a.inspect(cmd, spec) }
 		group.AddCommand(cmd)
 	}
@@ -39,27 +41,9 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 			return fmt.Errorf("%w: inspect --%s", ncli.ErrUsage, flag)
 		}
 	}
-	args := map[string]any{}
-	if a.environment != "" {
-		args["environment"] = a.environment
-	}
-	for _, field := range spec.Fields() {
-		name := strings.ReplaceAll(field, "_", "-")
-		if !cmd.Flags().Changed(name) {
-			continue
-		}
-		var err error
-		switch spec.Field(field)["type"] {
-		case "integer":
-			args[field], err = cmd.Flags().GetInt(name)
-		case "boolean":
-			args[field], err = cmd.Flags().GetBool(name)
-		default:
-			args[field], err = cmd.Flags().GetString(name)
-		}
-		if err != nil {
-			return err
-		}
+	args, err := a.inspectionArguments(cmd, spec)
+	if err != nil {
+		return err
 	}
 	// Replaying a CLI-only selector or settings override through the public
 	// action contract could silently widen scope. Keep next_offset instead.
@@ -67,10 +51,6 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 		Environ: a.env.Environ, Home: a.env.Home, Settings: a.configPath, NoSettings: a.noSettings,
 		Environment: a.env.OperatorEnvironment, Bound: a.env.OperatorEnvironment != ""}
 	item := spec.Operation(runtime)
-	reg, err := op.NewRegistry([]op.Operation{item})
-	if err != nil {
-		return err
-	}
 	ctx := cmd.Context()
 	if !a.selector.Empty() {
 		old := op.DeviceAuthorization(ctx)
@@ -81,22 +61,108 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 			return a.selector.Match(d) && (old == nil || old(module, d))
 		})
 	}
+	view := inspectionView{spec: spec, args: args}
+	if !a.env.linked && !runtime.Bound {
+		view.auto = cmd.Flags().Lookup("collection-id") != nil && !cmd.Flags().Changed("collection-id")
+		if err := a.resolveInspection(ctx, cmd, runtime, &view); err != nil {
+			if errors.Is(err, op.ErrArguments) {
+				return a.inspectionArgumentError(cmd, err)
+			}
+			return err
+		}
+	}
+	reg, err := op.NewRegistry([]op.Operation{item})
+	if err != nil {
+		return err
+	}
 	doc, err := reg.Call(ctx, item.ID, args, nil)
 	if errors.Is(err, op.ErrArguments) {
-		return fmt.Errorf("%w: %s", ncli.ErrUsage, item.ID)
+		return a.inspectionArgumentError(cmd, err)
 	}
 	if err != nil {
 		return err
 	}
-	if a.json {
+	return a.showInspection(view, doc)
+}
+
+func (a *app) inspectionArguments(cmd *cobra.Command, spec inspection.Spec) (map[string]any, error) {
+	args := map[string]any{}
+	if a.environment != "" {
+		args["environment"] = a.environment
+	}
+	for _, field := range spec.Fields() {
+		name := strings.ReplaceAll(field, "_", "-")
+		if !cmd.Flags().Changed(name) {
+			continue
+		}
+		var err error
+		attr := spec.Field(field)
+		switch attr["type"] {
+		case "integer":
+			value, err := cmd.Flags().GetInt(name)
+			minimum, hasMin := attr["minimum"].(int)
+			maximum, hasMax := attr["maximum"].(int)
+			if err != nil || hasMin && value < minimum || hasMax && value > maximum {
+				return nil, a.inspectionFlagError(cmd, name)
+			}
+			args[field] = value
+		case "boolean":
+			args[field], err = cmd.Flags().GetBool(name)
+		default:
+			args[field], err = cmd.Flags().GetString(name)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return args, nil
+}
+
+type inspectionView struct {
+	spec inspection.Spec
+	args map[string]any
+	auto bool
+	ap   string
+}
+
+func (a *app) showInspection(v inspectionView, doc map[string]any) error {
+	name := v.spec.Name
+	var err error
+	switch {
+	case a.json:
 		err = term.WriteOutcome(a.env.Stdout, doc)
-	} else {
-		enc := json.NewEncoder(a.env.Stdout)
-		enc.SetIndent("", "  ")
-		err = enc.Encode(doc)
+	case name == "assessment.list" || name == "risk.compare":
+		err = a.renderSavedInspection(doc)
+	case doc["result"] == nil:
+		if err := a.renderInspectionIssues(doc); err != nil {
+			return err
+		}
+		if name == "controller.list" {
+			a.printf(msgBatchNone)
+			if v.args["device_key"] == nil {
+				a.printf(msgBatchStatus, a.nextCommand("status"))
+			}
+		} else {
+			key, _ := v.args["device_key"].(string)
+			a.batchHint(key)
+		}
+	default:
+		err = a.renderInventory(v, doc)
 	}
 	if err == nil && doc["status"] == "partial" {
 		return errIncomplete
 	}
 	return err
+}
+
+func (a *app) renderInspectionIssues(doc map[string]any) error {
+	issues, _ := doc["issues"].([]map[string]any)
+	if len(issues) == 0 {
+		return op.ErrResult
+	}
+	for _, issue := range issues {
+		code, _ := issue["code"].(string)
+		a.printf(msgSavedGaps, comparisonReason(code))
+	}
+	return nil
 }

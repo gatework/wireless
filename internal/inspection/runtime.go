@@ -82,7 +82,7 @@ func (s Spec) invoke(ctx context.Context, rt Runtime, args object) (object, erro
 	if err := inspect.ValidateQuery(s.Name, q); err != nil {
 		return nil, op.ErrArguments
 	}
-	reader, err := rt.reader(ctx, input.Environment, s.Name == "risk.list")
+	reader, err := rt.reader(ctx, input.Environment, s.Name == "risk.list" || s.Name == "risk.summary")
 	var out result
 	if err == nil {
 		out, err = s.run(ctx, reader, q)

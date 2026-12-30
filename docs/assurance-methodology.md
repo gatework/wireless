@@ -1,6 +1,6 @@
 # Wireless 运行检查与配置发现方法论
 
-适用于 H3C Comware 无线控制器、无线运维开发者、CLI 使用者和 MCP 助手。复核基线为 Wireless v0.27.0。操作参数见[数据字典](inspect.md)，执行边界见[MCP 指南](mcp-readiness.md)，合成请求与回包见[18 组样例](inspect-mcp.json)。
+适用于 H3C Comware 无线控制器、无线运维开发者、CLI 使用者和 MCP 助手。复核基线为 Wireless v0.27.0。操作参数见[数据字典](inspect.md)，执行边界见[MCP 指南](mcp-readiness.md)，合成请求与回包见[21 组样例](inspect-mcp.json)。
 
 ## 一、总览｜先定义工单能回答的问题
 
@@ -21,6 +21,14 @@ v0.27.0 已有控制器、AP、射频、BSS、终端、会话、诊断、巡检�
 **结果分成三层。** 外层 `status` 表示请求与证据是否完整。中层 `checks[]` 表示单个声明与观测的关系。内层 `evidence_refs` 指向参与判断的命令观测。`ok` 可以包含 `mismatch`，`partial` 可以保留有效事实。两者都不能单独说明整机健康。
 
 ## 二、分解｜逐模块设计、实施和复核
+
+### 工单回放补充
+
+- 同一个 AP 编号在多个控制器重复。用 `collection.resolve` 指定 `ap.list`，只要求 AP 表。先对账再按编号匹配，固定批次、控制器键和 AP 键。用 `ap.peers` 核实主备，报告对端时保留双方的观测引用。不得返回设备标签、AP 名和硬件标识。
+- 已知终端 MAC 却查不到关联。若当前页只是越界，不能转为无记录。完整结果为空时仍可查询原批次、原范围的独立认证会话。不能将 IP 传入只接收 MAC 的会话查询。
+- 同一规则多条高危告警。按规则声明的必要维度选批。按同一授权、批次、规则和核实状态核对 `risk.summary` 与 `risk.list`。组内条数不表示不同故障数量。旧记录的关联时间和策略摘要仅用于选择候选，恢复结论由 `risk.compare` 核实。
+
+这些路径由 `TestInspectionTickets`、`TestTargetedAPEvidence`、`TestAPPeers*` 和 `TestAssessment*` 在临时合成库重放。运行 `make assurance` 同时比较带终端统计和仅 AP 清单两种查询的页面字节数和分配。工具调用测试不能衡量真实模型的意图识别准确率。
 
 ### 1. 对象、时间和数据来源
 

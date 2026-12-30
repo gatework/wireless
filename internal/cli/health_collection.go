@@ -33,7 +33,7 @@ func (a *app) healthIndex(ctx context.Context, collect bool, maxAge time.Duratio
 		if err != nil {
 			return nil, nil, err
 		}
-		return a.fresh.IncludeMissing(ix), nil, nil
+		return a.withMissingControllers(ix), nil, nil
 	}
 	if a.snapshot != "" || a.offline {
 		return nil, nil, errors.New("--collect 不能与 --snapshot 或 --offline 同用")
@@ -108,7 +108,8 @@ func (c *inspectedCollection) clientWitnesses() map[string]health.ClientWitness 
 	out := make(map[string]health.ClientWitness, len(c.members))
 	for host, m := range c.members {
 		w := m.dimensions[wireless.DimensionClients]
-		out[host] = health.ClientWitness{DeviceKey: m.key, ObservationID: w.id, ObservedAt: w.at}
+		ap := m.dimensions[wireless.DimensionAccessPoints]
+		out[host] = health.ClientWitness{DeviceKey: m.key, ObservationID: w.id, ObservedAt: w.at, APObservationID: ap.id, APObservedAt: ap.at}
 	}
 	return out
 }
@@ -189,6 +190,11 @@ func (c *inspectedCollection) record(ctx context.Context, report health.Report, 
 				src = m.partial[meta.Requires[0]]
 			}
 			status := c.ruleStatus(r, outcome, src)
+			// A cached table can still explain a finding, but it cannot
+			// witness an independent result for this collection.
+			if status == "incomplete" {
+				c.partial = true
+			}
 			base := assess.Observation{DeviceKey: key, Rule: string(outcome.Rule), Status: status, Severity: severity.String(), ObservationID: src.id, ObservedAt: src.at}
 			rows := in.Outcomes(r, base)
 			objects = append(objects, rows...)
@@ -224,4 +230,17 @@ func assessmentCapture(m *environment.VerifiedMember) capture.Capture {
 		}
 	}
 	return c
+}
+
+// An absent AC is a coverage gap. Rebuild the pairing view when adding
+// placeholders so that already verified pairs keep their original scope.
+func (a *app) withMissingControllers(ix *wireless.Index) *wireless.Index {
+	full := a.fresh.IncludeMissing(ix)
+	if full == ix {
+		return ix
+	}
+	if a.cfg.Snapshot != "" {
+		return full.ServiceView(nil)
+	}
+	return full.ServiceView(a.fresh.TunnelSources())
 }

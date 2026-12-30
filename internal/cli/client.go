@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
 	"github.com/gatework/wireless/quality"
@@ -22,10 +24,15 @@ type clientReport struct {
 
 func (a *app) clientCommand() *cobra.Command {
 	var since time.Duration
+	var symptom string
 	cmd := &cobra.Command{
 		Use: "client <MAC|IP|账号>", Short: shortClient, Args: cobra.ExactArgs(1),
-		Example: "  wireless client 0200-5e10-0001\n  wireless client 192.0.2.10 --live",
+		Example: exampleClient,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			focus := diagnose.Symptom(symptom)
+			if !focus.Valid() {
+				return ncli.WithIssue(fmt.Errorf("%w: %s", ncli.ErrUsage, errClientSymptom), "symptom", "invalid_value")
+			}
 			a.trackWindow = cmd.Flags().Changed("since")
 			q, err := wireless.ParseQuery(args[0])
 			if err != nil {
@@ -35,19 +42,36 @@ func (a *app) clientCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r := ix.Find(q)
-			if len(r.Clients) == 0 {
-				return a.noClient(q, r)
-			}
-			return a.showClients(cmd.Context(), ix, r.Clients, since)
+			return a.clientMatches(cmd.Context(), ix, q, ix.Find(q), since, focus)
 		},
 	}
 	cmd.Flags().DurationVar(&since, "since", defaultSince, flagSince)
+	cmd.Flags().StringVar(&symptom, "symptom", string(diagnose.SymptomAuto), flagClientSymptom)
 	return cmd
 }
 
+// The bare shortcut shares the human-readable client panel only for a
+// unique match. Its established JSON format belongs to the lookup command.
+func (a *app) lookupMatches(ctx context.Context, ix *wireless.Index, q wireless.Query, r wireless.Result) error {
+	if a.json || len(r.Clients) == 0 && len(r.APs) > 0 {
+		return a.writeMatches(q, r)
+	}
+	return a.clientMatches(ctx, ix, q, r, defaultSince, diagnose.SymptomAuto)
+}
+
+func (a *app) clientMatches(ctx context.Context, ix *wireless.Index, q wireless.Query, r wireless.Result, since time.Duration, focus diagnose.Symptom) error {
+	if len(r.Clients) == 0 {
+		return a.noClient(q, r, since)
+	}
+	if len(r.Clients) > 1 && !a.json {
+		a.printf(msgClientMany, len(r.Clients))
+		return a.writeMatches(q, r)
+	}
+	return a.showClients(ctx, ix, r.Clients, since, focus)
+}
+
 // showClients diagnoses and renders client panels.
-func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wireless.ClientView, since time.Duration) error {
+func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wireless.ClientView, since time.Duration, focus diagnose.Symptom) error {
 	cfg, err := a.config(ctx)
 	if err != nil {
 		return err
@@ -67,37 +91,140 @@ func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wirel
 	if a.json {
 		return a.emitJSON(reports)
 	}
-	for i, rep := range reports {
-		if i > 0 {
-			a.printf("\n")
+	rep := &reports[0]
+	rep.Diagnosis.Findings = focus.Prioritize(rep.Diagnosis.Findings)
+	comparison, known := d.CompareRadio(ix, &rep.View)
+	var at time.Time
+	if snap, ok := ix.ClientSnapshot(rep.View.Client); ok {
+		at = snap.Clients.ObservedAt
+		if snap.Station != nil {
+			at = snap.Station.ObservedAt
 		}
-		a.renderClient(&rep.View, rep.Diagnosis)
 	}
+	a.renderBrief(rep, focus, at)
+	a.renderPeers(comparison, known)
+	a.clientNext(rep, focus, since)
+	a.renderClient(&rep.View, rep.Diagnosis)
 	return nil
 }
 
 // noClient explains a query that matched no associated station: show
 // what did match, such as a stale authentication session.
-func (a *app) noClient(q wireless.Query, r wireless.Result) error {
-	if a.json && r.Empty() {
-		return a.emitJSON([]clientReport{})
+func (a *app) noClient(q wireless.Query, r wireless.Result, since time.Duration) error {
+	if a.json {
+		if r.Empty() {
+			return a.emitJSON([]clientReport{})
+		}
+		return a.writeMatches(q, r)
+	}
+	a.printf(msgClientMissing)
+	if len(r.Sessions) > 0 || len(r.Conflicts) > 0 || len(r.Blocked) > 0 {
+		a.printf(msgClientOtherEvidence, len(r.Sessions), len(r.Conflicts), len(r.Blocked))
+	}
+	if mac, ok := q.MAC(); ok && !mac.IsZero() && mac.Unicast() && a.fixedSnapshot() == "" {
+		a.printf(msgClientNext, nextHistory, a.nextCommand("timeline", mac.H3C(), "--since", since.String()))
+	} else {
+		a.printf(msgClientNeedIdentity)
 	}
 	return a.writeMatches(q, r)
 }
 
-func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
+func (a *app) renderBrief(rep *clientReport, focus diagnose.Symptom, at time.Time) {
+	v, r := &rep.View, rep.Diagnosis
 	c := v.Client
 	a.printf(msgClientTitle, c.MAC.H3C(), v.Controller.Label())
-	a.printf(msgVerdict, verdict(rep))
+	label, conclusion := labelPending, msgClientNoLead
+	if len(r.Findings) > 0 && focus.Relevant(r.Findings[0]) {
+		f := r.Findings[0]
+		label, conclusion = clientBasis(f.Code), clientFinding(r, f)
+	}
+	pending := clientPending[focus]
+	if (focus == diagnose.SymptomRoam || focus == diagnose.SymptomDisconnect) &&
+		(r.Track == nil || r.Track.Insufficient || r.Track.Sightings < 2) {
+		if conclusion == msgClientNoLead {
+			conclusion = msgClientNoTrack
+		} else {
+			pending = msgClientNoTrack
+		}
+	} else if r.Track != nil && r.Track.HasGaps {
+		pending += msgClientTrackGap
+	}
+	if slices.ContainsFunc(r.Findings, func(f diagnose.Finding) bool { return f.Code == diagnose.CodeEvidencePartial }) {
+		pending += msgClientPartial
+	}
+	a.printf(msgClientPriority, clientSymptoms[focus], label, conclusion)
+	a.printf(msgClientConfirmed, timeCell(at), dash(c.APName), intCell(c.RadioID), rssiCell(c.RSSI), clientUsage(r.Signal))
+	a.printf(msgClientInference, verdict(r))
+	a.printf(msgClientPending, pending)
+}
+
+func (a *app) renderPeers(r diagnose.RadioComparison, known bool) {
+	if !known {
+		a.printf(msgClientNoPeers)
+		return
+	}
+	busy := ""
+	switch {
+	case !r.UsageKnown:
+		busy = msgClientUsageMissing
+	case r.Busy:
+		busy = msgClientBusy
+	}
+	peers := msgClientNoScores
+	if r.Clients == 1 {
+		peers = msgClientOnly
+	} else if r.Scored > 0 {
+		peers = fmt.Sprintf(msgClientPeerScores, r.Clients-1, r.Scored, r.MeanQuality, r.Weak, r.Scored, r.WeakBelow)
+	}
+	a.printf(msgClientImpact, r.Clients, busy, peers)
+}
+
+func (a *app) clientNext(rep *clientReport, focus diagnose.Symptom, since time.Duration) {
+	c := rep.View.Client
+	if focus == diagnose.SymptomAuto && len(rep.Diagnosis.Findings) > 0 && focus.Relevant(rep.Diagnosis.Findings[0]) {
+		switch rep.Diagnosis.Findings[0].Layer {
+		case diagnose.LayerAuth, diagnose.LayerControl:
+			focus = diagnose.SymptomConnect
+		case diagnose.LayerAddress:
+			focus = diagnose.SymptomAddress
+		case diagnose.LayerAssociation:
+			focus = diagnose.SymptomRoam
+		case diagnose.LayerRadio, diagnose.LayerAP:
+			focus = diagnose.SymptomSlow
+		}
+	}
+	mac := c.MAC.H3C()
+	switch {
+	case focus == diagnose.SymptomRoam || focus == diagnose.SymptomDisconnect:
+		cmd := "roam"
+		if a.fixedSnapshot() == "" && focus == diagnose.SymptomDisconnect {
+			cmd = "timeline"
+		}
+		args := []string{cmd, mac}
+		if a.trackWindow {
+			args = append(args, "--since", since.String())
+		}
+		a.printf(msgClientNext, nextRoaming, a.nextCommand(args...))
+	case focus == diagnose.SymptomAddress && c.IPv4Status() == wireless.AddressPresent:
+		a.printf(msgClientNext, nextAddress, a.nextCommand("conflicts", "--ip", c.IPv4.String()))
+	case focus != diagnose.SymptomConnect && focus != diagnose.SymptomAddress && c.APName != "" && !strings.HasPrefix(c.APName, "-"):
+		a.printf(msgClientNext, nextCompare, a.nextCommand("ap", c.APName))
+	default:
+		a.printf(msgClientNext, nextIdentity, a.nextCommand("find", mac))
+	}
+}
+
+func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
+	c := v.Client
 	model, apIP := "-", "-"
-	if v.AP != nil {
+	if v.APVerified && v.AP != nil {
 		model, apIP = dash(v.AP.Model), addrCell(v.AP.IP)
 	}
-	a.printf(msgLocation, c.APName, model, apIP, c.RadioID, dash(v.Band().String()), c.Channel, dash(c.Bandwidth), macCell(c.BSSID))
+	a.printf(msgLocation, c.APName, model, apIP, c.RadioID, dash(associationBand(v).String()), c.Channel, dash(c.Bandwidth), macCell(c.BSSID))
 	a.printf(msgNetwork, c.SSID, intCell(c.VLAN), addrCell(c.IPv4), addrCell(c.IPv6), dash(c.Username))
 	a.printf(msgAccess+"\n", dash(v.Access.String()))
 	if len(v.Sessions) == 0 {
-		a.printf(msgNoSession)
+		a.printf(msgClientNoSession)
 	}
 	for _, s := range v.Sessions {
 		a.printf(msgSession, s.Kind, dash(s.Username), dash(s.Domain), dash(s.Method), intCell(s.InitialVLAN),
@@ -119,7 +246,7 @@ func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
 	if sig.NoiseFloor != 0 {
 		noise = fmt.Sprintf("%d dBm", sig.NoiseFloor)
 	}
-	a.printf(msgLink, rssiCell(c.RSSI), dbm, noise, usageCell(v.Radio), dash(c.Mode), dash(c.Bandwidth), c.RxRate, c.TxRate, c.RxKbps, c.TxKbps)
+	a.printf(msgLink, rssiCell(c.RSSI), dbm, noise, clientUsage(sig), dash(c.Mode), dash(c.Bandwidth), c.RxRate, c.TxRate, c.RxKbps, c.TxKbps)
 	if len(rep.Quality.Factors) > 0 {
 		a.printf(msgFactors, factorsText(rep.Quality))
 	}
@@ -132,11 +259,47 @@ func (a *app) renderClient(v *wireless.ClientView, rep diagnose.Report) {
 			continue
 		}
 		prefix := fmt.Sprintf("  [%s] %-4s ", levelWords[f.Level.String()], layerWords[string(f.Layer)])
-		a.printf("%s%s\n", prefix, wrap(safe(f.Message), panelWidth-displayWidth(prefix), strings.Repeat(" ", displayWidth(prefix))))
+		a.printf("%s%s\n", prefix, wrap(safe(clientFinding(rep, f)), panelWidth-displayWidth(prefix), strings.Repeat(" ", displayWidth(prefix))))
 	}
 	if hidden > 0 {
 		a.printf(msgHiddenOK, hidden)
 	}
+}
+
+func clientUsage(s diagnose.Signal) string {
+	if s.ChannelUsage == nil {
+		return "-"
+	}
+	return percentCell(*s.ChannelUsage)
+}
+
+func clientBasis(code diagnose.Code) string {
+	if label, ok := leadBasis[code]; ok {
+		return label
+	}
+	return labelPending
+}
+
+// Preserve the original JSON finding. In a human panel separate the measured
+// condition from a possible cause or a configuration change.
+func clientFinding(rep diagnose.Report, f diagnose.Finding) string {
+	switch {
+	case f.Code == diagnose.CodeQuality:
+		if rep.Quality.Cause == quality.CauseNone {
+			return fmt.Sprintf(verdictQuality, rep.Quality.Grade.Word(), rep.Quality.Total)
+		}
+		return fmt.Sprintf(msgClientModel, rep.Quality.Cause.Word())
+	case f.Code == diagnose.CodeLinkLocal:
+		return msgClientLinkLocal
+	case f.Code == diagnose.CodeRoamHistory && rep.Track != nil:
+		return fmt.Sprintf(msgClientRoamEvents, len(rep.Track.Events))
+	case f.Code == diagnose.CodePingPong && rep.Track != nil && rep.Track.PingPong != nil:
+		if n := rep.Track.PingPong.Bounces; n > 0 {
+			return fmt.Sprintf(msgClientRoamReturn, n)
+		}
+		return msgClientRoamBurst
+	}
+	return f.Message
 }
 
 func rssiCell(rssi int) string {
@@ -181,16 +344,13 @@ func verdict(rep diagnose.Report) string {
 		parts = []string{verdictUnscored}
 	}
 	if q.Cause != quality.CauseNone {
-		parts = append(parts, fmt.Sprintf(verdictCause, q.Cause.Word()))
+		parts = append(parts, fmt.Sprintf(msgClientModel, q.Cause.Word()))
 	}
 	if rep.Sticky.Suspected {
 		parts = append(parts, fmt.Sprintf(verdictSticky, rep.Sticky.Confidence.Word()))
 	}
-	if rep.Track != nil && rep.Track.PingPong != nil {
+	if rep.Track != nil && !rep.Track.Insufficient && rep.Track.PingPong != nil {
 		parts = append(parts, verdictPingPong)
-	}
-	if q.Cause != quality.CauseNone {
-		parts = append(parts, q.Cause.Advice())
 	}
 	return strings.Join(parts, verdictSeparator)
 }

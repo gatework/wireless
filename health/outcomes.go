@@ -17,11 +17,9 @@ func policyVersion(id assess.RuleID) string {
 	switch id {
 	case RuleCochannel, RuleBandImbalance:
 		return "wireless/health/v4"
-	case RuleRadioDown, RuleRadioBusy, RulePoorQualityShare, RuleStickyClients, RulePolicyConflict, RuleClientNoSession:
+	case RuleRadioDown, RuleRadioBusy, RulePoorQualityShare, RuleStickyClients, RulePolicyConflict, RuleClientNoSession, RuleDuplicateMAC, RulePingPong:
 		return "wireless/health/v3"
-	case RuleAPNotRunning, RuleAPEchoLoss, RuleLicenseLow,
-		RuleCoverageHole, RulePingPong,
-		RuleDuplicateMAC:
+	case RuleAPNotRunning, RuleAPEchoLoss, RuleLicenseLow, RuleCoverageHole:
 		return "wireless/health/v2"
 	default:
 		return "wireless/health/v1"
@@ -134,7 +132,7 @@ func (c Controller) complete(a *assess.Assessment) {
 		if r.State != assess.RuleRan || o == nil {
 			continue
 		}
-		if o.timeMismatch {
+		if o.witnessed && o.timeMismatch {
 			o.missing = "observation_time_mismatch"
 		}
 		if o.missing != "" {
@@ -194,7 +192,7 @@ func (r ControllerReport) Unobserved(id assess.RuleID) bool {
 		RuleClientNoSession, RulePoorQualityShare, RuleCochannel, RuleBandImbalance:
 		return slices.ContainsFunc(r.Assessment.Rules, func(v assess.RuleOutcome) bool {
 			return v.Rule == id && (v.State == assess.RuleRan ||
-				v.State == assess.RuleSkipped && o.missing != "" && !o.timeMismatch)
+				v.State == assess.RuleSkipped && o.missing != "" && !(o.witnessed && o.timeMismatch))
 		})
 	default:
 		return false

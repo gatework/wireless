@@ -43,6 +43,88 @@ func TestAnalyzeStream(t *testing.T) {
 	}
 }
 
+func TestBatchSpanUsesObservationTimes(t *testing.T) {
+	t.Parallel()
+	p := roam.DefaultParams()
+	later := sight(3, "ac2", "hall", 36, 20, time.Hour)
+	earlier := sight(1, "ac1", "lobby", 36, 20, time.Hour)
+	tracks, err := p.AnalyzeBatches(t.Context(), func(visit func(roam.Batch) error) error {
+		for _, o := range []roam.Observation{later, earlier} {
+			if err := visit(roam.Batch{Clients: []roam.Observation{o}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || len(tracks) != 1 {
+		t.Fatalf("tracks=%d err=%v", len(tracks), err)
+	}
+	tr := tracks[0]
+	if tr.Span != later.At.Sub(earlier.At) || tr.Host != later.Host || tr.Sightings != 2 ||
+		!tr.Insufficient || len(tr.Events) != 0 {
+		t.Fatalf("out-of-order observations changed range or implied a move: %+v", tr)
+	}
+}
+
+func TestSimultaneousMeasurementsCannotChooseTransition(t *testing.T) {
+	t.Parallel()
+	p := roam.DefaultParams()
+	a := sight(0, "ac1", "A", 36, 20, time.Hour)
+	steady := sight(5, "ac1", "A", 36, 20, time.Hour)
+	moved, unknown := steady, steady
+	moved.AP, unknown.Online = "B", 0
+	for _, tc := range []struct {
+		name   string
+		base   roam.Observation
+		change func(*roam.Observation)
+	}{
+		{"uptime", steady, func(o *roam.Observation) { o.Online = time.Minute }},
+		{"measured zero", unknown, func(o *roam.Observation) { o.OnlineKnown = true }},
+		{"channel", moved, func(o *roam.Observation) { o.Channel = 40 }},
+		{"signal", moved, func(o *roam.Observation) { o.RSSI = 30 }},
+		{"tunnel peer", moved, func(o *roam.Observation) { o.Tunnel.PeerHost = "ac2" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conflict := tc.base
+			tc.change(&conflict)
+			next := a
+			next.At = a.At.Add(8 * time.Minute)
+			for _, obs := range [][]roam.Observation{
+				{a, tc.base, conflict, next}, {next, a, conflict, tc.base},
+			} {
+				tr := p.Analyze(obs)
+				if !tr.Insufficient || len(tr.Events) > 0 || tr.PingPong != nil {
+					t.Errorf("inferred movement from simultaneous claims: %+v", tr)
+				}
+				got, err := p.AnalyzeStream(t.Context(), func(_ context.Context, visit func(roam.Observation)) error {
+					for _, o := range obs {
+						visit(o)
+					}
+					return nil
+				})
+				if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], tr) {
+					t.Fatalf("stream=%+v err=%v, want %+v", got, err, tr)
+				}
+			}
+		})
+	}
+}
+
+func TestRepeatedSightingAcrossCollections(t *testing.T) {
+	t.Parallel()
+	p := roam.DefaultParams()
+	first := sight(0, "ac1", "A", 36, 20, time.Hour)
+	next := sight(5, "ac1", "B", 36, 20, time.Hour)
+	repeated := first
+	first.Collection, repeated.Collection = "original", "reused"
+	repeated.At = repeated.At.In(time.FixedZone("local", 3600))
+	got := p.Analyze([]roam.Observation{first, repeated, next})
+	if want := p.Analyze([]roam.Observation{first, next}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("replayed evidence changed history: %+v, want %+v", got, want)
+	}
+}
+
 func TestStreamUpperMedian(t *testing.T) {
 	t.Parallel()
 	p := roam.DefaultParams()

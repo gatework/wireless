@@ -119,6 +119,9 @@ func (a *app) storedControllers(ctx context.Context, cfg *bootstrap.Config, targ
 		return nil, workflow.Freshness{}, false, err
 	}
 	requested := wireless.ReplayDimensions(dims)
+	if a.joinAuth {
+		requested = append(requested, wireless.DimensionClients)
+	}
 	members, err := observations.Current(ctx, path, targets, requested)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, workflow.Freshness{}, false, nil
@@ -178,7 +181,8 @@ func addDimensionEvidence(f *workflow.Freshness, latest map[netip.Addr]*observat
 				}
 				row.Evidence = append(row.Evidence, workflow.DimensionEvidence{
 					Dimension: state.Dimension, AttemptID: state.AttemptID, AttemptAt: state.AttemptAt,
-					Status: state.Status, Source: state.Source, CollectionID: state.CollectionID, ObservedAt: state.ObservedAt,
+					Status: state.Status, Source: state.Source, ObservedSource: state.ObservedSource,
+					CollectionID: state.CollectionID, ObservedAt: state.ObservedAt,
 					Fallback: state.Fallback || state.Source == cache.SourceFallback,
 				})
 			}

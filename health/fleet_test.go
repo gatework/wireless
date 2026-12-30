@@ -14,11 +14,11 @@ import (
 func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                            string
-		partial, missing, reused, extra bool
-		lag                             time.Duration
+		name                                   string
+		partial, missing, reused, extra, point bool
+		lag                                    time.Duration
 	}{
-		{name: "complete"}, {name: "partial", partial: true}, {name: "missing witness", missing: true},
+		{name: "complete"}, {name: "one station", point: true}, {name: "partial", partial: true}, {name: "missing witness", missing: true},
 		{name: "reused observation", reused: true}, {name: "extra witness", extra: true},
 		{name: "within same sweep", lag: 30 * time.Minute}, {name: "unrelated sweeps", lag: 30*time.Minute + time.Second},
 	} {
@@ -33,6 +33,9 @@ func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 				s.Clients.Sources = []evidence.SourceRef{{Command: "clients", Digest: evidence.DigestString(s.Controller.Host)}}
 				key := []string{"key-b", "key-a"}[i]
 				witnesses[s.Controller.Host] = health.ClientWitness{DeviceKey: key, ObservationID: "id-" + key, ObservedAt: s.Clients.ObservedAt}
+			}
+			if tc.point {
+				b.Station = &wireless.StationCoverage{MAC: b.Clients.Facts[0].MAC, Association: evidence.StatusComplete, ObservedAt: b.Clients.ObservedAt}
 			}
 			if tc.partial {
 				b.Clients.Status = evidence.StatusPartial
@@ -63,7 +66,7 @@ func TestDuplicateMACRequiresComparableFleet(t *testing.T) {
 						got = append(got, f)
 					}
 				}
-				if tc.partial || tc.reused || tc.missing || tc.extra || tc.lag > 30*time.Minute {
+				if tc.point || tc.partial || tc.reused || tc.missing || tc.extra || tc.lag > 30*time.Minute {
 					if len(got) != 0 {
 						t.Fatal("unsupported confirmation", got)
 					}

@@ -102,6 +102,7 @@ func (r *ServingRadios) Load(ap string, id int) (RadioLoad, bool) {
 func (r *ServingRadios) Bind(v *ClientView, complete bool) {
 	c := v.Client
 	v.AP, v.Radio, v.RadioLoad = nil, nil, RadioLoad{}
+	v.APVerified = false
 	ap := r.aps[c.APName]
 	v.APConflict = r.conflict[c.APName] || ap != nil && different(ap.ID, c.APID)
 	if v.APConflict {

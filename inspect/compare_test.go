@@ -58,3 +58,36 @@ func TestCompareRejectsUncorroboratedFleetClaim(t *testing.T) {
 		t.Fatal(e.rows)
 	}
 }
+
+func TestAPComparisonRequiresUniqueHardware(t *testing.T) {
+	base := wireless.AccessPoint{Name: "east", Model: "T1", Serial: "SN01", MAC: wireless.MAC{2, 0, 0, 0, 0, 1}}
+	id := func(ap wireless.AccessPoint, others ...wireless.AccessPoint) hardware {
+		t.Helper()
+		e := evaluation{hardware: map[string]hardware{}}
+		e.recordHardware("first", append(others, ap))
+		e.recordHardware("second", []wireless.AccessPoint{base})
+		return e.hardware[APKey("first", ap.Name)]
+	}
+	serialOnly := wireless.AccessPoint{Name: base.Name, Serial: base.Serial}
+	for _, tc := range []struct {
+		name string
+		x, y hardware
+		want string
+	}{
+		{"serial to MAC", id(serialOnly), id(base), ""},
+		{"placeholder", id(wireless.AccessPoint{Name: "east", Serial: "N/A"}), id(serialOnly), "hardware_unverified"},
+		{"repeated serial", id(base, wireless.AccessPoint{Name: "west", Serial: base.Serial}), id(base), "hardware_unverified"},
+		{"repeated MAC", id(base), id(base, wireless.AccessPoint{Name: "west", MAC: base.MAC}), "hardware_unverified"},
+		{"MAC previously assigned elsewhere", id(serialOnly, wireless.AccessPoint{Name: "west", MAC: base.MAC}), id(base), "hardware_unverified"},
+		{"serial reassigned elsewhere", id(base), id(wireless.AccessPoint{Name: "east", MAC: base.MAC}, wireless.AccessPoint{Name: "west", Serial: base.Serial}), "hardware_unverified"},
+		{"group MAC", id(base), id(wireless.AccessPoint{Name: "east", Serial: base.Serial, MAC: wireless.MAC{1}}), "hardware_unverified"},
+		{"different model", id(base), id(wireless.AccessPoint{Name: "east", Serial: base.Serial, Model: "T2"}), "hardware_changed"},
+		{"changed MAC", id(base), id(wireless.AccessPoint{Name: "east", Serial: base.Serial, MAC: wireless.MAC{2, 0, 0, 0, 0, 2}}), "hardware_changed"},
+		{"changed serial", id(base), id(wireless.AccessPoint{Name: "east", Serial: "SN02", MAC: base.MAC}), "hardware_changed"},
+	} {
+		forward, reverse := tc.x.discontinuity(tc.y), tc.y.discontinuity(tc.x)
+		if forward != tc.want || reverse != tc.want {
+			t.Errorf("%s: got forward=%q, reverse=%q, want %q", tc.name, forward, reverse, tc.want)
+		}
+	}
+}

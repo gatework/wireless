@@ -13,6 +13,8 @@ import (
 // configuration can supply the clock zone for yearless conflict dates.
 func Supplemental(id assess.RuleID) evidence.Dimension {
 	switch id {
+	case RuleDuplicateMAC:
+		return wireless.DimensionAccessPoints
 	case RuleClientNoSession:
 		return wireless.DimensionBSS
 	case RuleRecentConflicts:
@@ -23,19 +25,29 @@ func Supplemental(id assess.RuleID) evidence.Dimension {
 }
 
 // check leaves coverage, cancellation and policy decisions to the engine.
-// Only a witnessed rule that would otherwise run needs a time check.
+// Retain the clock warning for triage even when the original assessment
+// must be preserved. Only a witnessed run suppresses an unverified join.
 func check(meta assess.Meta, evaluate func(assess.Input[Controller]) []assess.Finding) assess.Rule[Controller] {
 	if meta.ID == RuleDuplicateMAC || len(meta.Requires) < 2 && Supplemental(meta.ID) == "" {
 		return assess.Check(meta, evaluate)
 	}
 	return assess.Check(meta, func(in assess.Input[Controller]) []assess.Finding {
 		o := in.Model.observed[meta.ID]
-		if o != nil && o.witnessed && !aligned(in.Model.Snapshot, meta) {
+		if o != nil && !aligned(in.Model.Snapshot, meta) {
 			o.timeMismatch = true
-			return nil
+			if o.witnessed {
+				return nil
+			}
 		}
 		return evaluate(in)
 	})
+}
+
+// TimeMismatch reports a missing clock or a cross-table span outside the
+// comparison window. This metadata is local to the evaluated report.
+func (r ControllerReport) TimeMismatch(id assess.RuleID) bool {
+	o := r.observed[id]
+	return o != nil && o.timeMismatch
 }
 
 // The widest separation matters. Comparing every table to a client table
@@ -44,7 +56,7 @@ func aligned(s *wireless.Snapshot, meta assess.Meta) bool {
 	var window observationWindow
 	if extra := Supplemental(meta.ID); extra != "" {
 		if status, _, _ := s.Observed(extra); status.Complete() {
-			if !window.include(observedAt(s, extra)) {
+			if !window.include(s.ObservedAt(extra)) {
 				return false
 			}
 		} else if len(meta.Requires) == 1 {
@@ -52,7 +64,7 @@ func aligned(s *wireless.Snapshot, meta assess.Meta) bool {
 		}
 	}
 	for _, dim := range meta.Requires {
-		if !window.include(observedAt(s, dim)) {
+		if !window.include(s.ObservedAt(dim)) {
 			return false
 		}
 	}
@@ -72,27 +84,4 @@ func (w *observationWindow) include(at time.Time) bool {
 		w.last = at
 	}
 	return wireless.SessionTimeVerified(w.first, w.last)
-}
-
-func observedAt(s *wireless.Snapshot, dim evidence.Dimension) time.Time {
-	switch dim {
-	case wireless.DimensionClients:
-		return s.Clients.ObservedAt
-	case wireless.DimensionAccessPoints:
-		return s.AccessPoints.ObservedAt
-	case wireless.DimensionConfiguration:
-		return s.Configuration.ObservedAt
-	case wireless.DimensionBSS:
-		return s.BSS.ObservedAt
-	case wireless.DimensionDot1X:
-		return s.Dot1X.ObservedAt
-	case wireless.DimensionMAC:
-		return s.MAC.ObservedAt
-	case wireless.DimensionConflicts:
-		return s.Conflicts.ObservedAt
-	case wireless.DimensionBlocked:
-		return s.Blocked.ObservedAt
-	default:
-		return time.Time{}
-	}
 }

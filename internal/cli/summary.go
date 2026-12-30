@@ -8,11 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/wireless"
-	"github.com/gatework/wireless/health"
 )
 
 func (a *app) summaryCommand() *cobra.Command {
@@ -28,26 +26,15 @@ func (a *app) summaryCommand() *cobra.Command {
 				a.partialRead = fmt.Errorf("控制器概览只覆盖所选 %d 台中的 %d 台", len(a.fresh.Controllers), len(rows))
 			}
 			ssids := ssidStats(ix)
+			totals := ix.Tunnels().Totals()
 			if a.json {
-				return a.emitJSON(map[string]any{"controllers": rows, "ssids": ssids})
+				return a.emitJSON(map[string]any{"controllers": rows, "ssids": ssids, "tunnels": totals})
 			}
-			t := newTable(headSummary...)
-			for _, r := range rows {
-				t.add(r.Controller.Label(), dash(r.Controller.Version), fmt.Sprintf("%d/%d", r.Capacity.Connected, r.Capacity.Total),
-					licenseCell(r.Capacity), fmt.Sprint(r.Clients),
-					fmt.Sprint(r.Dot1X), fmt.Sprint(r.MAC), fmt.Sprint(r.RecentConflicts), r.coverageText())
-			}
-			if err := t.render(a.env.Stdout); err != nil {
+			a.summarizeFleet(ix, totals, len(rows), len(ssids))
+			if err := a.controllerTable(rows); err != nil {
 				return err
 			}
-			a.printf(msgSSIDTitle)
-			s := newTable(headSSID...)
-			for _, r := range ssids {
-				mean, weak := r.signalText()
-				s.add(r.SSID, fmt.Sprint(r.Clients), fmt.Sprint(r.Band24), fmt.Sprint(r.Band5), fmt.Sprint(r.Band6),
-					r.accessText(), fmt.Sprint(r.RSSISamples), mean, weak)
-			}
-			return s.render(a.env.Stdout)
+			return a.ssidTable(ssids)
 		},
 	}
 }
@@ -140,6 +127,15 @@ func (s ssidSummary) accessText() string {
 	return strings.Join(parts, " ")
 }
 
+// Keep the station's channel evidence when an older or inactive AP cannot
+// substantiate the serving band. Do not change the original lookup result.
+func associationBand(v *wireless.ClientView) wireless.Band {
+	if v.APVerified {
+		return v.Band()
+	}
+	return v.Client.Band()
+}
+
 // weakRSSI is the RSSI below which the overview counts a client as weak.
 const weakRSSI = 20
 
@@ -155,7 +151,7 @@ func ssidStats(ix *wireless.Index) []ssidSummary {
 			byName[c.SSID] = s
 		}
 		s.Clients++
-		switch v.Band() {
+		switch associationBand(&v) {
 		case wireless.Band2G4:
 			s.Band24++
 		case wireless.Band5G:
@@ -188,40 +184,68 @@ func ssidStats(ix *wireless.Index) []ssidSummary {
 	return out
 }
 
-// healthReport is one controller's assessment.
-type healthReport = health.ControllerReport
-
-// A rule may both run and have incomplete coverage. A rule skipped
-// solely for insufficient optional roaming history is exempt, including
-// the first sweep before there is a track to compare.
-func ruleCounts(reports []healthReport) (int, []string) {
-	ran := 0
-	var gaps []string
-	for _, r := range reports {
-		for _, o := range r.Assessment.Rules {
-			switch o.State {
-			case assess.RuleRan:
-				ran++
-				if len(o.Missing) == 0 {
-					continue
-				}
-			case assess.RuleSkipped:
-				if slices.Equal(o.Missing, []evidence.Dimension{health.DimensionRoaming}) {
-					continue
-				}
-			case assess.RuleFailed:
-			case assess.RuleDisabled:
-				continue
-			}
-			gaps = append(gaps, r.Controller.Name+":"+string(o.Rule))
-		}
+func (a *app) controllerTable(rows []controllerSummary) error {
+	t := newTable(headSummary...)
+	for _, r := range rows {
+		t.add(r.Controller.Label(), dash(r.Controller.Version), fmt.Sprintf("%d/%d", r.Capacity.Connected, r.Capacity.Total),
+			licenseCell(r.Capacity), fmt.Sprint(r.Clients),
+			fmt.Sprint(r.Dot1X), fmt.Sprint(r.MAC), fmt.Sprint(r.RecentConflicts), r.coverageText())
 	}
-	return ran, gaps
+	return a.list(t)
 }
 
-func actualText(v any) string {
-	if v == nil {
-		return ""
+func (a *app) ssidTable(ssids []ssidSummary) error {
+	a.printf(msgSSIDTitle)
+	t := newTable(headSSID...)
+	for _, r := range ssids {
+		mean, weak := r.signalText()
+		t.add(r.SSID, fmt.Sprint(r.Clients), fmt.Sprint(r.Band24), fmt.Sprint(r.Band5), fmt.Sprint(r.Band6),
+			r.accessText(), fmt.Sprint(r.RSSISamples), mean, weak)
 	}
-	return fmt.Sprint(v)
+	return a.list(t)
+}
+
+// Count observations before and after reconciliation independently. A
+// multi-associated MAC remains one identifier, never an estimate of people.
+func (a *app) summarizeFleet(ix *wireless.Index, totals wireless.TunnelTotals, controllers, ssids int) {
+	idle, unknown := 0, 0
+	for row := range ix.AccessPoints() {
+		switch row.AP.State {
+		case wireless.APIdle:
+			idle++
+		case wireless.APRun:
+		default:
+			unknown++
+		}
+	}
+	known := totals.RunningAPs + idle
+	ratio := "-"
+	if known > 0 {
+		ratio = fmt.Sprintf("%.1f%%", 100*float64(totals.RunningAPs)/float64(known))
+	}
+	seen := make(map[wireless.MAC]bool, totals.Associations)
+	multi, invalid := 0, 0
+	for row := range ix.Associations() {
+		m := row.Client.MAC
+		if m.IsZero() || !m.Unicast() {
+			invalid++
+			continue
+		}
+		repeated, ok := seen[m]
+		if ok && !repeated {
+			multi++
+		}
+		seen[m] = ok
+	}
+	a.printf(msgSummaryFleet, controllers, len(a.fresh.Controllers), ssids)
+	a.printf(msgSummaryAP, totals.APs, totals.RunningAPs, idle, unknown, ratio)
+	a.printf(msgSummaryMAC, totals.Associations, len(seen), multi, invalid)
+	a.printf(msgTunnels, totals.APRows, totals.RunningRows, totals.ClientRows,
+		totals.BackupReplicas, totals.IdleReplicas, totals.ClientReplicas, totals.UnpairedBackups)
+	a.observationSummary(ix)
+	if multi > 0 || totals.UnpairedBackups > 0 {
+		a.printf(msgCountingHint)
+	}
+	a.printf(msgHealthStep, a.nextCommand("health"))
+	a.printf(msgControllerRows)
 }
