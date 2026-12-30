@@ -16,15 +16,22 @@ import (
 )
 
 type evaluation struct {
-	samples  map[string]map[evidence.Dimension]time.Time
-	hardware map[string]hardware
-	keys     []string
-	rows     []assess.Observation
-	fleet    bool
-	refs     map[string]ObservationRef
+	names      map[string]string
+	reviewed   bool
+	incomplete bool
+	samples    map[string]map[evidence.Dimension]time.Time
+	hardware   map[string]hardware
+	keys       []string
+	rows       []assess.Observation
+	fleet      bool
+	refs       map[string]ObservationRef
 }
 
 func (r *Reader) evaluation(ctx context.Context, id string, q Query, rules map[assess.RuleID]assess.Meta) (evaluation, error) {
+	return r.readEvaluation(ctx, id, q, rules, false)
+}
+
+func (r *Reader) readEvaluation(ctx context.Context, id string, q Query, rules map[assess.RuleID]assess.Meta, review bool) (evaluation, error) {
 	var e evaluation
 	keys, err := r.members(ctx, id, q.DeviceKey)
 	if err != nil {
@@ -32,7 +39,11 @@ func (r *Reader) evaluation(ctx context.Context, id string, q Query, rules map[a
 	}
 	e.keys = keys
 	rows, err := environment.OutcomesFor(ctx, r.Path, r.ref(id), keys)
-	if err != nil {
+	// With membership already authorized, no saved outcomes in that scope
+	// is a regular collection. An explicitly empty or ambiguous evaluation
+	// must not be replaced by a new policy decision.
+	e.reviewed = review && r.Inspector != nil && errors.Is(err, environment.ErrReplayUnavailable) && !errors.Is(err, environment.ErrEvaluationRequired)
+	if err != nil && !e.reviewed {
 		return e, err
 	}
 	e.refs = map[string]ObservationRef{}
@@ -53,6 +64,10 @@ func (r *Reader) evaluation(ctx context.Context, id string, q Query, rules map[a
 	}
 	dims := ruleDimensions(q.Rule, rules)
 	var window sampleWindow
+	var sweeps []*sweep
+	if review {
+		e.names = map[string]string{}
+	}
 	for _, key := range keys {
 		s, err := r.load(ctx, id, key, dims, collected)
 		if err != nil {
@@ -64,29 +79,47 @@ func (r *Reader) evaluation(ctx context.Context, id string, q Query, rules map[a
 			e.fleet = false
 		}
 		e.record(s, claims)
-		if len(byDevice[key]) == 0 {
+		if len(s.gaps) > 0 {
+			e.incomplete = true
+		}
+		if e.reviewed {
+			s.discardIncomplete()
+			sweeps = append(sweeps, s)
 			continue
 		}
-		s.discardIncomplete()
-		subjects := health.NewSubjects(s.snapshot)
-		for _, row := range byDevice[key] {
-			meta := rules[assess.RuleID(row.Rule)]
-			ref, ok := s.original(meta)
-			if !ok || ref.ID != row.ObservationID || !ref.ObservedAt.Equal(row.ObservedAt) ||
-				((row.Status == "pass" || row.Status == "fail") && !subjects.Supports(meta.ID, row.Subject, row.Status)) {
-				row.ObservationID = ""
-				row.Status = "incomplete"
-			} else {
-				e.refs[ref.ID] = ref
-			}
-			e.rows = append(e.rows, row)
-		}
+		e.restore(s, byDevice[key], rules)
 	}
 	e.fleet = e.fleet && window.aligned()
+	if e.reviewed {
+		if err := r.review(ctx, &e, sweeps, rules); err != nil {
+			return evaluation{}, err
+		}
+	}
 	if e.fleet {
 		e.verifyClaims(claims)
 	}
 	return e, ctx.Err()
+}
+
+func (e *evaluation) restore(s *sweep, rows []assess.Observation, rules map[assess.RuleID]assess.Meta) {
+	if len(rows) == 0 {
+		e.incomplete = true
+		return
+	}
+	s.discardIncomplete()
+	subjects := health.NewSubjects(s.snapshot)
+	for _, row := range rows {
+		meta := rules[assess.RuleID(row.Rule)]
+		ref, ok := s.original(meta)
+		if !ok || ref.ID != row.ObservationID || !ref.ObservedAt.Equal(row.ObservedAt) ||
+			((row.Status == "pass" || row.Status == "fail") && !subjects.Supports(meta.ID, row.Subject, row.Status)) {
+			row.ObservationID = ""
+			row.Status = "incomplete"
+		} else {
+			e.refs[ref.ID] = ref
+		}
+		e.rows = append(e.rows, row)
+	}
 }
 
 // Keep only the verified provenance needed across sweeps. The original

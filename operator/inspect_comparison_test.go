@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/health"
@@ -39,7 +41,7 @@ func TestComparisonRequiresContinuousEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			at := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
+			at := time.Now().UTC().Truncate(time.Second).Add(-65 * time.Minute)
 			for i, id := range []string{"earlier", "later"} {
 				m := radioRequest(t).Member
 				ap := &m.Capture.Outputs[1]
@@ -128,6 +130,14 @@ func TestComparisonRequiresContinuousEvidence(t *testing.T) {
 			want := "incomparable"
 			if mode == "newer" {
 				want = "resolved"
+			}
+			patrolled, err := reg.Call(t.Context(), "wireless.patrol", map[string]any{"environment": "lab", "before": "earlier", "after": "later"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := patrolled["result"].(patrol.Page)
+			if page.Reports[0].Source != "wireless_assessment" || (mode == "newer") != slices.ContainsFunc(page.Items, func(i patrol.Item) bool { return i.Rule == string(rule) && i.Change == "resolved" }) {
+				t.Fatalf("bad transition %s: %+v", mode, page)
 			}
 			if p.Total == 0 || mode != "conflicting_measurements" && p.Total != 1 {
 				t.Fatal(p)

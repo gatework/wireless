@@ -34,6 +34,7 @@ type Reader struct {
 	Authorize         func(device.Device) bool
 	Models            diagnose.Options
 	Inspector         *health.Inspector
+	Freshness         cache.Policy // Per-dimension reuse limits for a current patrol.
 }
 
 // Controllers discovers attempts and usable answers independently. It does not

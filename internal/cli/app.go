@@ -16,11 +16,13 @@ import (
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/device"
 	native "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/store/snapshot"
 	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/inspection"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -105,6 +107,9 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
+	if code, ok := patrol.ExitCode(err); ok {
+		return code
+	}
 	BindResult(cmd)
 	err = queryIssue(a.queryError(cmd, err))
 	ncli.ConfigureFailure(output, cmd, args, err)
@@ -147,16 +152,21 @@ func (a *app) exitCode(ctx context.Context, err error) int {
 	case errors.Is(err, errNotFound), errors.Is(err, bootstrap.ErrNoTargets), errors.Is(err, errIncomplete), errors.Is(err, term.ErrAborted):
 		return ExitIncomplete
 	default:
-		code := ncli.ExitCode(err)
-		switch {
-		case errors.Is(err, snapshot.ErrCorrupt):
-			code = ExitIncomplete
-		case errors.Is(err, wireless.ErrEmptyQuery), errors.Is(err, bootstrap.ErrOffline):
-			code = ncli.ExitCode(ncli.ErrUsage)
-		}
+		code := diagnosticExitCode(err)
 		fmt.Fprintln(a.env.Stderr, output.Diagnostic(code, errText(err)))
 		return code
 	}
+}
+
+func diagnosticExitCode(err error) int {
+	code := ncli.ExitCode(err)
+	switch {
+	case errors.Is(err, snapshot.ErrCorrupt):
+		code = ExitIncomplete
+	case errors.Is(err, wireless.ErrEmptyQuery), errors.Is(err, bootstrap.ErrOffline):
+		code = ncli.ExitCode(ncli.ErrUsage)
+	}
+	return code
 }
 
 func (a *app) root() *cobra.Command {
@@ -175,6 +185,9 @@ func (a *app) root() *cobra.Command {
 			return nil
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := validatePatrolFlags(cmd); err != nil {
+				return err
+			}
 			BindResult(cmd)
 			if (cmd.Flags().Changed("cache-dir") || cmd.Flags().Changed("journal")) && layoutFor(a.env).Managed() {
 				return fmt.Errorf("%w: --cache-dir 和 --journal 已停用，请用 netops settings paths --module wireless 查看托管位置", bootstrap.ErrConfig)
@@ -220,7 +233,7 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(a.settingsCommand(), a.inspectCommand())
+	root.AddCommand(a.settingsCommand(), patrol.Command("wireless", inspection.Patrol, layoutFor(a.env)), a.inspectCommand())
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
@@ -228,7 +241,7 @@ func (a *app) root() *cobra.Command {
 	)
 	(ncli.Workflows{
 		Query:    []string{"find", "client", "ap", "auth", "conflicts", "timeline"},
-		Inspect:  []string{"summary", "health", "rf", "roam", "trend", "status", "inspect"},
+		Inspect:  []string{"patrol", "summary", "health", "rf", "roam", "trend", "status", "inspect"},
 		Collect:  []string{"collect", "watch"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "block"},
@@ -249,6 +262,18 @@ func (a *app) readSelector(cmd *cobra.Command) error {
 	a.selector, err = ncli.DeviceSelector(cmd)
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+func validatePatrolFlags(cmd *cobra.Command) error {
+	if cmd.Name() != "patrol" {
+		return nil
+	}
+	for _, name := range []string{"live", "settings", "no-settings", "env-file", "snapshot", "select", "exclude", "cache-dir", "journal"} {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("%w: patrol 不支持 --%s，请用 --environment 并按需指定 --before、--after", ncli.ErrUsage, name)
+		}
 	}
 	return nil
 }

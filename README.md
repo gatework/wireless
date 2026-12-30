@@ -6,6 +6,14 @@
 
 堆叠使用一个逻辑管理入口时登记一次。主备控制器各有管理 IP 时，两台都加入清单，同批采集 AP 和终端。用 `wireless summary --environment lab --offline --json` 查看 `result.tunnels` 的原始行数、归并数与未配对备隧道。逐机明细和处置保留两个来源。详见[主备识别、批次边界与验收](docs/tunnel-review.md)。
 
+## 每日巡检
+
+`wireless patrol` 离线查看授权控制器、AP 和射频的异常。用 `--changes` 筛选已证变化，`--detail` 核对证据。选择两次采集时执行 `wireless patrol --before "$OLD" --after "$NEW" --json`。MCP 的 `wireless.patrol` 同时验证当前和历史设备权限，返回对象键，隐藏 AP 名称、序列号和终端身份。
+
+`wireless_assessment` 使用冻结判定。`wireless_offline_review` 表示常规采集没有已存判定，仅对原始完整证据在内存中复核。没有可靠的两轮回执时仅展示最近观测。来源或策略不同、范围变化、设备更换、证据过期或时钟未推进时不能确认恢复。巡检不发起采集，不写入评估，不核销风险。
+
+单批 Idle 和主备共享登记保留每台控制器的告警与严重度，标记影响待核。CAPWAP Echo 丢失按隧道计，不能将两个控制器的记录直接相加作为物理 AP 故障数。
+
 ## Gatework 目录布局 v4
 
 默认根目录为 `~/.gatework`，也可将 `GATEWORK_HOME` 设为独立的绝对路径。升级时在新的空根目录运行 `netops settings init --environment lab`，保留原目录供只读核对。凭据单独交付。历史仅从可验证的原始证据重建，缓存重新采集。

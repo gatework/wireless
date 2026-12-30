@@ -32,9 +32,8 @@ func OperatorCommands() *cobra.Command {
 	// Native inspection operations already have typed handlers. Avoid a second,
 	// implicit CLI handoff for every inspect command.
 	for _, c := range root.Commands() {
-		if c.Name() == "inspect" {
+		if c.Name() == "inspect" || c.Name() == "patrol" {
 			root.RemoveCommand(c)
-			break
 		}
 	}
 	return root

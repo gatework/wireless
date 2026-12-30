@@ -11,6 +11,7 @@ import (
 
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/operator/replay"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/wireless"
 	domain "github.com/gatework/wireless/internal/cli"
 	"github.com/gatework/wireless/internal/inspection"
@@ -106,6 +107,20 @@ func catalog(s scope) []op.Operation {
 	for _, spec := range inspection.Specs() {
 		items = append(items, spec.Operation(inspection.Runtime{Bound: s.bound, Environment: s.environment}))
 	}
+	read := ReadPatrol
+	if s.bound {
+		read = func(ctx context.Context, q patrol.Query) (patrol.Report, error) {
+			if op.DeviceAuthorization(ctx) == nil {
+				return patrol.Report{}, op.ErrDenied
+			}
+			return ReadPatrol(ctx, q)
+		}
+	}
+	bound := ""
+	if s.bound {
+		bound = cmp.Or(s.environment, "default")
+	}
+	items = patrol.Bind(items, "wireless", read, bound)
 	if s.bound {
 		return managedAccess(items)
 	}
@@ -283,4 +298,9 @@ func handoff(item *op.Operation, id string, s scope, fields map[string]any) {
 
 func invalid(id string) map[string]any {
 	return map[string]any{"schema": resultErrorSchema(id), "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{map[string]string{"code": "invalid_arguments"}}, "next_actions": []any{}}
+}
+
+// ReadPatrol provides the same offline view for the suite and the module.
+func ReadPatrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
+	return inspection.Patrol(ctx, q)
 }

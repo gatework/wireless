@@ -1,0 +1,170 @@
+package inspect
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/patrol"
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/health"
+)
+
+func TestPatrolClocks(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	policy := cache.Policy{DefaultTTL: 2 * time.Hour, TTL: map[evidence.Dimension]time.Duration{clients: 30 * time.Minute}}
+	id := health.RuleCoverageHole
+	rules := map[assess.RuleID]assess.Meta{id: {ID: id, Requires: []evidence.Dimension{aps, clients}}}
+	evaluationAt := func(status string, ap, client time.Time) evaluation {
+		row := assess.Observation{DeviceKey: "controller-key", Rule: string(id), Subject: "controller", Status: status, Policy: "one", ObservationID: status, ObservedAt: ap, SupportingAt: client}
+		return evaluation{keys: []string{row.DeviceKey}, samples: map[string]map[evidence.Dimension]time.Time{row.DeviceKey: {aps: ap, clients: client}}, rows: []assess.Observation{row}}
+	}
+	for _, tc := range []struct {
+		name         string
+		clientAge    time.Duration
+		support      bool
+		change, code string
+	}{
+		{"fresh", 29 * time.Minute, false, "new", ""},
+		{"boundary", 30 * time.Minute, false, "new", ""},
+		{"client_expired", 30*time.Minute + time.Second, false, "incomparable", "stale_evidence"},
+		{"client_future", -time.Second, false, "incomparable", "future_evidence"},
+		{"support_expired", time.Minute, true, "incomparable", "stale_evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := evaluationAt("pass", now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+			b := evaluationAt("fail", now.Add(-35*time.Minute), now.Add(-tc.clientAge))
+			if tc.support {
+				b.rows[0].SupportingAt = now.Add(-31 * time.Minute)
+			}
+			p := patrol.Report{Before: "old", After: "new"}
+			err := projectPatrol(t.Context(), &p, patrol.Query{Now: now}, a, b, rules, policy)
+			if err != nil || len(p.Items) != 1 || p.Items[0].Change != tc.change || tc.code != "" && !slices.Contains(p.Gaps, tc.code) {
+				t.Fatalf("%+v: %v", p, err)
+			}
+			if tc.code == "future_evidence" && p.Items[0].Status != "unknown" {
+				t.Fatal(p.Items)
+			}
+		})
+	}
+}
+
+func TestPatrolRegistrationContinuity(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	rules, err := catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := cache.Policy{DefaultTTL: time.Hour}
+	batch := func(at time.Time, device, status, subject string, inventory ...wireless.AccessPoint) evaluation {
+		row := assess.Observation{DeviceKey: device, Rule: string(health.RuleAPNotRunning), Subject: "ap:east/" + subject,
+			Status: status, Policy: "stable", ObservationID: status, ObservedAt: at}
+		e := evaluation{keys: []string{device}, rows: []assess.Observation{row}, hardware: map[string]hardware{},
+			samples: map[string]map[evidence.Dimension]time.Time{device: {aps: at}}}
+		e.recordHardware(device, inventory)
+		return e
+	}
+	for _, tc := range []struct {
+		name, before, after, device, want string
+		duplicate                         bool
+	}{
+		{"unique", "SN01", "SN01", "ac1", "resolved", false},
+		{"changed", "SN01", "SN02", "ac1", "incomparable", false},
+		{"placeholder", "unknown", "unknown", "ac1", "incomparable", false},
+		{"duplicate", "SN01", "SN01", "ac1", "incomparable", true},
+		{"other controller", "SN01", "SN01", "ac2", "incomparable", false},
+	} {
+		idle := wireless.AccessPoint{Name: "east", Serial: tc.before}
+		running := wireless.AccessPoint{Name: "east", Serial: tc.after, MAC: wireless.MAC{2, 0, 0, 0, 0, 1}}
+		inventory := []wireless.AccessPoint{running}
+		if tc.duplicate {
+			inventory = append(inventory, wireless.AccessPoint{Name: "west", Serial: tc.after})
+		}
+		a := batch(now.Add(-time.Minute), "ac1", "fail", "serial:"+tc.before, idle)
+		b := batch(now, tc.device, "pass", "mac:"+running.MAC.String(), inventory...)
+		p := patrol.Report{Before: "old", After: "new"}
+		err := projectPatrol(t.Context(), &p, patrol.Query{Now: now}, a, b, rules, policy)
+		if err != nil || len(p.Items) != 1 || p.Items[0].Change != tc.want {
+			t.Fatalf("%s: %+v, %v", tc.name, p, err)
+		}
+	}
+}
+
+func TestPatrolTunnelEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		reused bool
+		want   int
+	}{{false, 2}, {true, 4}} {
+		a, b := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
+		b.reused = tc.reused
+		r := stationSamples(t, 0, a, b)
+		p := patrolStations(t, r)
+		// A real duplicate contributes one subject on each controller.
+		duplicates := 0
+		for _, item := range p.Items {
+			if item.Rule == string(health.RuleDuplicateMAC) && item.Status == "fail" {
+				if item.Impact != 0 || item.Unit != "" {
+					t.Fatal("duplicate claim is not a confirmed impact", item)
+				}
+				duplicates++
+			}
+		}
+		if duplicates != tc.want {
+			t.Fatalf("reused=%t, duplicate rows=%d, want %d: %+v", tc.reused, duplicates, tc.want, p.Gaps)
+		}
+	}
+}
+
+func TestPatrolIdleNeedsVerification(t *testing.T) {
+	t.Parallel()
+	master, backup := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
+	const idle = "State                         : Idle"
+	for _, sample := range []*stationSample{&master, &backup} {
+		sample.aps = strings.Replace(sample.aps, idle, idle+"\nBackup type: Idle", 1)
+	}
+	for _, fleet := range [][]stationSample{{master}, {master, backup}} {
+		r := stationSamples(t, 0, fleet...)
+		p := patrolStations(t, r)
+		idle, echo := 0, 0
+		for _, item := range p.Items {
+			switch item.Rule {
+			case string(health.RuleAPNotRunning):
+				idle++
+				if item.Status != "fail" || item.Severity != "high" || item.Impact != 0 || item.Unit != "" ||
+					!strings.Contains(item.Summary, "影响待核") || len(item.Evidence) == 0 {
+					t.Errorf("idle registration does not prove a physical outage: %+v", item)
+				}
+			case string(health.RuleAPEchoLoss):
+				echo++
+				if item.Status != "fail" || item.Severity != "medium" || item.Impact != 1 || item.Unit != "条 CAPWAP 隧道" {
+					t.Errorf("missing controller-specific echo evidence: %+v", item)
+				}
+			}
+		}
+		if idle != len(fleet) || echo != len(fleet) {
+			t.Fatalf("%d controllers, idle=%d echo=%d", len(fleet), idle, echo)
+		}
+	}
+}
+
+func patrolStations(t *testing.T, r *Reader) patrol.Report {
+	t.Helper()
+	now := time.Date(2025, 1, 1, 0, 1, 0, 0, time.UTC)
+	in, err := health.New(assess.Policy{}, nil, health.Options{Quality: r.Models.Quality, Roaming: r.Models.Roaming})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Inspector = in
+	r.Freshness = cache.Policy{DefaultTTL: time.Hour}
+	p, err := r.Patrol(t.Context(), patrol.Query{After: "stations", Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
