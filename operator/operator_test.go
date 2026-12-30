@@ -36,7 +36,7 @@ func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
 	bound := OperationsForEnvironment("lab", t.TempDir())
 	open := Operations()
-	replaytest.Catalog(t, open, bound, 68)
+	replaytest.Catalog(t, open, bound, 71)
 	for _, item := range bound {
 		fields, _ := item.InputSchema["properties"].(map[string]any)
 		for _, name := range []string{"environment", "settings", "env-file", "cache-dir", "journal", "live", "output", "offline", "confirm"} {
@@ -304,6 +304,33 @@ func TestStatusContractsIncludeCacheWindows(t *testing.T) {
 		}
 		if err := reg.ValidateResult(name, doc); err != nil {
 			t.Errorf("%s rejected its own response: %v", name, err)
+		}
+	}
+}
+
+func TestAPSelectorsInQueryCatalog(t *testing.T) {
+	t.Parallel()
+	for _, ops := range [][]op.Operation{Operations(), AssistantOperations(), OperationsForEnvironment("lab", t.TempDir())} {
+		found := 0
+		for _, item := range ops {
+			switch item.ID {
+			case "wireless.ap", "wireless.ap.live":
+				found++
+				props, _ := item.InputSchema["properties"].(map[string]any)
+				state, _ := props["state"].(map[string]any)
+				values, _ := state["enum"].([]string)
+				if !slices.Equal(values, []string{"idle", "run"}) || props["abnormal"] == nil {
+					t.Fatalf("%s missing AP selectors", item.ID)
+				}
+			case "wireless.client", "wireless.health":
+				props, _ := item.InputSchema["properties"].(map[string]any)
+				if props["symptom"] != nil || props["focus"] != nil || props["severity"] != nil {
+					t.Fatalf("%s exposes text-only filters", item.ID)
+				}
+			}
+		}
+		if found != 2 {
+			t.Fatalf("found %d AP routes", found)
 		}
 	}
 }

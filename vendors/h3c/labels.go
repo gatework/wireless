@@ -6,6 +6,7 @@ import "github.com/gatework/netops/v2/parse"
 // one field cover the spellings of different releases (R5474–R5814).
 var (
 	clientLabels = parse.Labels{
+		"total":     {"Total number of clients"},
 		"mac":       {"MAC address"},
 		"ipv4":      {"IPv4 address"},
 		"ipv6":      {"IPv6 address"},
@@ -32,6 +33,7 @@ var (
 	}.MustCompile()
 
 	sessionLabels = parse.Labels{
+		"total":        {"Total connections"},
 		"mac":          {"User MAC address"},
 		"ap_name":      {"AP name"},
 		"radio":        {"Radio ID"},
@@ -51,6 +53,7 @@ var (
 	}.MustCompile()
 
 	bssLabels = parse.Labels{
+		"total":     {"Current BSS number"},
 		"ap_name":   {"AP name"},
 		"bssid":     {"BSSID"},
 		"radio":     {"Radio ID"},
@@ -62,10 +65,16 @@ var (
 	}.MustCompile()
 
 	apLabels = parse.Labels{
+		"total":       {"Total number of APs"},
+		"connected":   {"Total number of connected APs"},
+		"maximum":     {"Maximum supported APs"},
+		"licenses":    {"Total AP licenses"},
+		"remaining":   {"Remaining local AP licenses"},
 		"name":        {"AP name"},
 		"id":          {"AP ID"},
 		"group":       {"AP group name"},
 		"state":       {"State"},
+		"tunnel_role": {"Backup type"},
 		"model":       {"Model"},
 		"serial":      {"Serial ID"},
 		"mac":         {"MAC address"},

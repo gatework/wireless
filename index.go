@@ -2,7 +2,6 @@ package wireless
 
 import (
 	"iter"
-	"net/netip"
 	"slices"
 	"strings"
 
@@ -17,13 +16,12 @@ import (
 // Views returned by an Index borrow the indexed snapshots; callers must
 // not modify them. An Index is immutable and safe for concurrent reads.
 type Index struct {
+	tunnels   TunnelView
 	snapshots []*Snapshot
-	stations  map[stationKey]stationRows
-	blocked   map[stationKey][]BlockedMAC
-	serving   []*ServingRadios
-	byMAC     map[MAC][]int
 	joins     []snapshotJoins
-	byIP      map[netip.Addr][]association
+	byHost    map[string]int // repeated addresses map to -1
+	byMAC     map[MAC][]int  // snapshots with a client or session, in capture order
+	byIP      map[[4]byte]*association
 }
 
 // RadioLoad is the client side of one radio's load.
@@ -34,21 +32,17 @@ type RadioLoad struct {
 	TxKbps float64 `json:"tx_kbps"`
 }
 
-type stationKey struct {
-	snapshot int
-	mac      MAC
-}
-
 // Keep the original rows in capture order. A MAC may be repeated even on
 // one controller. Never pick an arbitrary association as the session owner.
 type stationRows struct {
-	client     *Client
-	duplicates []*Client
-	sessions   []*AuthSession
+	client    *Client
+	sessions  []*AuthSession
+	wrongKind bool // a session contradicts its source table
 }
 
 // NewIndex indexes snapshots in the given order, which is also the order
-// of every result. Nil snapshots are skipped.
+// of every result. Nil snapshots are skipped. The index borrows the
+// snapshots and their nested data for its lifetime. Keep them read-only.
 func NewIndex(snapshots ...*Snapshot) *Index {
 	clients := 0
 	for _, s := range snapshots {
@@ -57,16 +51,17 @@ func NewIndex(snapshots ...*Snapshot) *Index {
 		}
 	}
 	ix := &Index{
-		stations: make(map[stationKey]stationRows, clients),
-		blocked:  map[stationKey][]BlockedMAC{},
-		byMAC:    make(map[MAC][]int, clients),
-		byIP:     map[netip.Addr][]association{},
+		snapshots: make([]*Snapshot, 0, len(snapshots)),
+		joins:     make([]snapshotJoins, 0, len(snapshots)),
+		byHost:    make(map[string]int, len(snapshots)),
+		byMAC:     make(map[MAC][]int, clients),
 	}
 	for _, s := range snapshots {
 		if s != nil {
 			ix.add(s)
 		}
 	}
+	ix.indexAddresses()
 	return ix
 }
 
@@ -76,10 +71,8 @@ func (ix *Index) Snapshots() []*Snapshot { return slices.Clone(ix.snapshots) }
 // Find returns everything the query matches on every controller.
 func (ix *Index) Find(q Query) Result {
 	r := Result{Clients: []ClientView{}, Sessions: []SessionView{}, APs: []APView{}, Conflicts: []ConflictView{}, Blocked: []BlockedView{}}
-	if m, ok := q.MAC(); ok {
-		if !m.IsZero() {
-			ix.findMAC(q, &r)
-		}
+	if q.hasMAC {
+		ix.findMAC(q, &r)
 		return r
 	}
 	for i, s := range ix.snapshots {
@@ -87,16 +80,22 @@ func (ix *Index) Find(q Query) Result {
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
 			direct := q.MatchClient(*c)
-			if !direct && !slices.ContainsFunc(ix.stations[stationKey{i, c.MAC}].sessions, q.MatchSession) {
+			if !direct && !slices.ContainsFunc(ix.joins[i].stations[c.MAC].sessions, q.MatchSession) {
 				continue
 			}
 			v := ix.clientView(i, c)
 			a, ok := v.Session()
-			if direct || ok && q.MatchSession(a) {
+			if !direct && (!ok || !q.MatchSession(a)) {
+				continue
+			}
+			replica := ix.tunnels.ClientReplica(c)
+			if !replica {
 				r.Clients = append(r.Clients, v)
-				if ok {
-					seen[a] = true
-				}
+			}
+			// A session-only username match can be unique to the standby.
+			// Keep it as separate evidence if no client row is shown here.
+			if ok && (direct || !replica) {
+				seen[a] = true
 			}
 		}
 		r.Sessions = append(r.Sessions, ix.orphanSessions(i, q, seen)...)
@@ -121,7 +120,8 @@ func (ix *Index) AccessPoints() iter.Seq[APView] {
 	return func(yield func(APView) bool) {
 		for i, s := range ix.snapshots {
 			for j := range s.AccessPoints.Facts {
-				if !yield(ix.apView(i, &s.AccessPoints.Facts[j])) {
+				ap := &s.AccessPoints.Facts[j]
+				if !ix.tunnels.APReplica(ap) && !yield(ix.apView(i, ap)) {
 					return
 				}
 			}
@@ -136,8 +136,8 @@ func (ix *Index) ClientSnapshot(client *Client) (*Snapshot, bool) {
 		return nil, false
 	}
 	for _, i := range ix.byMAC[client.MAC] {
-		rows := ix.stations[stationKey{i, client.MAC}]
-		if rows.client == client || slices.Contains(rows.duplicates, client) {
+		rows := ix.joins[i].stations[client.MAC]
+		if rows.client == client || slices.Contains(ix.joins[i].duplicates[client.MAC], client) {
 			return ix.snapshots[i], true
 		}
 	}
@@ -146,41 +146,31 @@ func (ix *Index) ClientSnapshot(client *Client) (*Snapshot, bool) {
 
 // Snapshot returns a snapshot only when host identifies one controller.
 func (ix *Index) Snapshot(host string) (*Snapshot, bool) {
-	var found *Snapshot
-	for _, s := range ix.snapshots {
-		if s.Controller.Host == host {
-			if found != nil {
-				return nil, false
-			}
-			found = s
-		}
+	i, found := ix.byHost[host]
+	if !found || i < 0 {
+		return nil, false
 	}
-	return found, found != nil
+	return ix.snapshots[i], true
 }
 
 // Controllers returns every controller that reports a client with MAC m,
 // in index order.
 func (ix *Index) Controllers(m MAC) []Controller {
-	out := make([]Controller, 0, len(ix.byMAC[m]))
-	for _, i := range ix.byMAC[m] {
-		out = append(out, ix.snapshots[i].Controller)
-	}
-	return out
+	return ix.controllers(m, ix.tunnels)
 }
 
 // RadioLoad returns the client load of one radio on the controller at
-// host.
+// host. An ambiguous host cannot supply a load.
 func (ix *Index) RadioLoad(host, ap string, radio int) RadioLoad {
-	for i, s := range ix.snapshots {
-		if s.Controller.Host == host && s.radioLoadKnown() {
-			load, _ := ix.serving[i].Load(ap, radio)
-			return load
-		}
+	i, ok := ix.byHost[host]
+	if !ok || i < 0 || !ix.snapshots[i].radioLoadKnown() {
+		return RadioLoad{}
 	}
-	return RadioLoad{}
+	load, _ := ix.joins[i].serving.Load(ap, radio)
+	return load
 }
 
-// ClientLinks joins the clients of one indexed snapshot with their serving
+// ClientLinks joins the physical clients of one indexed snapshot with their serving
 // AP, radio load, template and authentication evidence in table order.
 // It omits the authentication chain, block list, conflicts and observations
 // on other controllers, which can be large and are irrelevant to link checks.
@@ -203,68 +193,139 @@ func (s *Snapshot) radioLoadKnown() bool {
 	return s.Clients.Status == evidence.StatusComplete && (s.Station == nil || s.Station.Peers.Complete())
 }
 
+func (ix *Index) controllers(m MAC, view TunnelView) []Controller {
+	out := make([]Controller, 0, len(ix.byMAC[m]))
+	for _, i := range ix.byMAC[m] {
+		if c := ix.joins[i].stations[m].client; c != nil && !view.ClientReplica(c) {
+			out = append(out, ix.snapshots[i].Controller)
+		}
+	}
+	return out
+}
+
 func (ix *Index) add(s *Snapshot) {
 	i := len(ix.snapshots)
+	host := s.Controller.Host
+	if _, exists := ix.byHost[host]; exists {
+		ix.byHost[host] = -1
+	} else {
+		ix.byHost[host] = i
+	}
 	ix.snapshots = append(ix.snapshots, s)
-	ix.joins = append(ix.joins, buildJoins(s))
-	for _, list := range [][]AuthSession{s.Dot1X.Facts, s.MAC.Facts} {
-		for j := range list {
-			if list[j].MAC.IsZero() {
+	j := buildJoins(s)
+	j.indexStations(s)
+
+	// All MACs first seen here can share this read-only singleton.
+	// Its capacity is one, so a second controller always gets a new slice.
+	here := []int{i}
+	for m := range j.stations {
+		if prev := ix.byMAC[m]; prev != nil {
+			ix.byMAC[m] = append(prev, i)
+		} else {
+			ix.byMAC[m] = here
+		}
+	}
+	ix.joins = append(ix.joins, j)
+}
+
+// Prepend owners in reverse capture order. A single backing array per
+// controller keeps the common case of one owner per address inexpensive.
+func (ix *Index) indexAddresses() {
+	for i, s := range slices.Backward(ix.snapshots) {
+		var rows []association
+		for j := len(s.Clients.Facts) - 1; j >= 0; j-- {
+			c := &s.Clients.Facts[j]
+			if c.IPv4Status() != AddressPresent {
 				continue
 			}
-			k := stationKey{i, list[j].MAC}
-			rows := ix.stations[k]
-			rows.sessions = append(rows.sessions, &list[j])
-			ix.stations[k] = rows
+			if rows == nil {
+				rows = make([]association, j+1)
+			}
+			if ix.byIP == nil {
+				ix.byIP = make(map[[4]byte]*association, j+1)
+			}
+			ip := c.IPv4.As4()
+			rows[j] = association{snapshot: i, client: c, next: ix.byIP[ip]}
+			ix.byIP[ip] = &rows[j]
 		}
 	}
-	for _, b := range s.Blocked.Facts {
-		if b.MAC.IsZero() {
-			continue
-		}
-		k := stationKey{i, b.MAC}
-		ix.blocked[k] = append(ix.blocked[k], b)
-	}
-	radios := NewServingRadios(s.AccessPoints.Facts)
-	ix.serving = append(ix.serving, radios)
-	for j := range s.Clients.Facts {
-		c := &s.Clients.Facts[j]
-		if c.IPv4Status() == AddressPresent {
-			ip := c.IPv4.Unmap()
-			ix.byIP[ip] = append(ix.byIP[ip], association{snapshot: i, client: c})
-		}
-		radios.Add(c)
+}
+
+func (j *snapshotJoins) indexStations(s *Snapshot) {
+	j.serving = NewServingRadios(s.AccessPoints.Facts)
+	j.stations = make(map[MAC]stationRows, max(len(s.Clients.Facts), len(s.Dot1X.Facts)+len(s.MAC.Facts)))
+	j.addSessions(s.Dot1X.Facts, AuthDot1X)
+	j.addSessions(s.MAC.Facts, AuthMAC)
+	for i := range s.Clients.Facts {
+		c := &s.Clients.Facts[i]
+		j.serving.Add(c)
 		if c.MAC.IsZero() {
 			continue
 		}
-		k := stationKey{i, c.MAC}
-		rows := ix.stations[k]
-		if rows.client == nil {
-			rows.client = c
-			ix.byMAC[c.MAC] = append(ix.byMAC[c.MAC], i)
-		} else {
-			rows.duplicates = append(rows.duplicates, c)
+		rows := j.stations[c.MAC]
+		if rows.client != nil {
+			if j.duplicates == nil {
+				j.duplicates = make(map[MAC][]*Client)
+			}
+			j.duplicates[c.MAC] = append(j.duplicates[c.MAC], c)
+			continue
 		}
-		ix.stations[k] = rows
+		rows.client = c
+		j.stations[c.MAC] = rows
+	}
+	if len(s.Blocked.Facts) > 0 {
+		j.blocked = make(map[MAC][]BlockedMAC, len(s.Blocked.Facts))
+	}
+	for _, b := range s.Blocked.Facts {
+		if !b.MAC.IsZero() {
+			j.blocked[b.MAC] = append(j.blocked[b.MAC], b)
+		}
+	}
+}
+
+func (j *snapshotJoins) addSessions(list []AuthSession, kind AuthKind) {
+	// One allocation for the common one-session-per-MAC case. Cap each
+	// slice at its own row so appending a duplicate cannot overwrite a peer.
+	refs := make([]*AuthSession, len(list))
+	for i := range list {
+		a := &list[i]
+		if a.MAC.IsZero() {
+			continue
+		}
+		rows := j.stations[a.MAC]
+		rows.wrongKind = rows.wrongKind || a.Kind != kind
+		if len(rows.sessions) == 0 {
+			refs[i] = a
+			rows.sessions = refs[i : i+1 : i+1]
+		} else {
+			rows.sessions = append(rows.sessions, a)
+		}
+		j.stations[a.MAC] = rows
 	}
 }
 
 func (ix *Index) associationView(i int, c *Client) ClientView {
 	s := ix.snapshots[i]
 	v := ClientView{Controller: s.Controller, Client: c}
-	ix.serving[i].Bind(&v, s.radioLoadKnown())
+	ix.joins[i].serving.Bind(&v, s.radioLoadKnown())
+	if v.AP != nil && v.AP.Running() && s.AccessPoints.Status.Complete() {
+		at, complete := s.associationEvidence(c)
+		v.APVerified = complete && SessionTimeVerified(at, s.AccessPoints.ObservedAt)
+	}
 	return v
 }
 
 func (ix *Index) clientLink(i int, c *Client) ClientView {
 	s := ix.snapshots[i]
-	rows := ix.stations[stationKey{i, c.MAC}]
+	rows := ix.joins[i].stations[c.MAC]
 	v := ix.associationView(i, c)
 	v.Sessions = slices.Clone(rows.sessions)
 	v.Access = c.Access()
 	ix.joins[i].admission(s, &v)
-	if len(rows.duplicates) != 0 || c.MAC.IsZero() {
+	if len(ix.joins[i].duplicates[c.MAC]) != 0 || c.MAC.IsZero() {
 		v.SessionStatus = SessionAmbiguous
+	} else if rows.wrongKind {
+		v.SessionStatus = SessionUnverified
 	} else {
 		v.SessionStatus = v.sessionStatus(s)
 	}
@@ -276,10 +337,11 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 	if v.Template != nil {
 		v.Chain = v.Config.Chain(*v.Template)
 	}
-	v.Blocked = slices.Clone(ix.blocked[stationKey{i, c.MAC}])
+	v.Blocked = slices.Clone(ix.joins[i].blocked[c.MAC])
 	v.Conflicts = ix.joins[i].conflicts(ix.snapshots[i].Conflicts.Facts, c)
 	for _, other := range ix.byMAC[c.MAC] {
-		if other != i {
+		peer := ix.joins[other].stations[c.MAC].client
+		if other != i && peer != nil && !ix.tunnels.ClientReplica(peer) {
 			v.Elsewhere = append(v.Elsewhere, ix.snapshots[other].Controller)
 		}
 	}
@@ -287,7 +349,7 @@ func (ix *Index) clientView(i int, c *Client) ClientView {
 }
 
 func (ix *Index) apView(i int, ap *AccessPoint) APView {
-	r := ix.serving[i]
+	r := ix.joins[i].serving
 	v := APView{Controller: ix.snapshots[i].Controller, AP: ap, APConflict: r.conflict[ap.Name]}
 	if !v.APConflict {
 		v.Clients = r.clients[ap.Name]
@@ -317,16 +379,26 @@ func (ix *Index) matchAPs(i int, q Query) []APView {
 	var out []APView
 	for j := range s.AccessPoints.Facts {
 		ap := &s.AccessPoints.Facts[j]
-		match := q.MatchName(ap.Name) || q.MatchMAC(ap.MAC) || q.MatchAddr(ap.IP) ||
-			q.Textual() && strings.EqualFold(ap.Serial, q.String())
-		for _, r := range ap.Radios {
-			match = match || q.hasMAC && q.MatchMAC(r.BSSID)
-		}
-		if match {
+		// A radio or address can be reported by just one end. Suppress
+		// the replica only if its counterpart also answers this query.
+		primary := ix.tunnels.APPrimary(ap)
+		if q.matchesAP(ap) && (primary == nil || !q.matchesAP(primary)) {
 			out = append(out, ix.apView(i, ap))
 		}
 	}
 	return out
+}
+
+func (q Query) matchesAP(ap *AccessPoint) bool {
+	// APs can be registered under a name or serial that parses as an
+	// address. Match that literal exactly without broadening user lookups.
+	if q.MatchName(ap.Name) || q.MatchMAC(ap.MAC) || q.MatchAddr(ap.IP) {
+		return true
+	}
+	if q.text != "" && (strings.EqualFold(ap.Serial, q.text) || !q.Textual() && strings.EqualFold(ap.Name, q.text)) {
+		return true
+	}
+	return q.hasMAC && slices.ContainsFunc(ap.Radios, func(r Radio) bool { return q.MatchMAC(r.BSSID) })
 }
 
 func matchConflicts(s *Snapshot, q Query) []ConflictView {
@@ -363,6 +435,9 @@ type ClientView struct {
 	AP         *AccessPoint `json:"-"`
 	APConflict bool         `json:"ap_conflict,omitempty"`
 	Radio      *Radio       `json:"radio,omitempty"`
+	// APVerified marks a unique running AP observed close to this association
+	// on complete tables. AP and Radio retain the raw candidates for lookup.
+	APVerified bool `json:"-"`
 	// RadioLoad is the load of the serving radio.
 	RadioLoad RadioLoad `json:"radio_load"`
 	// Sessions are the authenticator sessions for the client's MAC.

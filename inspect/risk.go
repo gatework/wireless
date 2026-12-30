@@ -125,10 +125,10 @@ func (r *Reader) Risks(ctx context.Context, q Query) (Page[Finding], error) {
 	if err := ValidateQuery("risk.list", q); err != nil {
 		return Page[Finding]{}, err
 	}
-	return guarded(ctx, r, func(ctx context.Context) (Page[Finding], error) { return r.risks(ctx, q) })
+	return guarded(ctx, r, func(ctx context.Context) (Page[Finding], error) { return r.risks(ctx, q, nil) })
 }
 
-func (r *Reader) risks(ctx context.Context, q Query) (Page[Finding], error) {
+func (r *Reader) risks(ctx context.Context, q Query, groups riskGroups) (Page[Finding], error) {
 	p, err := newPage[Finding](r, q)
 	if err != nil || r.Inspector == nil {
 		return p, ErrQuery
@@ -162,13 +162,12 @@ func (r *Reader) risks(ctx context.Context, q Query) (Page[Finding], error) {
 		}
 		byHost[host] = s
 		snaps = append(snaps, s.snapshot)
-		for _, d := range dims {
-			p.Observations = append(p.Observations, s.refs[d])
-		}
+		s.recordRuleInputs(&p, dims, q.Rule)
 		if s.verified(clients) {
 			ref := s.refs[clients]
 			window.add(ref.ObservedAt)
-			witnesses[host] = health.ClientWitness{DeviceKey: k, ObservationID: ref.ID, ObservedAt: ref.ObservedAt}
+			ap := s.refs[aps]
+			witnesses[host] = health.ClientWitness{DeviceKey: k, ObservationID: ref.ID, ObservedAt: ref.ObservedAt, APObservationID: ap.ID, APObservedAt: ap.ObservedAt}
 		}
 	}
 	if q.APKey != "" && len(snaps) == 0 {
@@ -189,7 +188,17 @@ func (r *Reader) risks(ctx context.Context, q Query) (Page[Finding], error) {
 	if err != nil {
 		return Page[Finding]{}, err
 	}
-	return r.findings(ctx, p, q, report, byHost, rules, witnesses)
+	out := riskProjection{reader: r, page: p, query: q, groups: groups, witnesses: witnesses}
+	return out.findings(ctx, report, byHost, rules)
+}
+
+func (s *sweep) recordRuleInputs(p *Page[Finding], dims []evidence.Dimension, rule string) {
+	for _, d := range dims {
+		if rule == string(health.RuleDuplicateMAC) && d == aps && !s.verified(d) {
+			continue // Optional corroboration, never a missing fleet witness.
+		}
+		p.Observations = append(p.Observations, s.refs[d])
+	}
 }
 
 func ruleDimensions(rule string, rules map[assess.RuleID]assess.Meta) []evidence.Dimension {
@@ -222,10 +231,21 @@ func (s *sweep) selectedAP(key string) *wireless.AccessPoint {
 	return nil
 }
 
-func (r *Reader) findings(ctx context.Context, p Page[Finding], q Query, report health.Report, byHost map[string]*sweep, rules map[assess.RuleID]assess.Meta, witnesses map[string]health.ClientWitness) (Page[Finding], error) {
+// Both operations apply the same authorization, evidence checks and filters.
+// The summary path counts subjects without allocating a detailed result per row.
+type riskProjection struct {
+	reader    *Reader
+	page      Page[Finding]
+	query     Query
+	groups    riskGroups
+	witnesses map[string]health.ClientWitness
+}
+
+func (out *riskProjection) findings(ctx context.Context, report health.Report, byHost map[string]*sweep, rules map[assess.RuleID]assess.Meta) (Page[Finding], error) {
+	q := out.query
 	for _, c := range report.Controllers {
 		s := byHost[c.Controller.Host]
-		ruleGaps(&p, q.Rule, c, s.selectedAP(q.APKey))
+		ruleGaps(&out.page, q.Rule, c, s.selectedAP(q.APKey))
 		for _, f := range c.Assessment.Findings {
 			if err := ctx.Err(); err != nil {
 				return Page[Finding]{}, err
@@ -233,22 +253,39 @@ func (r *Reader) findings(ctx context.Context, p Page[Finding], q Query, report 
 			if q.Rule != "" && q.Rule != string(f.Rule) || q.Severity != "" && q.Severity != f.Severity.String() {
 				continue
 			}
+			key := out.reader.riskKey(c, &f)
+			if q.Confirmation != "" && q.Confirmation != key.confirmation {
+				continue
+			}
 			if q.APKey != "" && (f.Rule == health.RuleRadioDown || f.Rule == health.RulePolicyConflict) {
 				for _, subject := range c.Affected(f) {
-					r.finding(&p, q, s, f, rules[f.Rule], witnesses, c, subject, true)
+					out.finding(s, f, key, rules[f.Rule], c, subject, true)
 				}
 				continue
 			}
-			r.finding(&p, q, s, f, rules[f.Rule], witnesses, c, f.Subject, false)
+			out.finding(s, f, key, rules[f.Rule], c, f.Subject, false)
 		}
 	}
-	return p, ctx.Err()
+	return out.page, ctx.Err()
 }
 
-func (r *Reader) finding(p *Page[Finding], q Query, s *sweep, f assess.Finding, meta assess.Meta, witnesses map[string]health.ClientWitness, c health.ControllerReport, subject assess.Subject, single bool) {
-	obj := object(s.key, c.SubjectKey(subject))
-	if q.APKey != "" && obj.APKey != q.APKey || !p.take() {
+func (out *riskProjection) finding(s *sweep, f assess.Finding, key riskKey, meta assess.Meta, c health.ControllerReport, subject assess.Subject, single bool) {
+	var obj ObjectRef
+	if out.query.APKey != "" {
+		obj = object(s.key, c.SubjectKey(subject))
+		if obj.APKey != out.query.APKey {
+			return
+		}
+	}
+	if out.groups != nil {
+		out.groups[key]++
 		return
+	}
+	if !out.page.take() {
+		return
+	}
+	if out.query.APKey == "" {
+		obj = object(s.key, c.SubjectKey(subject))
 	}
 	ids := s.ids(evidenceDimensions(meta)...)
 	if f.Rule == health.RuleDuplicateMAC {
@@ -256,15 +293,16 @@ func (r *Reader) finding(p *Page[Finding], q Query, s *sweep, f assess.Finding, 
 			if field.Key != "observation_id" {
 				continue
 			}
-			for _, w := range witnesses {
+			for _, w := range out.witnesses {
 				if w.ObservationID == field.Value && !slices.Contains(ids, w.ObservationID) {
 					ids = append(ids, w.ObservationID)
 				}
 			}
 		}
 	}
-	p.Rows = append(p.Rows, Finding{Object: obj, Rule: string(f.Rule), Severity: f.Severity.String(), Basis: "reassessed",
-		Parameters: r.parameters(meta), PolicyID: r.Inspector.PolicyID(f.Rule), Measurement: r.measurement(s, c, f, single), EvidenceRefs: ids})
+	out.page.Rows = append(out.page.Rows, Finding{Object: obj, Rule: string(f.Rule), Severity: f.Severity.String(), Basis: "reassessed",
+		Confirmation: key.confirmation, Parameters: out.reader.parameters(meta), PolicyID: key.policy,
+		Measurement: out.reader.measurement(s, c, f, single), EvidenceRefs: ids})
 }
 
 func ruleGaps(p *Page[Finding], rule string, report health.ControllerReport, ap *wireless.AccessPoint) {

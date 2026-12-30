@@ -158,3 +158,51 @@ func TestStationLocationAndDiagnosticCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestStationDiagnosisRetainsVerifiedTunnelSources(t *testing.T) {
+	t.Parallel()
+	const mac = "02:00:5e:10:00:01"
+	const ip = "192.0.2.10"
+	for _, role := range []string{"Backup", "Master"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			req := fullRequest(t)
+			a, b := req.Member, fullRequest(t).Member
+			b.Device.ID, b.Device.Mgmt = "ac2", netip.MustParseAddr("192.0.2.2")
+			b.Capture.Host = b.Device.Mgmt
+			for m, label := range map[*environment.Member]string{&a: role, &b: "Master"} {
+				const run = "State                         : Run"
+				ap := &m.Capture.Outputs[1]
+				ap.Raw = strings.Replace(ap.Raw, run, run+"\nBackup type: "+label, 1)
+				m.Receipt = ops.Receipt(m.Device, h3c.New(h3c.Options{}), wireless.Dimensions(), m.Capture, cache.SourceCollected, nil)
+				key := m.Receipt.DeviceKey()
+				for _, subject := range []string{mac, ip} {
+					m.Locations = append(m.Locations, environment.Location{DeviceKey: key, ObservationID: environment.ObservationID(req.Ref.ID, key, 2), Subject: subject, Kind: "wireless_association", Location: "AP-1F-01", ObservedAt: m.Capture.Outputs[2].RecordedAt})
+				}
+			}
+			root := t.TempDir()
+			batch := environment.Collection{ID: req.Ref.ID, Module: "wireless", Started: a.Capture.Outputs[0].RecordedAt, Finished: a.Capture.Outputs[7].RecordedAt, Devices: []environment.Member{a, b}}
+			if err := environment.Publish(t.Context(), root, req.Ref.Environment, batch); err != nil {
+				t.Fatal(err)
+			}
+			path, err := environment.Path(root, req.Ref.Environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, subject := range []string{mac, ip} {
+				doc, err := DiagnoseStation(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: subject})
+				raw, readErr := ReadAssociations(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: subject})
+				if readErr != nil || len(raw.Candidates) != 2 {
+					t.Fatal("raw location evidence", raw, readErr)
+				}
+				wantClaims, wantRefs := 2, 0
+				if role == "Backup" {
+					wantClaims, wantRefs = 1, 4
+				}
+				if err != nil || len(doc.Associations.Candidates) != wantClaims || len(doc.TunnelEvidence) != wantRefs || doc.AssociationVerified != (role == "Backup") || (len(doc.Reports) == 1) != doc.AssociationVerified {
+					t.Fatalf("claims=%d verified=%t reasons=%v err=%v", len(doc.Associations.Candidates), doc.AssociationVerified, doc.Reasons, err)
+				}
+			}
+		})
+	}
+}

@@ -24,6 +24,58 @@ import (
 	"github.com/gatework/wireless/vendors/h3c"
 )
 
+func TestStoredTunnelSourcesSeparateAttemptAndObservation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		observed, attempt cache.Source
+		want              bool
+	}{
+		{"late live poll cannot attest reused answers", cache.SourceReused, cache.SourceCollected, false},
+		{"late reuse cannot attest live answers", cache.SourceCollected, cache.SourceReused, false},
+		{"late live poll keeps newer live batch", cache.SourceCollected, cache.SourceCollected, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			layout := nbootstrap.Env{Home: t.TempDir(), App: "wireless"}
+			at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+			a := app{env: Env{Home: layout.Home, Now: func() time.Time { return at.Add(time.Minute) }}}
+			cfg := bootstrap.Config{Cache: workflow.DefaultPolicy()}
+			d := device.Device{ID: "ac", Platform: h3c.Platform, Mgmt: netip.MustParseAddr("192.0.2.1")}
+			dims := []evidence.Dimension{wireless.DimensionAccessPoints, wireless.DimensionClients}
+			publish := func(id string, observed, finished time.Time, source cache.Source) {
+				t.Helper()
+				c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{
+					{Command: h3c.CommandAccessPoints, RecordedAt: observed, Raw: "Total number of APs: 0"},
+					{Command: h3c.CommandClients, RecordedAt: observed, Raw: "Total number of clients: 0"},
+				}}
+				r := ops.Receipt(d, cfg.Vendor(), dims, c, source, nil)
+				col := environment.Collection{ID: id, Module: "wireless", Started: observed, Finished: finished,
+					Devices: []environment.Member{{Device: d, Capture: c, Receipt: r}}}
+				if err := environment.Publish(t.Context(), layout.DataRoot(), layout.EnvironmentName(nil), col); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish("newer", at, at, tc.observed)
+			publish("late", at.Add(-time.Minute), at.Add(time.Minute), tc.attempt)
+			got, f, _, err := a.storedControllers(t.Context(), &cfg, []device.Device{d}, dims)
+			if err != nil || len(got) != 1 || !got[0].RecordedAt().Equal(at) || len(f.Controllers) != 1 || len(f.Controllers[0].Evidence) != 2 {
+				t.Fatalf("missing independent current answers: %+v, %v", f, err)
+			}
+			for _, e := range f.Controllers[0].Evidence {
+				if e.AttemptID != "late" || e.CollectionID != "newer" || e.Source != tc.attempt ||
+					e.ObservedSource != tc.observed || e.Fallback {
+					t.Fatalf("bad source selection: %+v", e)
+				}
+			}
+			pair := f.TunnelSources()[d.Mgmt.String()]
+			if (pair.APs != "") != tc.want || pair.APs != pair.Clients || tc.want && pair.APs != "collection/newer" {
+				t.Fatalf("pair evidence %+v, want eligible %t", pair, tc.want)
+			}
+		})
+	}
+}
+
 func TestPublishedHandoffIncludesFailedControllerAndSanitizesAddresses(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

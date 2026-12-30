@@ -9,6 +9,7 @@ import (
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/internal/workflow"
+	"github.com/gatework/wireless/roam"
 )
 
 func (a *app) timelineCommand() *cobra.Command {
@@ -43,7 +44,6 @@ func (a *app) timelineCommand() *cobra.Command {
 				return err
 			case report.Incomplete:
 				return errIncomplete
-
 			}
 			return nil
 		}}
@@ -54,20 +54,64 @@ func (a *app) timelineCommand() *cobra.Command {
 }
 
 func (a *app) renderTimeline(r workflow.StationTimeline) error {
-	if len(r.Events) == 0 {
-		a.printf(msgTimelineEmpty)
-		return nil
-	}
-	t := newTable(headStationTimeline...)
+	var associations, replicas, absent, gaps int
+	moves := map[roam.EventKind]int{}
+	t := newTable(append(headStationTimeline, historyBatchColumn)...)
 	for _, e := range r.Events {
-		detail := firstNonEmpty(timelineWords[string(e.Transition)], trendWords[e.Gap], e.Gap)
+		switch e.Kind {
+		case "association":
+			if e.Replica {
+				replicas++
+			} else {
+				associations++
+				moves[e.Transition]++
+			}
+		case "absent":
+			absent++
+		case "gap":
+			gaps++
+		}
+		detail := firstNonEmpty(timelineWords[string(e.Transition)], historyReasons[e.Gap], trendWords[e.Gap], e.Gap)
 		if e.Ambiguous {
 			detail = msgTimelineAmbiguous
+		} else if e.Replica {
+			detail = msgTimelineReplica
 		} else if e.Kind == "absent" {
 			detail = msgTimelineAbsent
 		}
 		t.add(timeCell(e.ObservedAt), e.Controller, timelineWords[e.Kind], string(e.Dimension),
-			dash(e.AP), dash(e.SSID), addrCell(e.Address), addrCell(e.IPv6), intCell(e.VLAN), intCell(e.AuthorizedVLAN), dash(detail))
+			dash(e.AP), dash(e.SSID), addrCell(e.Address), addrCell(e.IPv6), intCell(e.VLAN), intCell(e.AuthorizedVLAN), dash(detail), dash(e.Collection))
 	}
-	return a.list(t)
+	a.printf(msgTimelineSummary, macCell(r.MAC), associations, replicas, moves[roam.EventRoam], moves[roam.EventInterAC], moves[roam.EventReassoc], gaps)
+	a.printf(msgTimelinePeriod, timeCell(r.Start), timeCell(r.End), r.ClientSamples, len(r.MissingControllers))
+	switch {
+	case r.ClientSamples == 0:
+		a.printf(msgTimelineNoSamples)
+	case associations+replicas == 0:
+		if len(r.Events) == 0 {
+			a.printf(msgTimelineEmpty)
+		}
+		a.printf(msgTimelineNoAssociation)
+	case absent > 0:
+		a.printf(msgTimelineAbsence)
+	}
+	if r.Incomplete && r.ClientSamples > 0 {
+		a.printf(msgTimelineMissing)
+	}
+	if replicas > 0 || moves[roam.EventInterAC] > 0 {
+		a.printf(msgTimelineRole)
+	}
+	if len(r.Events) > 0 {
+		if err := a.list(t); err != nil {
+			return err
+		}
+	}
+	if r.ClientSamples == 0 {
+		a.printf(msgTimelineWindow)
+	} else if since := r.End.Sub(r.Start); absent == 0 && since > 0 {
+		a.printf(msgHistoryNext, a.nextCommand("timeline", macCell(r.MAC), "--since", since.String(), "--include-absent", "--json"))
+	} else {
+		a.printf(msgTimelineNext)
+	}
+	return nil
 }

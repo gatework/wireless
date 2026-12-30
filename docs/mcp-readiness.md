@@ -1,8 +1,35 @@
 # 无线 MCP 能力与证据边界
 
-按控制器或站点授权的用户从 `wireless_controller_list` 开始。18 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
+已知管理 IP 时从 `wireless_controller_list` 取设备键。已知要查的对象时从 `wireless_collection_resolve` 选择固定批次。21 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
 
-定位某个终端可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
+有全环境读取授权时，定位某个终端还可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
+
+## 设备范围内的工单
+
+下面两次调用演示只有一个可用批次时的 AP 定位。第二次使用第一步 `result.rows[]` 中 `recommended=true` 的完整批次号。已指定控制器时，两次都传同一 `device_key`。已明确批次时可跳过发现。
+
+```json
+{"name":"wireless_collection_resolve","arguments":{"operation":"ap.list"}}
+```
+
+```json
+{"name":"wireless_ap_list","arguments":{"collection_id":"wireless-synthetic","ap_id":3,"inventory_only":true}}
+```
+
+`total` 覆盖全部匹配项。`unique=false` 时报告候选或影响定位的缺口，不能自行选第一行。只有一行时也要核对唯一性。需要终端数时用 `wireless_ap_get`，使用同批次返回的完整 `device_key` 和 `ap_key`。解析提示影响 `clients` 时单列说明，不能据此否定已观测的 AP 运行状态。
+
+| 运维问题 | 按顺序读取 | 能判断的范围 |
+| --- | --- | --- |
+| 两台控制器是否重复登记 | `ap.list` → `ap.peers` | 对端、角色冲突及全局计数依据，仅限可见的同批设备 |
+| 剩余 AP 许可 | `controller.get` 或 `risk.list` 加 `wireless.license_low` | 核对 `capacity` 和 `licenses_remaining`，空值不当作零 |
+| 弱信号与繁忙射频 | `client.list` 加 `weak=true` → 同批、同设备、同 AP 和射频的 `radio.list` | 核对观测时间与测量值，高负载本身不能证明用户受影响 |
+| 配置与运行偏差 | `ap.check` → `radio.check`，`bss.list` → `service.check` | 分开核对型号、分组、有效信道和已广播服务。缺少 BSSID 时不能把模板配置当作实际广播 |
+| 认证成功但未见接入 | `client.associations` → `auth.sessions` | 完整 MAC 未命中时仍可查独立会话。空页、无记录和缺失观测分开解释 |
+| 多个终端争用 IP | `client.associations` → `client.diagnose`，必要时查 `risk.list` 的 `wireless.ip_conflict_recent` | 同一 IP 的候选与控制器记录的冲突事件分别核实 |
+| 值班时核对 AP 未运行 | `collection.resolve` 传 `operation=risk.summary` 和 `rule=wireless.ap_not_running` → `risk.summary` 带同一规则 → `risk.list` | `needs_verification` 仍属于原级别的告警。按组的计数不能解释为独立事故数 |
+| 复验与历史 | `assessment.list` → `risk.compare` | 同一授权范围至少两次已保存巡检才能复验。若缺证或历史不可比，不能确认恢复 |
+
+使用单批接口无法确定反复掉线的持续时长、漫游轨迹或跨批配置漂移。已有全环境授权时可在相应历史窗口查 `timeline`、`roam`、`trend`，先核对采样间隔和历史覆盖。判断配置变化要固定两个批次，核对可比对象、配置来源与观测时间。设备级读取遇到证据不足时留待核实，不回退到更宽权限。
 
 ## 配置发现与运行核对
 
@@ -106,11 +133,11 @@ MCP 的 11 个 `*_live` 操作须传非空 `select`，例如 `["id=ac1"]`。终�
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 中的 68 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 67 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
+`operator.OperationsForEnvironment` 中的 71 项按 HTTP 权限分组。服务端撤下实际安装快照的 `cache.import`，保留预览，完整服务目录有 70 项。表中省略 `wireless.` 前缀，具体目录还受授权和服务配置限制。
 
 | 权限 | 操作 |
 | --- | --- |
-| `read`（按设备裁剪） | `controller.list`、`controller.get`、`ap.list`、`ap.get`、`ap.check`、`radio.list`、`bss.list`、`config.aps`、`config.services`、`radio.check`、`service.check`、`client.list`、`client.associations`、`client.diagnose`、`auth.sessions`、`assessment.list`、`risk.list`、`risk.compare` |
+| `read`（按设备裁剪） | `collection.resolve`、`ap.peers`、`risk.summary`、`controller.list`、`controller.get`、`ap.list`、`ap.get`、`ap.check`、`radio.list`、`bss.list`、`config.aps`、`config.services`、`radio.check`、`service.check`、`client.list`、`client.associations`、`client.diagnose`、`auth.sessions`、`assessment.list`、`risk.list`、`risk.compare` |
 | `read`（整个环境） | `current`、`collections`、`members`、`model`、`reproject`、`lookup`、`find`、`client`、`ap`、`auth`、`block.list`、`conflicts`、`rf`、`roam`、`summary`、`health`、`timeline`、`trend`、`status`、`cache.status`、`snapshot.list`、`collect.preview` |
 | `sensitive_read` | `cache.import.preview`、`change.show`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
 | `online_read` | `lookup.live`、`find.live`、`client.live`、`ap.live`、`auth.live`、`block.list.live`、`conflicts.live`、`rf.live`、`roam.live`、`summary.live`、`health.live` |

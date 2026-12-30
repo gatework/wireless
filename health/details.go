@@ -8,8 +8,9 @@ import (
 	"github.com/gatework/wireless"
 )
 
-// Keep structured operands separate from localized descriptions. Only the
-// witnessed read path needs drill-down data, never a stored historical pass.
+// Keep structured operands separate from localized descriptions. Ordinary
+// triage needs the APs behind aggregate findings. A historical assessment
+// cannot reconstruct measurements from a previously saved pass.
 type findingDetail struct {
 	policyGap    bool
 	count, total int
@@ -18,7 +19,11 @@ type findingDetail struct {
 
 func (c Controller) detail(id assess.RuleID, subject assess.Subject) *findingDetail {
 	o := c.observed[id]
-	if o == nil || !o.witnessed {
+	if o == nil {
+		return nil
+	}
+	aggregate := id == RuleRadioDown || id == RulePolicyConflict
+	if !o.witnessed && (o.subjects != nil || !aggregate) {
 		return nil
 	}
 	if o.details == nil {

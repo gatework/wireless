@@ -13,47 +13,62 @@ import (
 
 // Query narrows an authorized set. Only discovery can omit a collection.
 type Query struct {
-	CollectionID string `json:"collection_id,omitempty"`
-	DeviceKey    string `json:"device_key,omitempty"`
-	APKey        string `json:"ap_key,omitempty"`
-	RadioID      int    `json:"radio_id,omitempty"`
-	Target       string `json:"target,omitempty"`
-	Weak         bool   `json:"weak,omitempty"`
-	Rule         string `json:"rule,omitempty"`
-	Severity     string `json:"severity,omitempty"`
-	Before       string `json:"before,omitempty"`
-	After        string `json:"after,omitempty"`
-	Offset       int    `json:"offset,omitempty"`
-	Limit        int    `json:"limit,omitempty"`
+	Operation     string `json:"operation,omitempty"`
+	MgmtIP        string `json:"mgmt_ip,omitempty"`
+	APID          int    `json:"ap_id,omitempty"`
+	APIP          string `json:"ap_ip,omitempty"`
+	InventoryOnly bool   `json:"inventory_only,omitempty"`
+	Confirmation  string `json:"confirmation,omitempty"`
+	CollectionID  string `json:"collection_id,omitempty"`
+	DeviceKey     string `json:"device_key,omitempty"`
+	APKey         string `json:"ap_key,omitempty"`
+	RadioID       int    `json:"radio_id,omitempty"`
+	Target        string `json:"target,omitempty"`
+	Weak          bool   `json:"weak,omitempty"`
+	Rule          string `json:"rule,omitempty"`
+	Severity      string `json:"severity,omitempty"`
+	Before        string `json:"before,omitempty"`
+	After         string `json:"after,omitempty"`
+	Offset        int    `json:"offset,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
 }
 
 // Scope counts only the devices in the selected, authorized view.
 type Scope struct {
-	APKey          string `json:"ap_key,omitempty"`
-	RadioID        int    `json:"radio_id,omitempty"`
-	WeakBelowDB    int    `json:"weak_below_db,omitempty"`
-	Rule           string `json:"rule,omitempty"`
-	Severity       string `json:"severity,omitempty"`
-	Target         string `json:"target,omitempty"`
-	Environment    string `json:"environment"`
-	CollectionID   string `json:"collection_id,omitempty"`
-	DeviceKey      string `json:"device_key,omitempty"`
-	Before         string `json:"before,omitempty"`
-	After          string `json:"after,omitempty"`
-	Devices        int    `json:"devices"`
-	AuthorizedOnly bool   `json:"authorized_only"`
+	Operation          string               `json:"operation,omitempty"`
+	MgmtIP             string               `json:"mgmt_ip,omitempty"`
+	APID               int                  `json:"ap_id,omitempty"`
+	APIP               string               `json:"ap_ip,omitempty"`
+	InventoryOnly      bool                 `json:"inventory_only,omitempty"`
+	Confirmation       string               `json:"confirmation,omitempty"`
+	RequiredDimensions []evidence.Dimension `json:"required_dimensions,omitempty"`
+	APKey              string               `json:"ap_key,omitempty"`
+	RadioID            int                  `json:"radio_id,omitempty"`
+	WeakBelowDB        int                  `json:"weak_below_db,omitempty"`
+	Rule               string               `json:"rule,omitempty"`
+	Severity           string               `json:"severity,omitempty"`
+	Target             string               `json:"target,omitempty"`
+	Environment        string               `json:"environment"`
+	CollectionID       string               `json:"collection_id,omitempty"`
+	DeviceKey          string               `json:"device_key,omitempty"`
+	Before             string               `json:"before,omitempty"`
+	After              string               `json:"after,omitempty"`
+	Devices            int                  `json:"devices"`
+	AuthorizedOnly     bool                 `json:"authorized_only"`
 }
 
 // Page carries evidence separately so rows do not repeat observation metadata.
 type Page[T any] struct {
-	Scope        Scope            `json:"scope"`
-	Rows         []T              `json:"rows"`
-	Total        int              `json:"total"`
-	Offset       int              `json:"offset"`
-	Limit        int              `json:"limit"`
-	NextOffset   int              `json:"next_offset,omitempty"`
-	Observations []ObservationRef `json:"observations"`
-	Gaps         []string         `json:"gaps"`
+	EvidenceIssues []EvidenceIssue  `json:"evidence_issues,omitempty"`
+	Unique         *bool            `json:"unique,omitempty"`
+	Scope          Scope            `json:"scope"`
+	Rows           []T              `json:"rows"`
+	Total          int              `json:"total"`
+	Offset         int              `json:"offset"`
+	Limit          int              `json:"limit"`
+	NextOffset     int              `json:"next_offset,omitempty"`
+	Observations   []ObservationRef `json:"observations"`
+	Gaps           []string         `json:"gaps"`
 }
 
 // ObservationRef binds a fact to the original command time, never the read time.
@@ -195,16 +210,24 @@ type Finding struct {
 	Object       ObjectRef    `json:"object"`
 	Rule         string       `json:"rule"`
 	Severity     string       `json:"severity"`
+	Confirmation string       `json:"confirmation"`
 	Basis        string       `json:"basis"`
 	PolicyID     string       `json:"policy_id"`
 	Measurement  *Measurement `json:"measurement"`
 	EvidenceRefs []string     `json:"evidence_refs"`
 }
 
-// Assessment identifies a saved private evaluation, not a raw capture.
+// Assessment summarizes saved evaluation metadata within the authorized
+// scope. LinkedOutcomes counts pass/fail rows with an observation witness.
+// Only Compare verifies subjects and whether two decisions are comparable.
 type Assessment struct {
-	CollectionID string `json:"collection_id"`
-	Devices      int    `json:"devices"`
+	CollectionID    string    `json:"collection_id"`
+	Devices         int       `json:"devices"`
+	Outcomes        int       `json:"outcomes"`
+	LinkedOutcomes  int       `json:"linked_outcomes"`
+	FirstObservedAt time.Time `json:"first_observed_at,omitzero"`
+	LastObservedAt  time.Time `json:"last_observed_at,omitzero"`
+	PolicyIDs       []string  `json:"policy_ids"`
 }
 
 // Outcome is the public subset of a recorded decision. No raw subject is copied.

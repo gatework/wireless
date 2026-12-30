@@ -36,6 +36,7 @@ type period struct {
 	data     map[key]*series
 	tracks   map[wireless.MAC]station
 	pending  map[wireless.MAC]int
+	partial  map[wireless.MAC]bool
 	arrivals []sighting
 	batch    string
 	sampled  map[string]bool
@@ -61,7 +62,8 @@ type Analyzer struct {
 	identities        map[string]string
 }
 
-// New validates the comparison before any history is read.
+// New validates the comparison and freezes its scoring model before reading
+// history. Both periods must use the same curves, weights and limits.
 func New(opts Options) (*Analyzer, error) {
 	if opts.Window <= 0 || opts.End.IsZero() || opts.Top < 0 {
 		return nil, errors.New("trend: invalid time window or top")
@@ -77,41 +79,23 @@ func New(opts Options) (*Analyzer, error) {
 	if err := opts.Roaming.Validate(); err != nil {
 		return nil, err
 	}
+	opts.Quality = opts.Quality.Clone()
 	end := opts.End.UTC()
 	return &Analyzer{opts: opts, current: newPeriod(end, opts.Window), previous: newPeriod(end.Add(-opts.Window), opts.Window),
 		identities: make(map[string]string)}, nil
 }
 
-// Add consumes a verified member. Members of the same collection must be
-// adjacent. AP and client timestamps are assigned independently at boundaries.
+// Add consumes a verified member without cross-controller reconciliation.
+// Members of the same collection must be adjacent. Use AddBatch when a
+// collection includes potential master and backup AP tunnels.
 func (a *Analyzer) Add(ctx context.Context, s Sample) error {
-	if err := ctx.Err(); err != nil {
+	if err := a.add(ctx, sampleView{Sample: s}); err != nil {
 		return err
 	}
-	cp, rp := a.period(s.ClientsAt), a.period(s.APsAt)
-	fp := a.period(s.Attempt)
-	if cp != nil || rp != nil || fp != nil && s.ClientGap {
-		if err := a.checkIdentity(s); err != nil {
-			return err
-		}
-	}
-	if fp != nil && s.Failure != "" {
-		fp.note(s.Failure)
-		fp.Skipped++
-	}
-	if fp != nil && s.ClientGap {
-		if err := fp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
-			return err
-		}
-		fp.gap = true
-	}
-	if cp == nil && rp == nil {
+	if s.Snapshot == nil || s.Snapshot.HasFullClientTable() || len(s.Snapshot.Clients.Facts) == 0 {
 		return nil
 	}
-	if s.Snapshot == nil {
-		return errors.New("trend: missing sample identity")
-	}
-	return a.measure(ctx, s, cp, rp)
+	return a.rememberPartial(ctx, s)
 }
 
 // Report finalizes both periods. Completeness is evaluated before top-N.
@@ -170,14 +154,44 @@ func (a *Analyzer) ReportContext(ctx context.Context, expected []string) (Report
 	return r, nil
 }
 
+func (a *Analyzer) add(ctx context.Context, s sampleView) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cp, rp := a.period(s.ClientsAt), a.period(s.APsAt)
+	fp := a.period(s.Attempt)
+	if cp != nil || rp != nil || fp != nil && s.ClientGap {
+		if err := a.checkIdentity(s.Sample); err != nil {
+			return err
+		}
+	}
+	if fp != nil && s.Failure != "" {
+		fp.note(s.Failure)
+		fp.Skipped++
+	}
+	if fp != nil && s.ClientGap {
+		if err := fp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
+			return err
+		}
+		fp.gap = true
+	}
+	if cp == nil && rp == nil {
+		return nil
+	}
+	if s.Snapshot == nil {
+		return errors.New("trend: missing sample identity")
+	}
+	return a.measure(ctx, s, cp, rp)
+}
+
 // A table timestamp alone cannot establish complete coverage. Only pair
 // complete measurements in the same period, even for direct API callers.
-func (a *Analyzer) measure(ctx context.Context, s Sample, cp, rp *period) error {
+func (a *Analyzer) measure(ctx context.Context, s sampleView, cp, rp *period) error {
 	if cp != nil {
 		if err := cp.begin(ctx, s.Collection, a.opts.Roaming); err != nil {
 			return err
 		}
-		if !s.Snapshot.Clients.Status.Complete() {
+		if !s.Snapshot.HasFullClientTable() {
 			cp.note("incomplete_clients")
 			cp.gap = true
 			cp = nil
@@ -194,7 +208,7 @@ func (a *Analyzer) measure(ctx context.Context, s Sample, cp, rp *period) error 
 	}
 	var loads radioLoads
 	if cp != nil {
-		cp.record(s, s.ClientsAt, true)
+		cp.record(s.Sample, s.ClientsAt, true)
 		cp.sampled[s.Controller] = true
 		var err error
 		loads, err = a.clients(ctx, cp, s, paired)
@@ -203,7 +217,7 @@ func (a *Analyzer) measure(ctx context.Context, s Sample, cp, rp *period) error 
 		}
 	}
 	if rp != nil {
-		rp.record(s, s.APsAt, false)
+		rp.record(s.Sample, s.APsAt, false)
 		if a.opts.GroupBy != BySSID {
 			if !paired {
 				loads = nil

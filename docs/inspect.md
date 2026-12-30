@@ -2,7 +2,61 @@
 
 配置发现支持在保留历史回执状态的前提下重新解析。遇到其他任务并发写库时会整页重读。适用条件见[配置索引与旧批次](configuration-index.md)。
 
-[输入与输出 JSON Schema](inspect-schema.json) · [真实 CLI 输出样例（合成数据）](inspect-example.json) · [18 组托管 MCP 请求与响应](inspect-mcp.json) · [Go 类型](../inspect/types.go) · [可运行样例](../inspect/example_test.go) · [三轮复核](inspection-review.md)
+[输入与输出 JSON Schema](inspect-schema.json) · [真实 CLI 输出样例（合成数据）](inspect-example.json) · [21 组托管 MCP 请求与响应](inspect-mcp.json) · [Go 类型](../inspect/types.go) · [可运行样例](../inspect/example_test.go) · [三轮复核](inspection-review.md)
+
+## 值班时直接查 AP
+
+```sh
+wireless inspect ap list
+wireless inspect ap list --select id=ac1 --limit 10
+wireless inspect controller list
+```
+
+一次已保存的采集有一个批次号（`collection_id`）。独立 CLI 省略 `--collection-id` 时，先在当前环境和授权范围内查看所需表的可用观测。所有选中控制器都指向同一批次且没有回退时，直接读取该批次。AP 清单按 AP 表选批次。终端数只使用该批次内可核对的终端表。列表给出批次号、观测时间和缺口，翻页和查看首条 AP 射频的命令都固定同一批次。查询不会连接控制器。
+
+- **需要选批次时**，根据观测时间、控制器数量和回退提示复制一条命令。也可以用 `--select` 缩小范围。每条命令只重放一批，手工指定的批次不可用时不会改读其他批次。
+- **需要自己找编号时**，运行 `wireless inspect controller list`。按控制器和表名找到序号，再看表下对应的完整批次号。星号表示最近尝试缺证，指向较早的观测。没有可用批次时，先用 `wireless status` 核对本地采集情况。
+- **需要完整键时**，用 `wireless inspect controller list --verbose` 取设备键，用 `wireless inspect ap list --verbose` 取 AP 键。独立 CLI 的 `--ac` 和 `--ap` 也接受列表中显示的 12 位短键。
+- **脚本需要稳定复核时**，显式传 `--json --collection-id "$BATCH"`。独立 CLI 自动选择后也能从 `result.scope.collection_id` 读取实际编号。出现证据缺口时保留 `partial` 和退出码 1。统一 CLI、Go 操作和 MCP 的固定批次请求仍需提供 `collection_id`，巡检复验仍需两次已保存的巡检。
+
+### 从一个目标继续查
+
+示例中的编号和地址请换成清单中的实际值。以下是独立 CLI 的简写。
+
+| 工作 | 命令 |
+| --- | --- |
+| 核对一台控制器 | `wireless inspect controller get 198.51.100.1` |
+| 按编号查 AP | `wireless inspect ap get 10` |
+| 编号重合，限定控制器 | `wireless inspect ap get 10 --ac 198.51.100.1` |
+| 按 AP 地址查射频 | `wireless inspect radio list --ap 192.0.2.21` |
+| 查该 AP 上的弱信号终端 | `wireless inspect client list --ap 192.0.2.21 --weak` |
+| 查看终端所有候选关联 | `wireless inspect client associations 192.0.2.10` |
+| 定位终端问题 | `wireless inspect client diagnose 192.0.2.10` |
+| 查认证会话 | `wireless inspect auth sessions 0200-5e10-0001` |
+| 核对指定 BSSID 的服务配置 | `wireless inspect service check 0200-5e20-0011 --ac 198.51.100.1` |
+
+需要单台控制器的命令在授权和筛选后只剩一台时自动使用它。否则用 `--ac` 指定管理 IP 或设备短键。AP 简写按所选批次的运行清单匹配，先核对主备关系，再计算全部候选数。单台控制器范围保留该机的原始观测。出现重号时列出至多 10 条可复制命令，显示数量不影响唯一性判断。缺表、未命中或无法确认唯一目标时退出 1。定位过程不自动切换批次。
+
+`--device-key`、`--ap-key` 继续接收完整键。同一目标只用一种写法。仅在配置中登记的 AP 可用 `inspect config aps --verbose` 找到完整键，再用 `inspect ap check --ap-key` 对账。使用 AP 名查询当前本地证据时可用 `wireless ap AP-1F-01 --offline`。
+
+独立运行的两条命令各自选择批次。需要复核同次采集时，请复制详情页下方已固定完整批次和对象键的命令。表格表示本次可核实的事实，完整证据、原因代码和观测引用见 `--json`。
+
+## AI 从工单开始查询
+
+知道批次时直接使用该批次。不知道批次时，按工单指定 `operation` 短名称。下面第一条命令返回候选，第二条命令使用推荐行的 `collection_id`。有多个候选、缺少必要维度、回退、未来时间或要求实采却只有复用时，不自动选择。
+
+```sh
+wireless inspect collection resolve --operation ap.list --json
+wireless inspect ap list --collection-id "$BATCH" --ap-id 3 --inventory-only --json
+wireless inspect ap peers --collection-id "$BATCH" --device-key "$AC" --ap-key "$AP" --json
+wireless inspect collection resolve --operation risk.summary --rule wireless.ap_not_running --json
+wireless inspect risk summary --collection-id "$RISK_BATCH" --rule wireless.ap_not_running --confirmation needs_verification --json
+```
+
+- 每个候选的 `devices` 统计有相关观测的控制器，`complete_devices` 统计该批次拥有全部必要维度的控制器。范围总数在 `scope.devices`。即使维度齐全，若发生回退或不符合实采条件，`recommended` 仍为假。根据 `reasons`、`missing_dimensions` 和 `scope.required_dimensions` 核对情况。没有候选时查看 `controller.list` 中对应维度的尝试。
+- 发现仅查询授权观测索引。`first_observed_at` 与 `last_observed_at` 表示观测时间范围，推荐批次仍需在后续读取时核验回执、解码和时差。AP 查询按 AP 表选批，终端数来自同批可核对的终端表。全量风险检查覆盖八个维度，只查一条规则时可将同一个 `rule` 传给发现和风险查询。规则需要漫游历史时不能用单批复验。
+- 完整 IP 与编号同时指定时，AP 必须同时满足两个条件。仅定位对象可传 `inventory_only=true`，`clients=null` 表示未计算。按编号或地址查询的 `unique` 依据全部候选和 AP 证据计算。请用 `object.device_key` 和 `object.ap_key` 下钻，不能拿编号或 IP 直接充当对象键。
+- `ap.peers` 以所给控制器和 AP 键为主体，只在同一批次且当前与归档均获授权的设备中核对对端。`paired` 表示已核实主备，`shared_idle` 表示共同空闲登记，`role_conflict` 表示角色冲突，`unverified` 表示证据不足。此时 `peer=null`，不能区分对端不可见与没有对端。`included` 表示该行是否计入同授权范围的全局 AP 清单，不能据此确定整机角色。
 
 ## 先定位，再核实
 
@@ -57,13 +111,19 @@ AP 对账先取配置声明、组成员和运行表的并集，再筛选和分�
 
 ### 操作与字段
 
+全域 `ap.list`、`client.list`、`client.associations` 和 `client.diagnose` 只在授权范围内核对同批主备，先归并再分页。主备佐证会追加到 `observations` 与 `evidence_refs`。传入 `device_key` 可核对该台控制器的原始观测。详情见[主备归并规则](tunnel-review.md)。
+
+同一台控制器的完整终端表出现重复 MAC 时，`client.list` 和 `client.associations` 会保留有回执的观测，并返回 `ambiguous_clients` 缺口。此时 `client.diagnose` 不作唯一关联判断。精确 IP 列表只显示目标地址，其他地址上的同 MAC 竞争记录仍会阻止错误归并。
+
 操作 ID 均带 `wireless.` 前缀。原生入口把后面的点号换成空格，参数名中的下划线换成连字符。所有操作支持 `limit` 和 `offset`。表中“批次”指 `collection_id`，“设备”指 `device_key`，“AP”指 `ap_key`，“射频”指正整数 `radio_id`。
 
 | 操作 | 必填 | 可选筛选 | `rows[]` 的 Go 类型和语义 |
 |---|---|---|---|
-| `controller.list` | 无 | 设备 | `Controller` 的 `address` 和 `dimensions[]`，设备未采集时仍可发现 |
+| `collection.resolve` | `operation` | 设备、风险查询专用的 `rule` | `CollectionChoice`，按必要维度选批。只使用唯一推荐的批次 |
+| `controller.list` | 无 | 设备、`mgmt_ip` | `Controller` 的 `address` 和 `dimensions[]`，设备未采集时仍可发现 |
 | `controller.get` | 批次、设备 | 无 | `Controller` 的 `access_points`、`clients`、`capacity` 和 `licenses_remaining` 均按个数计 |
-| `ap.list` | 批次 | 设备 | `AccessPoint` 的 `ap_id`、`address`、`state`、`radios`、`clients`，终端计数需两表时间及身份相符 |
+| `ap.peers` | 批次、设备、AP | 无 | `APPeer`，核对每条隧道报告的角色、另一端和是否计入全局 |
+| `ap.list` | 批次 | 设备、`ap_id`、`ap_ip`、`inventory_only` | `AccessPoint` 的 `ap_id`、`address`、`state`、`radios`、`clients`，终端计数需两表时间及身份相符 |
 | `ap.get` | 批次、设备、AP | 无 | 同一 AP 投影。查不到时禁止推断 AP 已下线 |
 | `radio.list` | 批次 | 设备、AP、射频 | `Radio` 的 `up`、`band`、`channel`、`bandwidth_mhz`、`usage_percent`、`noise_floor_dbm`，分别为开关、频段、信道编号、MHz、百分比及 dBm |
 | `bss.list` | 批次 | 设备、AP、射频 | `BSS` 的 `bssid` 与 `vlan`，不返回 SSID |
@@ -73,11 +133,12 @@ AP 对账先取配置声明、组成员和运行表的并集，再筛选和分�
 | `radio.check` | 批次、设备、AP | 射频 | `CheckedRadio` 包含 `observed`、显式 `admin_up`、`configured.policy`、`configured.sources` 和 `checks` |
 | `service.check` | 批次、设备、完整 BSSID `target` | 无 | `CheckedService` 通过 `service_key` 关联配置行。仅比较 SSID，不导出其内容 |
 | `client.list` | 批次 | 设备、AP、射频、`target`、`weak` | `Client` 的 `ipv4`、`ipv6`、`bssid`、`vlan`、`access`、`signal_above_noise_db`。信号值是相对噪声的 dB。`weak` 仅保留已测且低于 `weak_below_db` 的记录 |
-| `client.associations` | 批次、`target` | 设备 | `Client`，IP 命中时一并给出相同 MAC 的其他候选 |
+| `client.associations` | 批次、`target` | 设备 | `Client`，按全部候选计算 `unique`，IP 命中时一并给出相同 MAC 的其他候选 |
 | `client.diagnose` | 批次、`target` | 设备 | `Diagnosis` 保留 `association`。`unique_in_scope` 仅在可见范围内成立。`model_id` 标识诊断参数。`findings[]` 的 `layer/level/code` 用于分层呈现，`basis=inferred` 表示推断 |
 | `auth.sessions` | 批次 | 设备、完整单播 MAC `target` | `AuthSession` 的 `authenticator`、`initial_vlan`、`authorized_vlan` 分别为认证方式、初始 VLAN 和授权 VLAN。会话与接入独立观测 |
-| `assessment.list` | 无 | 设备 | `Assessment` 的 `collection_id`、`devices`，按巡检批次时间倒序，仅统计有结论的授权成员 |
-| `risk.list` | 批次 | 设备、AP、`rule`、`severity` | `Finding`，按本次配置重算。`basis=reassessed`，不改写保存的历史 |
+| `assessment.list` | 无 | 设备 | `Assessment` 的 `collection_id`、`devices`，按巡检批次时间倒序，仅统计有结论的授权成员，另附观测时间、结论覆盖和策略摘要 |
+| `risk.summary` | 批次 | 设备、AP、`rule`、`severity`、`confirmation` | `RiskGroup`，先筛选，按规则、级别、核实状态和策略汇总，再分页 |
+| `risk.list` | 批次 | 设备、AP、`rule`、`severity`、`confirmation` | `Finding`，按本次配置重算。`basis=reassessed`，不改写保存的历史 |
 | `risk.compare` | `before`、`after` | 设备、`rule` | `Transition`，直接比较保存的前后决策，`before` 或 `after` 可为 null |
 
 查询目标仅接受完整 IP 或单播 MAC。禁止用名称、账号、网段、带区域的地址或 MAC 片段作目标。`rule` 是完整规则 ID，例如 `wireless.radio_busy`。`severity` 精确匹配 `info/low/medium/high/critical`。
@@ -95,6 +156,7 @@ AP 对账先取配置声明、组成员和运行表的并集，再筛选和分�
 | `result.rows/total/offset/limit/next_offset` | 按授权和筛选后再分页，默认 50，范围 1 到 100。`total` 包含未返回的行。只在 `next_offset` 存在时保留原条件续读。发现列表可随新采集更新 |
 | `object` | `kind` 和 `device_key` 必备。`ap_key` 为控制器内 AP 名称的稳定摘要，硬件更换时可能不变。`radio_id` 在 AP 内解释。`mac` 是终端 MAC。`object_key` 为私有对象路径的摘要，复验时包含已知硬件身份。不要从摘要推断设备名称 |
 | `observations[]`、`evidence_refs[]` | 用 `observation_id` 连接行和观测。每项包含批次、设备、`dimension`、`status`，有证据时保留 `observed_at`、`source` 和 `identity`。时间为原观测时间，JSON 使用 RFC 3339。身份不可核实时不得宣称已匹配 |
+| `evidence_issues[]` | 缺口的 `code`、已知的 `dimension`、受影响字段或结论 `affected_fields` 和影响 `effect`。多候选为 `ambiguous`，缺证为 `unknown`，尚不能确认的关系为 `unconfirmed`。`retryable` 仅提示重新取得观测可能有用，不能授权联网 |
 | `gaps[]` | 缺失或不完整维度为 `incomplete_*`，解析警告为 `decode_warning_*`。`ambiguous_association` 需要消除多重身份，`collection_changed` 需重试整页，`collection_unavailable` 需在当前授权内重新发现批次。`fleet_scope_required` 表示跨控制器证据不足，`not_assessed_*` 表示相应规则未有效评估 |
 | `parameters[]`、`measurement` | 参数给出 `name/value/unit`，包含生效的默认值和覆盖值。直接比较量提供 `value/operator/threshold/unit`，例如 82 `gte` 70 `percent`。`lt/gt/gte` 分别为小于、大于、大于等于。射频繁忙、许可证余量和 Echo 丢包提供直接度量。覆盖不足、质量差、频段失衡、5 GHz 同频密集另给出整数 `numerator` 和 `denominator`，实际百分比为前者除以后者乘 100。粘滞终端、近期冲突地址、下线射频、策略冲突 AP 和 2.4 GHz 重叠射频按个数计。没有数值判断时返回 null |
 | `policy_id`、`state/reason` | 前者冻结重算策略。复验采用保存的对象、规则、策略和原采样时间。`pass→fail` 为 `new`，`fail→fail` 为 `persistent`，`fail→pass` 为 `resolved`。两次均通过时省略。策略变动、观测缺口、范围变化、时间倒置、对象或硬件变化等为 `incomparable`。每侧保留 `status/severity/observed_at/observation_id` 中可核实的字段 |
@@ -111,9 +173,15 @@ AP 对账先取配置声明、组成员和运行表的并集，再筛选和分�
 
 ### 风险范围与复验
 
+`confirmation=observed` 代表已观测到规则条件，业务影响和根因仍需核实。`needs_verification` 保留原告警与级别，包括没有历史佐证的未运行 AP。汇总的 `count` 按相同条件的明细行计数。`total` 是分组数。单组返回的后续操作保留该组与原对象筛选。
+
+`assessment.list` 中 `outcomes` 为已保存的决策记录数，`linked_outcomes` 仅统计可关联到同批、同设备、同一成功命令和相同时间的有效 pass/fail 记录。时间范围来自关联记录。`policy_ids` 只列已知规则的合法策略摘要。少于两批时无法复验。即使两批都有记录，仍要使用 `risk.compare` 核实范围、硬件、时序、策略和证据。
+
 按 AP 筛选时，`radio_down` 展开到受影响的射频，`policy_conflict` 展开到受影响的 AP。支持的规则由 [AppliesToAP](../health/details.go) 列出。显式组合控制器、终端或组级规则与 AP 会被拒绝。无法确认 AP 的观测为 `ap_unobserved`，规则不适用为 `not_applicable_*`。未测的在线射频会导致 `not_assessed_wireless.radio_busy`，别的 AP 有实测值也不能补足该缺口。单次巡检没有漫游轨迹，`roaming_history_required` 提示改用已授权的只读 `wireless.roam` 检查连续历史。
 
 每次复验核对每台相关设备的每张必要表。没有严格更新时返回 `not_newer`，可选证据覆盖变化为 `evidence_changed`。同名 AP 至少需要一个相同的 MAC 或序列号，其他可见标识也必须一致。`hardware_changed`、`hardware_unverified`、`object_unobserved` 均应保留原风险待复核。历史决策不补算实测数值。
+
+核对 AP 硬件时排除占位序列号，拒绝组播 MAC、同一 AC 内重复的硬件标识和型号冲突。AP 表须完整且没有解析提示。某轮缺少 MAC 或序列号时，另一轮提供的标识不能在前一轮由同一控制器上的其他 AP 占用。此核对双向执行。对于 `wireless.ap_not_running`，一轮按序列号登记而另一轮已有 MAC 时，只有控制器、AP 名、有效唯一序列号都一致，且两侧各有独立核实的规则结论，才对齐该对象。比较保留告警侧的 `object_key`，不修改保存的批次。两轮策略、时间和所有必要证据仍须满足比较条件。
 
 ### 集成和权限
 
@@ -122,3 +190,8 @@ Go 嵌入方为每次请求提供当前可信清单 `Reader.Devices`、环境数
 新增操作只读本地已保存的证据，不自动联网。显式定向补采遵守[采集权限及范围](collection-lifecycle.md)。需要复验时由有权限的操作员在前后分别执行 `wireless health --environment lab --select site=hq --collect --json`，保留两次 `collection_id`。AI 可拟案和按执行 ID 只读复核。踢线、封禁、解封及保存步骤仅由人工 CLI 处理。详见[变更与迁移](migration-v2.md)。
 
 `inspect.ValidateQuery` 和 Reader 都拒绝未消费的非零筛选条件。选中同一 IP 的多个候选时，翻页和诊断保留原 IP。使用本地 `--select`、`--exclude`、`--settings` 或 `--no-settings` 时，按 `next_offset` 在原命令上续页，无法表达相同范围时不会生成自动跟随建议。托管端每次调用重新授权。不要仅凭建议存在推断权限。
+
+
+### 契约升级
+
+已有固定批次参数和授权语义保留。使用严格 JSON 解码或受审访问指纹的工具，应同步更新操作目录、输入输出 Schema 和示例。Go 调用方请使用具名字段构造 `Query`、`Scope`、`Page`、`Finding`、`Assessment` 等公开类型。`Scope` 增加维度切片，整体比较请改用逐字段比较，维度使用 `slices.Equal`。原始 `gaps` 和外层 `issues` 保留。新版读取会将有解析提示的终端表对应的计数留空，避免把无法核实的数量当为零。

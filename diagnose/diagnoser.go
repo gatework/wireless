@@ -125,7 +125,7 @@ func (s *subject) alignedView(v *wireless.ClientView) *wireless.ClientView {
 	if scope := s.snapshot.Station; scope != nil {
 		at = scope.ObservedAt
 	}
-	unverifiedAP := v.AP != nil && !v.AP.Running() ||
+	unverifiedAP := v.AP != nil && !v.APVerified ||
 		s.snapshot.AccessPoints.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.AccessPoints.ObservedAt)
 	unverifiedBlock := s.snapshot.Blocked.Status != evidence.StatusNotRequested && !wireless.SessionTimeVerified(at, s.snapshot.Blocked.ObservedAt)
 	// The two observations can each be near the client while being too far

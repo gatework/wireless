@@ -99,7 +99,14 @@ func (a *app) runStatus(cmd *cobra.Command, _ []string) error {
 		a.printf(statusNoJournal)
 	}
 	a.watchStatus(recent)
-	return a.statusTable(ctx, cfg, status, captures)
+	if err := a.statusTable(ctx, cfg, status, captures); err != nil {
+		return err
+	}
+	gaps, err := a.evidenceGaps(ctx, captures)
+	if err != nil {
+		return err
+	}
+	return a.showGaps(gaps)
 }
 
 func (a *app) statusTable(ctx context.Context, cfg *bootstrap.Config, status readStatus, captures []capture.Capture) error {

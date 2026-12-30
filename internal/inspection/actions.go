@@ -16,13 +16,14 @@ var relatedRead = map[string]string{
 	"client.list":         "client.associations",
 	"client.associations": "client.diagnose",
 	"client.diagnose":     "auth.sessions",
+	"risk.summary":        "risk.list",
 	"risk.list":           "ap.get",
 }
 
 func (s Spec) actionSchema(bound bool) object {
 	var variants []object
 	for _, target := range Specs() {
-		if target.Name != s.Name && target.Name != relatedRead[s.Name] {
+		if target.Name != s.Name && target.Name != relatedRead[s.Name] && !(s.Name == "client.associations" && target.Name == "auth.sessions") {
 			continue
 		}
 		input := target.inputSchema(bound)
@@ -47,7 +48,7 @@ func (s Spec) actionSchema(bound bool) object {
 
 func (s Spec) links(rt Runtime, q inspect.Query, out result) []inspect.NextAction {
 	next := []inspect.NextAction{}
-	if rt.LocalScope || !out.hasRows {
+	if rt.LocalScope || !out.hasRows && !out.empty {
 		return next
 	}
 	add := func(name string, query inspect.Query) {
@@ -58,6 +59,14 @@ func (s Spec) links(rt Runtime, q inspect.Query, out result) []inspect.NextActio
 		next = append(next, inspect.NextAction{Operation: "wireless." + name, Arguments: args})
 	}
 	q.Target = out.scope.Target
+	if out.empty {
+		if s.Name == "client.associations" || s.Name == "client.diagnose" {
+			if _, err := inspect.ExactTarget(q.Target, true); err == nil && q.Target != "" {
+				add("auth.sessions", inspect.Query{CollectionID: q.CollectionID, DeviceKey: q.DeviceKey, Target: q.Target})
+			}
+		}
+		return next
+	}
 	if out.next > 0 {
 		q.Offset = out.next
 		add(s.Name, q)
@@ -92,15 +101,11 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 	case inspect.Controller:
 		q.DeviceKey = v.DeviceKey
 		if s.Name == "controller.list" {
-			for _, d := range v.Dimensions {
-				if d.CollectionID == "" {
-					continue
-				}
-				if q.CollectionID != "" && q.CollectionID != d.CollectionID {
-					return inspect.Query{}, false
-				}
-				q.CollectionID = d.CollectionID
+			choices := inspect.CollectionChoices([]inspect.Controller{v}, "controller.get", "")
+			if len(choices) != 1 || !choices[0].Recommended {
+				return inspect.Query{}, false
 			}
+			q.CollectionID = choices[0].CollectionID
 		}
 		return q, q.CollectionID != ""
 	case inspect.ConfiguredAP:
@@ -122,6 +127,9 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 	case inspect.Diagnosis:
 		q.DeviceKey, q.Target = v.Association.Object.DeviceKey, v.Association.Object.MAC
 		return q, v.Unique && q.Target != ""
+	case inspect.RiskGroup:
+		q.APKey, q.Rule, q.Severity, q.Confirmation = scope.APKey, v.Rule, v.Severity, v.Confirmation
+		return q, true
 	case inspect.Finding:
 		q.DeviceKey, q.APKey = v.Object.DeviceKey, v.Object.APKey
 		return q, q.APKey != "" && q.DeviceKey != ""

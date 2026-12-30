@@ -60,7 +60,8 @@ func OperationSchema(id, effect string) map[string]any {
 				controllerSummary
 				Coverage map[string]evidence.Status `json:"coverage"`
 			} `json:"controllers"`
-			SSIDs []ssidSummary `json:"ssids"`
+			SSIDs   []ssidSummary         `json:"ssids"`
+			Tunnels wireless.TunnelTotals `json:"tunnels"`
 		}]()
 	case "health", "health.collect":
 		return op.ResultSchemaFor[health.Report]()

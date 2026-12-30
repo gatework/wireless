@@ -41,8 +41,9 @@ func (r *Reader) associations(ctx context.Context, q Query) (Page[Client], error
 		matches[mac] = true
 	}
 	// An IP on a later controller can implicate an earlier association
-	// with a different IP. Keep only matching MACs between reads. A MAC
-	// search or a single controller never requires a second decode.
+	// with a different IP. Keep only matching stations between reads. A
+	// MAC search or a single controller never decodes the clients twice.
+	var candidates associationCandidates
 	var window sampleWindow
 	replay := false
 	dims := []evidence.Dimension{clients}
@@ -52,7 +53,7 @@ func (r *Reader) associations(ctx context.Context, q Query) (Page[Client], error
 			return Page[Client]{}, err
 		}
 		p.record(s, dims)
-		if !s.snapshot.Clients.Status.Complete() {
+		if !s.observedClients() {
 			continue
 		}
 		window.add(s.refs[clients].ObservedAt)
@@ -64,7 +65,7 @@ func (r *Reader) associations(ctx context.Context, q Query) (Page[Client], error
 			replay = replay || i > 0 && known != len(matches)
 		}
 		if !replay && len(matches) > 0 {
-			if err := s.appendAssociations(ctx, &p, matches); err != nil {
+			if err := candidates.add(ctx, s, matches); err != nil {
 				return Page[Client]{}, err
 			}
 		}
@@ -73,30 +74,36 @@ func (r *Reader) associations(ctx context.Context, q Query) (Page[Client], error
 		p.gap("observation_time_mismatch")
 	}
 	if replay {
-		if err := r.replayAssociations(ctx, &p, keys, matches); err != nil {
+		candidates, err = r.replayAssociations(ctx, q.CollectionID, keys, matches)
+		if err != nil {
 			return Page[Client]{}, err
 		}
+	}
+	// Address expansion has already selected every implicated MAC.
+	if err := r.pageClients(ctx, &p, &candidates, Query{}); err != nil {
+		return Page[Client]{}, err
 	}
 	if p.Total > 1 {
 		p.gap("ambiguous_association")
 	}
+	p.Unique = new(p.Total == 1 && len(p.Gaps) == 0)
 	return p, ctx.Err()
 }
 
 // Later claims can change both the total and the order before the page
-// offset. Rebuild the page once, retaining the original coverage records.
-func (r *Reader) replayAssociations(ctx context.Context, p *Page[Client], keys []string, matches map[wireless.MAC]bool) error {
-	p.Rows, p.Total, p.NextOffset = p.Rows[:0], 0, 0
+// offset. Rebuild the candidates once, retaining the original coverage records.
+func (r *Reader) replayAssociations(ctx context.Context, id string, keys []string, matches map[wireless.MAC]bool) (associationCandidates, error) {
+	var candidates associationCandidates
 	for _, key := range keys {
-		s, err := r.load(ctx, p.Scope.CollectionID, key, []evidence.Dimension{clients}, collected)
+		s, err := r.load(ctx, id, key, []evidence.Dimension{clients}, collected)
 		if err != nil {
-			return err
+			return associationCandidates{}, err
 		}
-		if err := s.appendAssociations(ctx, p, matches); err != nil {
-			return err
+		if err := candidates.add(ctx, s, matches); err != nil {
+			return associationCandidates{}, err
 		}
 	}
-	return nil
+	return candidates, nil
 }
 
 func (s *sweep) matchAddress(ctx context.Context, target wireless.Query, matches map[wireless.MAC]bool) error {
@@ -112,25 +119,9 @@ func (s *sweep) matchAddress(ctx context.Context, target wireless.Query, matches
 	return nil
 }
 
-func (s *sweep) appendAssociations(ctx context.Context, p *Page[Client], matches map[wireless.MAC]bool) error {
-	if !s.snapshot.Clients.Status.Complete() {
-		return nil
-	}
-	for i := range s.snapshot.Clients.Facts {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		c := &s.snapshot.Clients.Facts[i]
-		if matches[c.MAC] && p.take() {
-			p.Rows = append(p.Rows, client(s, c, APKey(s.key, c.APName)))
-		}
-	}
-	return nil
-}
-
 // Diagnose refuses to select one of multiple associations, even when pagination
 // would otherwise hide a competing observation. Only the winning controller
-// needs the extra tables.
+// needs the remaining diagnostic tables.
 func (r *Reader) Diagnose(ctx context.Context, q Query) (Page[Diagnosis], error) {
 	if err := ValidateQuery("client.diagnose", q); err != nil {
 		return Page[Diagnosis]{}, err
@@ -146,10 +137,13 @@ func (r *Reader) diagnose(ctx context.Context, q Query) (Page[Diagnosis], error)
 		return Page[Diagnosis]{}, err
 	}
 	p := Page[Diagnosis]{Scope: a.Scope, Offset: a.Offset, Limit: a.Limit, Total: a.Total, NextOffset: a.NextOffset,
-		Observations: a.Observations, Gaps: a.Gaps, Rows: []Diagnosis{}}
+		Observations: a.Observations, Rows: []Diagnosis{}, Gaps: []string{}}
+	for _, gap := range a.Gaps {
+		p.gap(gap)
+	}
 	for _, c := range a.Rows {
 		p.Rows = append(p.Rows, Diagnosis{
-			Association: c, Findings: []Symptom{}, EvidenceRefs: c.EvidenceRefs,
+			Association: c, Findings: []Symptom{}, EvidenceRefs: slices.Clone(c.EvidenceRefs),
 			SessionStatus: string(wireless.SessionUnverified), MissingEvidence: slices.Clone(a.Gaps),
 		})
 	}
@@ -166,13 +160,13 @@ func (r *Reader) diagnose(ctx context.Context, q Query) (Page[Diagnosis], error)
 	if err != nil {
 		return Page[Diagnosis]{}, err
 	}
-	if !s.verified(clients) || !slices.Contains(row.EvidenceRefs, s.refs[clients].ID) {
+	if !s.verified(clients) || len(row.EvidenceRefs) == 0 || row.EvidenceRefs[0] != s.refs[clients].ID {
 		p.gap("association_unconfirmed")
 		row.MissingEvidence = slices.Clone(p.Gaps)
 		return p, ctx.Err()
 	}
 	for _, d := range dims {
-		if d != clients {
+		if !slices.Contains(row.EvidenceRefs, s.refs[d].ID) {
 			p.Observations = append(p.Observations, s.refs[d])
 		}
 	}

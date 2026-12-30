@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,8 +21,8 @@ func (a *app) roamCommand() *cobra.Command {
 	var since time.Duration
 	var top int
 	cmd := &cobra.Command{
-		Use: "roam [MAC|IP|账号]", Short: shortRoam, Args: cobra.MaximumNArgs(1),
-		Example: "  wireless roam                     # 全网乒乓与粘滞 Top N\n  wireless roam 0200-5e10-0001 --since 2h\n  wireless roam 0200-5e10-0001 --live   # 读取 AC 自身的漫游记录",
+		Use: roamUse, Short: shortRoam, Args: cobra.MaximumNArgs(1),
+		Example: roamExamples,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a.trackWindow = cmd.Flags().Changed("since")
 			dims := wireless.RadioDimensions()
@@ -68,12 +69,16 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 	}
 	bouncing := slices.DeleteFunc(slices.Clone(tracks), func(t roam.Track) bool { return t.PingPong == nil })
 	var sticky []stickyRow
+	tunnels := ix.Tunnels()
 	for _, s := range ix.Snapshots() {
 		if err := cmd.Context().Err(); err != nil {
 			return err
 		}
 		nearby := cfg.Models.Roaming.Neighbourhood(s)
 		for _, v := range ix.ClientLinks(s) {
+			if tunnels.ClientReplica(v.Client) {
+				continue
+			}
 			if st := nearby.Sticky(&v); st.Suspected {
 				sticky = append(sticky, stickyRow{Controller: v.Controller, MAC: v.Client.MAC, AP: v.Client.APName, RSSI: v.Client.RSSI, Sticky: st})
 			}
@@ -89,10 +94,26 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 		}
 		return a.emitJSON(map[string]any{"ping_pong": bouncing, "sticky": sticky, "history": tracks != nil})
 	}
+	return a.renderRoamFleet(tracks, bouncing, sticky, since, top)
+}
+
+func (a *app) renderRoamFleet(tracks, bouncing []roam.Track, sticky []stickyRow, since time.Duration, top int) error {
+	var gaps, sparse int
 	if tracks == nil {
 		a.printf(msgNoHistory)
 	} else {
 		a.printf(msgRoamPingPong, len(bouncing), len(tracks), durationCell(since))
+		for _, tr := range tracks {
+			if tr.HasGaps {
+				gaps++
+			}
+			if tr.Insufficient {
+				sparse++
+			}
+		}
+		if gaps+sparse > 0 {
+			a.printf(msgRoamFleetHistory, gaps, sparse)
+		}
 		t := newTable(headPingPong...)
 		for _, tr := range bouncing[:min(top, len(bouncing))] {
 			pp := tr.PingPong
@@ -109,7 +130,20 @@ func (a *app) roamFleet(cmd *cobra.Command, ix *wireless.Index, since time.Durat
 	for _, s := range sticky[:min(top, len(sticky))] {
 		t.add(macCell(s.MAC), s.Controller.Label(), s.AP, fmt.Sprint(s.RSSI), s.Sticky.Confidence.Word(), reasonsText(s.Sticky.Reasons))
 	}
-	return t.render(a.env.Stdout)
+	if err := t.render(a.env.Stdout); err != nil {
+		return err
+	}
+	switch {
+	case len(bouncing) > 0:
+		a.printf(msgRoamBounceNext)
+	case len(sticky) > 0:
+		a.printf(msgRoamStickyNext)
+	case gaps+sparse > 0 || len(tracks) == 0:
+		a.printf(msgRoamNextEvidence)
+	default:
+		a.printf(msgRoamFleetNext)
+	}
+	return nil
 }
 
 func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Query, since time.Duration) error {
@@ -144,28 +178,75 @@ func (a *app) roamStation(cmd *cobra.Command, ix *wireless.Index, q wireless.Que
 		}
 		return status
 	}
-	if len(tracks) == 0 {
+	return a.renderRoamStation(q, tracks, status)
+}
+
+func (a *app) renderRoamStation(q wireless.Query, tracks []roam.Track, status error) error {
+	if len(tracks) == 0 && status == nil {
+		a.printf(msgRoamEmpty)
+	} else if len(tracks) == 0 {
 		a.printf(msgNoTrack, q.String())
-		return status
+	}
+	if errors.Is(status, errIncomplete) {
+		a.printf(msgRoamNoProof)
+	}
+	if a.fresh != nil {
+		for _, proof := range a.fresh.Roaming {
+			a.printf(msgRoamCoverage, proof.Controller, firstNonEmpty(historyReasons[proof.Status], proof.Status), proof.Records)
+		}
 	}
 	for _, tr := range tracks {
-		a.printf(msgTrackTitle, tr.MAC.H3C(), tr.Sightings, durationCell(tr.Span), len(tr.Events))
-		if pp := tr.PingPong; pp != nil {
-			a.printf(msgTrackPingPong, strings.Join(pp.APs, "↔"), pp.Bounces, durationCell(pp.Fastest))
-		}
-		if tr.Insufficient {
-			a.printf(msgTrackSparse)
-		}
-		t := newTable(headTimeline...)
-		for _, e := range tr.Events {
-			t.add(timeCell(e.At), eventWords[e.Kind], e.From.Host+"/"+e.From.AP, e.To.Host+"/"+e.To.AP,
-				fmt.Sprintf("%s→%s", intCell(e.From.Channel), intCell(e.To.Channel)), fmt.Sprintf("%s→%s", intCell(e.From.RSSI), intCell(e.To.RSSI)))
-		}
-		if err := t.render(a.env.Stdout); err != nil {
+		if err := a.renderRoamTrack(tr); err != nil {
 			return err
 		}
 	}
+	if len(tracks) == 0 || errors.Is(status, errIncomplete) {
+		a.printf(msgRoamCheck)
+	}
 	return status
+}
+
+func (a *app) renderRoamTrack(tr roam.Track) error {
+	moves := map[roam.EventKind]int{}
+	t := newTable(headTimeline...)
+	for _, e := range tr.Events {
+		moves[e.Kind]++
+		t.add(timeCell(e.At), eventWords[e.Kind], e.From.Host+"/"+e.From.AP, e.To.Host+"/"+e.To.AP,
+			fmt.Sprintf("%s→%s", intCell(e.From.Channel), intCell(e.To.Channel)), fmt.Sprintf("%s→%s", intCell(e.From.RSSI), intCell(e.To.RSSI)))
+	}
+	a.printf(msgTrackTitle, tr.MAC.H3C(), tr.Sightings, durationCell(tr.Span), len(tr.Events))
+	a.printf(msgRoamStation, moves[roam.EventRoam], moves[roam.EventInterAC], moves[roam.EventReassoc])
+	if tr.ReportedBy != "" {
+		a.printf(msgRoamReported, tr.ReportedBy)
+	} else {
+		a.printf(msgRoamLocal)
+	}
+	if pp := tr.PingPong; pp != nil {
+		a.printf(msgTrackPingPong, strings.Join(pp.APs, "↔"), pp.Bounces, durationCell(pp.Fastest))
+	}
+	if tr.HasGaps {
+		a.printf(msgRoamGap)
+	}
+	if tr.Insufficient {
+		a.printf(msgRoamSparse)
+	}
+	if moves[roam.EventInterAC] > 0 {
+		a.printf(msgRoamRoles)
+	}
+	if len(tr.Events) == 0 {
+		a.printf(msgRoamNoMoves)
+	} else if err := t.render(a.env.Stdout); err != nil {
+		return err
+	}
+	switch {
+	case tr.HasGaps || tr.Insufficient || len(tr.Events) == 0:
+		a.printf(msgRoamNextEvidence)
+	case tr.PingPong != nil:
+		a.printf(msgRoamBounceNext)
+	default:
+		a.printf(msgRoamNext)
+	}
+	return nil
 }
 
 func (a *app) stationTracks(ctx context.Context, targets []wireless.Target, since time.Duration) []roam.Track {

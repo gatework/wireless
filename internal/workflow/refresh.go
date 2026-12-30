@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gatework/netops/v2/batch"
@@ -132,14 +133,17 @@ type RoamEvidence struct {
 // DimensionEvidence separates publication, the last attempt and the observation
 // it can support. Fallback identifies a historical reference only.
 type DimensionEvidence struct {
-	Dimension    evidence.Dimension `json:"dimension"`
-	AttemptID    string             `json:"attempt_id"`
-	AttemptAt    time.Time          `json:"attempt_at"`
-	Status       evidence.Status    `json:"status"`
-	Source       cache.Source       `json:"source"`
-	CollectionID string             `json:"collection_id,omitempty"`
-	ObservedAt   time.Time          `json:"observed_at,omitzero"`
-	Fallback     bool               `json:"fallback"`
+	Dimension evidence.Dimension `json:"dimension"`
+	AttemptID string             `json:"attempt_id"`
+	AttemptAt time.Time          `json:"attempt_at"`
+	Status    evidence.Status    `json:"status"`
+	Source    cache.Source       `json:"source"`
+	// ObservedSource belongs to CollectionID. Source describes AttemptID,
+	// which may refer to an older sample published later.
+	ObservedSource cache.Source `json:"-"`
+	CollectionID   string       `json:"collection_id,omitempty"`
+	ObservedAt     time.Time    `json:"observed_at,omitzero"`
+	Fallback       bool         `json:"fallback"`
 }
 
 // ControllerFreshness is the freshness of one controller.
@@ -180,38 +184,54 @@ func decodedTables(ctx context.Context, v Vendor, c capture.Capture, dims []evid
 	return valid, ctx.Err()
 }
 
+type freshObserver struct {
+	vendor    Vendor
+	sightings Sightings
+	dims      []evidence.Dimension
+
+	// Live reads deliver the exact capture passed to the hook. Only retain
+	// its summary until export. NetOps may stream the next group meanwhile.
+	mu   sync.Mutex
+	live map[string]map[evidence.Dimension]DimensionSummary
+}
+
 // Validate only newly answered commands. Other requested tables may be
 // reused from cache. Report decode failures before NetOps records success
 // so repeated automatic queries respect the controller's retry backoff.
-func observeFresh(v Vendor, sightings Sightings, dims []evidence.Dimension) func(context.Context, device.Device, capture.Capture) error {
-	return func(ctx context.Context, d device.Device, fresh capture.Capture) error {
-		snap, err := v.DecodeContext(ctx, fresh)
-		if err != nil {
-			return err
-		}
-		err = recordSightings(ctx, d, snap, sightings)
-		for _, dim := range dims {
-			status, _, _ := snap.Observed(dim)
-			if status.Complete() {
-				continue
-			}
-			for _, cmd := range ops.Commands(v, d, []evidence.Dimension{dim}) {
-				if _, answered := fresh.Answer(cmd); answered {
-					return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
-				}
-			}
-		}
+func (o *freshObserver) observe(ctx context.Context, d device.Device, fresh capture.Capture) error {
+	snap, err := o.vendor.DecodeContext(ctx, fresh)
+	if err != nil {
 		return err
 	}
+	if o.live != nil {
+		decoded := summarize(snap, o.dims)
+		o.mu.Lock()
+		o.live[d.ID] = decoded
+		o.mu.Unlock()
+	}
+	err = recordSightings(ctx, d, snap, o.sightings)
+	for _, dim := range o.dims {
+		status, _, _ := snap.Observed(dim)
+		if status.Complete() {
+			continue
+		}
+		for _, cmd := range ops.Commands(o.vendor, d, []evidence.Dimension{dim}) {
+			if _, answered := fresh.Answer(cmd); answered {
+				return errors.Join(err, failure.New(failure.CodeIncomplete, string(dim)))
+			}
+		}
+	}
+	return err
 }
 
 // Refresh returns the evidence and receipts selected by NetOps for this query.
 func Refresh(ctx context.Context, r RefreshRequest) ([]capture.Capture, Freshness, error) {
 	dims := dimensions(r.Dimensions)
+	observer := freshObserver{vendor: r.Vendor, sightings: r.Sightings, dims: dims}
 	req := ops.RefreshRequest{
 		Devices: r.Targets, Dimensions: dims, Probes: r.Vendor,
 		Dialer: r.Dialer, Snapshots: r.Cache, Policy: r.Policy.Cache(), RequireIdentity: r.Policy.Mode == ModeLive,
-		Workers: r.Workers, Timeout: r.Policy.Timeout, Events: r.Events, Now: r.Now, OnCapture: observeFresh(r.Vendor, r.Sightings, dims),
+		Workers: r.Workers, Timeout: r.Policy.Timeout, Events: r.Events, Now: r.Now, OnCapture: observer.observe,
 	}
 	// Without a dialer we can only report the available evidence, including
 	// usable rows from a partial table.
@@ -341,4 +361,56 @@ func (f *Freshness) IncludeMissing(ix *wireless.Index) *wireless.Index {
 		return ix
 	}
 	return wireless.NewIndex(snaps...)
+}
+
+// TunnelSources identifies original observations independently of later
+// attempts at other dimensions. A nearby cache timestamp cannot prove that
+// two commands came from the same request.
+func (f *Freshness) TunnelSources() map[string]wireless.TunnelSource {
+	result := make(map[string]wireless.TunnelSource, len(f.Controllers))
+	for _, row := range f.Controllers {
+		result[row.Host] = wireless.TunnelSource{
+			APs:     row.batchFor(wireless.DimensionAccessPoints),
+			Clients: row.batchFor(wireless.DimensionClients),
+		}
+	}
+	return result
+}
+
+func (row *ControllerFreshness) batchFor(dim evidence.Dimension) string {
+	var id string
+	for _, d := range row.Evidence {
+		if d.Dimension != dim {
+			continue
+		}
+		if id != "" || !d.collectedObservation() {
+			return ""
+		}
+		id = "collection/" + d.CollectionID
+	}
+	if len(row.Evidence) > 0 || row.Receipt == nil {
+		return id
+	}
+	for _, d := range row.Receipt.Dimensions {
+		if d.Dimension != dim {
+			continue
+		}
+		if id != "" || !d.Status.Complete() || d.Source != cache.SourceCollected || d.HasFallback() || d.Identity == cache.IdentityMismatch {
+			return ""
+		}
+		id = "live"
+	}
+	return id
+}
+
+// A late live attempt cannot vouch for an independently reused answer.
+// A receipt without a separate source can attest only its own observation.
+func (d *DimensionEvidence) collectedObservation() bool {
+	if d.Fallback || !d.Status.Complete() || d.Source != cache.SourceCollected || d.CollectionID == "" {
+		return false
+	}
+	if d.ObservedSource == "" {
+		return d.AttemptID == d.CollectionID
+	}
+	return d.ObservedSource == cache.SourceCollected
 }

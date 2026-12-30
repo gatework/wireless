@@ -17,7 +17,12 @@ const (
 终端查询默认读取本地证据。需要当前数据时，添加 --live 刷新本次查询，或先运行 wireless collect --select id=ac1。
 cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
 变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`
-	rootExamples = `  wireless find alice --environment lab
+	rootExamples = `  wireless summary --environment lab
+  wireless health --environment lab
+  wireless health --focus ap --detail --environment lab
+  wireless client 192.0.2.10 --symptom slow --environment lab
+  wireless inspect assessment list --environment lab
+  wireless find alice --environment lab
   wireless find alice --environment lab --live
   wireless cache import ./captures --environment lab
   wireless snapshot list --environment lab
@@ -31,8 +36,8 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	shortAP           = "AP 列表或详情：状态、射频、BSS 与终端"
 	shortAuth         = "认证会话查询与统计（802.1X / MAC）"
 	shortConflicts    = "IP 冲突历史（按 IP 聚合）"
-	shortSummary      = "控制器概览与 SSID 分布"
-	shortHealth       = "全局巡检：AP、射频、覆盖、License、安全与地址"
+	shortSummary      = "值班概览，查看在线 AP、终端关联、主备归并与 SSID 分布"
+	shortHealth       = "值班巡检，区分处置优先级、待核实项与证据缺口"
 	shortKick         = "为终端所在的控制器生成踢下线计划"
 	shortRF           = "射频体检：信道规划、忙碌/噪声射频、AP 终端质量与漫游策略问题"
 	shortRoam         = "漫游分析：全网乒乓与粘滞，或单终端漫游时间线"
@@ -50,7 +55,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagSnapshot   = "回放所选环境的运行快照 ID，可用 snapshot list 查看"
 	flagJSON       = "以 JSON 输出"
 	flagLive       = "忽略缓存有效期，实时刷新所需数据"
-	flagVerbose    = "在终端诊断面板中显示正常项"
+	flagVerbose    = "终端诊断显示正常项，射频巡查展开信道分布和功率，inspect 列表显示完整键"
 	flagOffline    = "只用本地缓存，绝不连接设备"
 	flagCache      = "旧版目录选项，使用 netops settings paths --module wireless 查看缓存和轨迹"
 	flagController = "选择控制器，可重复，如 id=ac1、site=hq 或 192.0.2.0/24"
@@ -80,29 +85,25 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	msgCollectionPlan      = "采集维度 %s，并发 %d，复用时限 %s\n"
 	msgRetryBatch          = "配置补采批次 %s（%d 台）\n"
 	msgPublishedBatch      = "采集批次 %s\n"
-
-	flagDetail = "在文本报告中逐条列出发现，默认按规则汇总"
-	flagFailOn = "发现达到该级别（info/low/medium/high/critical）时退出码为 3"
 )
 
 // Table headers.
 var (
 	headFindClients    = []string{"控制器", "AP", "射频/信道", "SSID", "VLAN", "IPv4", "MAC", "账号", "入网", "RSSI", "在线"}
 	headSessions       = []string{"控制器", "类型", "MAC", "账号", "域", "方式", "IPv4", "AP", "SSID", "授权VLAN", "在线"}
-	headAPs            = []string{"控制器", "AP", "状态", "型号", "IP", "MAC", "终端", "在线", "版本"}
+	headAPs            = []string{"控制器", "AP", "状态", "隧道角色", "型号", "IP", "MAC", "终端", "在线", "版本"}
 	headConflicts      = []string{"控制器", "IP", "次数", "最近", "涉及 MAC"}
-	headConflictGroups = []string{"控制器", "IP", "次数", "最近", "模式", "MAC", "判断"}
+	headConflictGroups = []string{"控制器", "IP", "次数", "最近", "模式", "同 AC 占用", "MAC", "判断"}
 	headBlocked        = []string{"控制器", "MAC", "来源", "说明"}
 	headRadios         = []string{"射频", "状态", "类型", "信道", "带宽", "功率", "利用率", "噪声", "BSSID"}
 	headBSS            = []string{"射频", "BSSID", "SSID", "模板", "VLAN", "AKM", "用户认证"}
 	headAPClients      = []string{"MAC", "IPv4", "账号", "SSID", "射频", "RSSI", "速率 Rx/Tx", "入网", "在线"}
 	headSummary        = []string{"控制器", "版本", "AP 在线/总", "License 余/总", "终端", "802.1X", "MAC", "冲突(7天)", "完整性"}
 	headSSID           = []string{"SSID", "终端", "2.4G", "5G", "6G", "入网方式", "RSSI 样本", "平均RSSI", "弱信号"}
-	headHealth         = []string{"级别", "规则", "对象", "实际", "说明"}
-	headHealthSummary  = []string{"级别", "规则", "数量", "控制器", "示例"}
 	headCollect        = []string{"控制器", "状态", "耗时", "维度", "错误"}
 	headStats          = []string{"维度", "取值", "会话数"}
-	headChannels       = []string{"控制器", "AP 组", "频段", "射频", "信道:数量", "忙碌", "高噪声", "功率"}
+	headChannelDetail  = []string{"信道:数量", "功率"}
+	headChannels       = []string{"控制器", "AP 组", "频段", "射频", "最多同频", "忙碌/有效", "噪声高/有效"}
 	headAPQuality      = []string{"控制器", "AP", "终端", "2.4G/5G/6G", "均分", "P10", "中差", "主因"}
 	headPolicy         = []string{"控制器", "AP", "射频", "问题"}
 	headPingPong       = []string{"MAC", "控制器", "往返 AP", "次数", "最快", "同频", "边界信号"}
@@ -137,14 +138,12 @@ const (
 	msgNetwork           = "网络    SSID %s  VLAN %s  IPv4 %s  IPv6 %s  账号 %s\n"
 	msgAccess            = "入网    %s"
 	msgSession           = "认证    %s 会话：账号 %s  域 %s  方式 %s  初始VLAN %s → 授权VLAN %s  上线 %s（%s）\n"
-	msgNoSession         = "认证    无认证会话\n"
 	msgChain             = "链路    模板 %s  域 %s  方案 %s  服务器 %s%s\n"
 	msgPortal            = "  Portal %s"
 	msgLink              = "信号    RSSI %s%s  噪声 %s  信道利用率 %s  模式 %s %s  速率 Rx/Tx %.1f/%.1f Mbps  吞吐 %.1f/%.1f Kbps\n"
 	msgDBm               = " ≈ %d dBm"
 	msgOnline            = "在线    %s  漫游 %s  休眠计数 %d\n"
 	msgDiagnosis         = "诊断（%s）\n"
-	msgVerdict           = "结论    %s\n"
 	msgPlanTitle         = "执行计划（%d 条）\n"
 	msgResolveNone       = "%q 没有对应的终端%s\n"
 	msgResolveMany       = "%q 对应 %d 个 MAC：%s；确认全部处理请加 --all，或改用完整 MAC\n"
@@ -155,15 +154,20 @@ const (
 	msgPartialBlock      = "已列入 %d 台，确认缺失 %d 台，未知 %d 台"
 	msgListFailed        = "读取 %s 失败：%v\n"
 	msgLookupHint        = "可输入：IP、网段（192.0.2.0/24）、完整或部分 MAC（d5c7、aa32*、*d5c7，任意分隔符/全角均可）、账号、AP 名\n"
-	msgRFChannels        = "信道规划（按 AP 组）\n"
-	msgRFQuality         = "\n终端质量最差的 AP（按 P10 升序，前 %d）\n"
+	msgRFTotals          = "射频巡查  繁忙 %s（≥%d%%）  高噪声 %s（>%d dBm）  有信道记录 %d\n"
+	msgRFLoad            = "全频段入榜 AP %d  中差质量 %s  策略问题 %d 条\n"
+	msgRFCheck           = "最先核对  %s  AP %s，P10 %d，中差 %d/%d。%s\n"
+	msgRFUnknown         = "另有 %d 条信道记录缺少明确的运行状态，未计入信道规划。\n"
+	msgRFClock           = "观测时间未知或相隔超过 30 分钟，已跳过 %d 台 AC 的终端质量排名和 %d 台 AC 的射频策略比对。\n"
+	msgRFHint            = "样本分母只含有效测量。横线表示缺测，排名不覆盖样本不足的 AP。\n"
+	msgRFChannels        = "信道规划（同频数量不代表干扰，--verbose 查看分布和功率）\n"
+	msgRFQuality         = "\n全频段 AP 质量（按 P10 升序，至少 3 个有效样本，前 %d）\n"
 	msgRFPolicy          = "\n射频策略问题（%d）\n"
 	msgRoamPingPong      = "乒乓漫游：%d / %d 个终端（近 %s）\n"
 	msgRoamSticky        = "疑似粘滞终端（%d）\n"
 	msgNoTrack           = "当前数据中没有 %q 的漫游轨迹。可回放含该终端漫游记录的快照，或用实时查询读取控制器记录。\n"
 	msgTrackTitle        = "== %s：%d 次采样，跨度 %s，事件 %d ==\n"
 	msgTrackPingPong     = "乒乓漫游：%s 往返 %d 次，最快 %s\n"
-	msgTrackSparse       = "采样间隔过大，可能漏掉乒乓；缩短 watch 间隔\n"
 	msgWatchRun          = "watch %s 第 %d 轮 %s，%s，耗时 %s\n"
 	msgHistoryFailed     = "watch %s 作业历史写入失败，请检查存储及权限。\n"
 	msgEventUndelivered  = "事件未送达：%v\n"
@@ -172,14 +176,17 @@ const (
 	msgFactors           = "评分    %s\n"
 	msgFinding           = "  [%s] %-4s %s\n"
 	msgAPTitle           = "== AP %s @ %s ==\n"
-	msgAPInfo            = "状态 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %s\n"
+	msgAPInfo            = "状态 %s  隧道角色 %s  型号 %s  序列号 %s  IP %s  MAC %s  组 %s\n版本 %s  在线 %s  系统运行 %s  重启原因 %s  供电 %s  Echo 丢失 %s\n"
 	msgAPConflict        = "AP 或射频标识冲突，无法确认 BSS 与终端归属。\n"
 	msgAPClientsTitle    = "终端（%d，按 RSSI 升序）\n"
 	msgStatsTitle        = "统计\n"
+	msgSummaryFleet      = "范围  已观测 %d/%d 台 AC  %d 个 SSID\n"
+	msgSummaryAP         = "归并后 AP %d  运行 %d  Idle %d  状态未知 %d  已知状态在线率 %s\n"
+	msgSummaryMAC        = "终端关联 %d  不同 MAC %d  多关联 MAC %d  无有效 MAC %d\n"
+	msgTunnels           = "控制器上报  AP 原始 %d  运行 %d  终端原始 %d\n已合并  备隧道 %d  空闲注册 %d  终端副本 %d  未配对备隧道 %d\n"
+	msgCountingHint      = "已保留未核实的关联，MAC 数不能直接代表人数。\n"
+	msgControllerRows    = "\n各控制器原始口径，缺证时计数只涵盖已取得的记录\n"
 	msgSSIDTitle         = "\nSSID 分布\n"
-	msgHealthDetailHint  = "\n运行 wireless health --detail 查看逐条明细，可加 --select 限定控制器。\n"
-	msgHealthNone        = "可评估范围内未发现问题（%d 条规则运行，%d 条证据不完整）\n"
-	msgHealthSkipped     = "\n证据不完整的规则：%s\n"
 )
 
 // outcomeWords name execution results.
@@ -234,7 +241,6 @@ const defaultLimit = 50
 const (
 	verdictQuality   = "质量 %s(%d)"
 	verdictUnscored  = "质量 未知（无信号数据）"
-	verdictCause     = "主因 %s"
 	verdictSticky    = "疑似粘滞(%s)"
 	verdictPingPong  = "乒乓漫游"
 	verdictSeparator = "｜"
@@ -322,6 +328,7 @@ const (
 
 var headTrend = []string{"分组", "峰值", "P95", "弱覆盖", "弱覆盖变化", "质量P10", "忙碌", "拥塞", "漫游率", "本期缺测"}
 var trendWords = map[string]string{
+	"client_time_regression":    "同一控制器的终端采样时间逆序，停止跨段推断",
 	"observation_time_mismatch": "AP 与终端采样相差超过 30 分钟",
 	"no_client_samples":         "缺终端采样", "no_ap_samples": "缺 AP 采样", "no_samples": "无采样", "no_rssi": "缺 RSSI",
 	"no_radio_measurements": "缺射频测量", "no_paired_load": "缺同期负载", "insufficient_track": "轨迹不足",
@@ -334,6 +341,7 @@ const (
 	exampleTimeline      = "  wireless timeline 0200-5e10-0001 --since 24h --json\n  wireless timeline 0200-5e10-0001 --since 30m --include-absent"
 	flagTimelineSince    = "从现在向前回看的时长，如 1h、24h"
 	flagTimelineAbsent   = "列出各 AC 完整关联表未见该 MAC 的采样，单台未见不能证明全域掉线"
+	msgTimelineReplica   = "同批备侧关联副本，不计入漫游"
 	msgTimelineAbsent    = "仅此 AC 的完整关联表未见，请核对同批其他 AC"
 	errTimelineSource    = "终端时间线仅读取采集历史，不能使用 --live 或 --snapshot"
 	msgTimelineEmpty     = "所选时段与控制器中没有该 MAC 的观测记录。\n"
@@ -355,6 +363,6 @@ var impactWords = map[string]string{
 }
 
 const shortInspect = "离线查询授权范围内的固定批次、终端诊断与风险复验"
-const inspectExamples = "  wireless inspect controller list --environment lab --json\n  wireless inspect client diagnose --collection-id ID --target 192.0.2.10 --json\n  wireless inspect risk compare --before W1 --after W2 --json"
+const inspectExamples = "  wireless inspect ap list\n  wireless inspect controller list --environment lab\n  wireless inspect client diagnose --collection-id ID --target 192.0.2.10 --json\n  wireless inspect risk compare --before W1 --after W2 --json"
 
-var inspectGroups = map[string]string{"config": "配置发现", "service": "服务模板与广播核对", "controller": "控制器与观测批次", "ap": "无线接入点", "radio": "射频指标", "bss": "无线服务", "client": "终端与接入诊断", "auth": "认证会话", "assessment": "已保存的巡检", "risk": "风险明细与复验"}
+var inspectGroups = map[string]string{"collection": "查找可用采集批次", "config": "配置发现", "service": "服务模板与广播核对", "controller": "控制器与观测批次", "ap": "无线接入点", "radio": "射频指标", "bss": "无线服务", "client": "终端与接入诊断", "auth": "认证会话", "assessment": "已保存的巡检", "risk": "风险明细与复验"}

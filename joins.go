@@ -10,13 +10,17 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 )
 
-// snapshotJoins stores row numbers rather than copies of the potentially
-// large conflict history. Both inverted lists retain the capture order.
+// Each join belongs to exactly one snapshot. The conflict indexes store
+// row numbers in capture order instead of copying potentially large facts.
 type snapshotJoins struct {
-	byMAC     map[MAC][]int
-	byIP      map[netip.Addr][]int
-	bss       map[MAC]*BSS
-	templates map[string]string
+	serving    *ServingRadios
+	stations   map[MAC]stationRows
+	duplicates map[MAC][]*Client
+	blocked    map[MAC][]BlockedMAC
+	byMAC      map[MAC][]int
+	byIP       map[netip.Addr][]int
+	bss        map[MAC]*BSS
+	templates  map[string]string
 }
 
 func buildJoins(s *Snapshot) snapshotJoins {
@@ -68,7 +72,7 @@ func buildJoins(s *Snapshot) snapshotJoins {
 // A template can refine partial client telemetry, but must not change the
 // authenticator of an observed association. A non-empty BSSID takes precedence
 // over SSID matching whenever the BSS table was requested.
-func (j snapshotJoins) admission(s *Snapshot, v *ClientView) {
+func (j *snapshotJoins) admission(s *Snapshot, v *ClientView) {
 	if s.Configuration.Status == evidence.StatusNotRequested {
 		return
 	}
@@ -129,7 +133,7 @@ func compatibleAccess(t ServiceTemplate, akm, auth string) bool {
 		observed == AccessOpen && configured == AccessPortal
 }
 
-func (j snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
+func (j *snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
 	mac := j.byMAC[c.MAC]
 	var ip []int
 	if len(j.byIP) != 0 && c.IPv4Status() == AddressPresent {
@@ -161,6 +165,7 @@ func (j snapshotJoins) conflicts(rows []IPConflict, c *Client) []IPConflict {
 type association struct {
 	snapshot int
 	client   *Client
+	next     *association
 }
 
 // APDetail attaches each station and BSS only to the unique AP that
@@ -171,12 +176,17 @@ type APDetail struct {
 	Clients []ClientView `json:"clients"`
 }
 
-// FindAPs returns details for matching APs in inventory order. Each controller's
-// client and BSS tables are scanned at most once, even for a broad name search.
+// FindAPs returns details in inventory order. A mirrored AP contributes a
+// second detail only for distinct associations on its reporting controller
+// or a conflicting local identity. Neither clients nor BSSs change owners.
 func (ix *Index) FindAPs(q Query) []APDetail {
 	var out []APDetail
+	raw := ix.Physical()
+	// A radio identifier may be visible only on the backup. That query
+	// still needs its local associations, even if they are mirrored.
+	paired := make(map[*AccessPoint]bool)
 	for i, s := range ix.snapshots {
-		views := ix.matchAPs(i, q)
+		views := raw.matchAPs(i, q)
 		if len(views) == 0 {
 			continue
 		}
@@ -186,7 +196,9 @@ func (ix *Index) FindAPs(q Query) []APDetail {
 			detail := APDetail{APView: v}
 			if !v.APConflict {
 				selected[v.AP.Name] = len(out)
-				if v.Clients > 0 {
+				if primary := ix.tunnels.APPrimary(v.AP); primary != nil && q.matchesAP(primary) {
+					paired[v.AP] = true
+				} else if v.Clients > 0 {
 					detail.Clients = make([]ClientView, 0, v.Clients)
 				}
 			}
@@ -199,18 +211,21 @@ func (ix *Index) FindAPs(q Query) []APDetail {
 		}
 		for j := range s.Clients.Facts {
 			c := &s.Clients.Facts[j]
-			if n, ok := selected[c.APName]; ok {
+			if n, ok := selected[c.APName]; ok && !(paired[out[n].AP] && ix.tunnels.ClientReplica(c)) {
 				out[n].Clients = append(out[n].Clients, ix.clientView(i, c))
 			}
 		}
 	}
-	return out
+	return slices.DeleteFunc(out, func(d APDetail) bool {
+		return paired[d.AP] && len(d.Clients) == 0
+	})
 }
 
-// ClientsOn iterates stations of one controller without materializing
-// unrelated controllers' views.
+// ClientsOn iterates physical stations of the requested controller,
+// including rows suppressed in a fleet view.
 func (ix *Index) ClientsOn(host string) iter.Seq[ClientView] {
-	return ix.viewsOn(&host, ix.clientView)
+	raw := ix.Physical()
+	return raw.viewsOn(&host, raw.clientView)
 }
 
 // Associations iterates serving radio views on all controllers without
@@ -219,11 +234,12 @@ func (ix *Index) Associations() iter.Seq[ClientView] {
 	return ix.viewsOn(nil, ix.associationView)
 }
 
-// AssociationsOn iterates only the controller, station and serving radio
+// AssociationsOn iterates only the physical controller, station and serving radio
 // evidence (AP, APConflict, Radio and RadioLoad) for one controller.
 // Use ClientsOn for authentication, policy and conflict history.
 func (ix *Index) AssociationsOn(host string) iter.Seq[ClientView] {
-	return ix.viewsOn(&host, ix.associationView)
+	raw := ix.Physical()
+	return raw.viewsOn(&host, raw.associationView)
 }
 
 func (ix *Index) viewsOn(host *string, view func(int, *Client) ClientView) iter.Seq[ClientView] {
@@ -233,7 +249,8 @@ func (ix *Index) viewsOn(host *string, view func(int, *Client) ClientView) iter.
 				continue
 			}
 			for j := range s.Clients.Facts {
-				if !yield(view(i, &s.Clients.Facts[j])) {
+				c := &s.Clients.Facts[j]
+				if !ix.tunnels.ClientReplica(c) && !yield(view(i, c)) {
 					return
 				}
 			}
@@ -245,26 +262,36 @@ func (ix *Index) viewsOn(host *string, view func(int, *Client) ClientView) iter.
 // in snapshot order. A shared address does not establish a shared routing domain.
 func (ix *Index) IPv4Owners(addr netip.Addr) iter.Seq2[Controller, *Client] {
 	return func(yield func(Controller, *Client) bool) {
-		for _, a := range ix.byIP[AssociationAddress(addr, 32)] {
-			if !yield(ix.snapshots[a.snapshot].Controller, a.client) {
+		ip := AssociationAddress(addr, 32)
+		if !ip.IsValid() {
+			return
+		}
+		for a := ix.byIP[ip.As4()]; a != nil; a = a.next {
+			if !ix.tunnels.ClientReplica(a.client) && !yield(ix.snapshots[a.snapshot].Controller, a.client) {
 				return
 			}
 		}
 	}
 }
 
-// A full MAC has no additional name or address interpretation. Consult
-// station and conflict indexes while still matching AP MACs and BSSIDs.
+// A full MAC directly indexes station and conflict records. AP inventory
+// can also match an exact name or serial, a hardware MAC or a BSSID.
 func (ix *Index) findMAC(q Query, r *Result) {
 	for i, s := range ix.snapshots {
-		k := stationKey{i, q.mac}
-		rows := ix.stations[k]
+		r.APs = append(r.APs, ix.matchAPs(i, q)...)
+		if q.mac.IsZero() {
+			continue // A literal inventory label, never a station identity.
+		}
+		j := &ix.joins[i]
+		rows := j.stations[q.mac]
 		var attached *AuthSession
 		if rows.client != nil {
 			v := ix.clientView(i, rows.client)
-			r.Clients = append(r.Clients, v)
+			if !ix.tunnels.ClientReplica(rows.client) {
+				r.Clients = append(r.Clients, v)
+			}
 			attached, _ = v.Session()
-			for _, c := range rows.duplicates {
+			for _, c := range j.duplicates[q.mac] {
 				r.Clients = append(r.Clients, ix.clientView(i, c))
 			}
 		}
@@ -273,11 +300,10 @@ func (ix *Index) findMAC(q Query, r *Result) {
 				r.Sessions = append(r.Sessions, SessionView{Controller: s.Controller, Session: a})
 			}
 		}
-		r.APs = append(r.APs, ix.matchAPs(i, q)...)
-		for _, j := range ix.joins[i].byMAC[q.mac] {
-			r.Conflicts = append(r.Conflicts, ConflictView{Controller: s.Controller, Conflict: s.Conflicts.Facts[j]})
+		for _, n := range j.byMAC[q.mac] {
+			r.Conflicts = append(r.Conflicts, ConflictView{Controller: s.Controller, Conflict: s.Conflicts.Facts[n]})
 		}
-		for _, b := range ix.blocked[k] {
+		for _, b := range j.blocked[q.mac] {
 			r.Blocked = append(r.Blocked, BlockedView{Controller: s.Controller, Entry: b})
 		}
 	}
@@ -391,6 +417,24 @@ func (v *ClientView) inferredAt(s *Snapshot, at time.Time) bool {
 	return v.Client.BSSID.IsZero() || s.BSS.Status == evidence.StatusNotRequested || SessionTimeVerified(s.BSS.ObservedAt, at)
 }
 
+// The table timestamp does not replace an individual session's receipt.
+// When present all three clocks must fit inside one comparison window.
+func (s *Snapshot) sessionVerified(a *AuthSession) bool {
+	table := s.Dot1X
+	if a.Kind == AuthMAC {
+		table = s.MAC
+	}
+	at := s.Clients.ObservedAt
+	if !s.Clients.Status.Complete() || !table.Status.Complete() || !SessionTimeVerified(at, table.ObservedAt) {
+		return false
+	}
+	return sessionRowAligned(at, table.ObservedAt, a.ObservedAt)
+}
+
+func sessionRowAligned(client, table, row time.Time) bool {
+	return row.IsZero() || SessionTimeVerified(client, row) && SessionTimeVerified(table, row)
+}
+
 func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 	a, status := v.Authorization()
 	kind, required := v.Access.Authenticator()
@@ -404,7 +448,7 @@ func (v *ClientView) sessionStatus(s *Snapshot) SessionStatus {
 		table = s.MAC
 	}
 	at, complete := s.associationEvidence(v.Client)
-	if a != nil && !a.ObservedAt.IsZero() && (!SessionTimeVerified(at, a.ObservedAt) || !SessionTimeVerified(table.ObservedAt, a.ObservedAt) || !v.inferredAt(s, a.ObservedAt)) {
+	if a != nil && !a.ObservedAt.IsZero() && (!sessionRowAligned(at, table.ObservedAt, a.ObservedAt) || !v.inferredAt(s, a.ObservedAt)) {
 		return SessionUnverified
 	}
 	if !kind.Valid() || !table.Status.Complete() || !complete || !SessionTimeVerified(at, table.ObservedAt) || !v.inferredAt(s, table.ObservedAt) {

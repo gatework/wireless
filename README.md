@@ -1,6 +1,10 @@
 # wireless
 
-[无线运维三轮审查与验收](docs/atomic-review.md) · [按控制器、AP、射频和终端查询](docs/mcp-readiness.md)
+[值班、用户报障与风险复验手册](docs/operations.md) · [无线运维三轮审查与验收](docs/atomic-review.md) · [按控制器、AP、射频和终端查询](docs/mcp-readiness.md)
+
+## 堆叠与双管理地址接入
+
+堆叠使用一个逻辑管理入口时登记一次。主备控制器各有管理 IP 时，两台都加入清单，同批采集 AP 和终端。用 `wireless summary --environment lab --offline --json` 查看 `result.tunnels` 的原始行数、归并数与未配对备隧道。逐机明细和处置保留两个来源。详见[主备识别、批次边界与验收](docs/tunnel-review.md)。
 
 ## Gatework 目录布局 v4
 
@@ -32,7 +36,13 @@
 
 ## AI 与对象查询
 
-用 `wireless inspect controller list --environment lab --json` 发现可见批次。按设备、AP、射频和终端逐层查询，再从巡检记录复验风险。18 项只读操作的字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
+直接运行 `wireless inspect ap list` 查看已采集的 AP。每次采集都有一个批次号。所选控制器的 AP 表来自同一可用批次时，独立 CLI 自动选用并显示观测时间。需要选择时，复制提示中的命令即可。用 `wireless inspect controller list` 查看每台控制器各张表的批次。查询只读本地历史。
+
+从清单选择 AP 后，直接运行 `wireless inspect ap get 10`，将 `10` 换成 AP 编号、IP 或表里的 AP 短键。编号重合时用 `--ac 198.51.100.1` 指定控制器管理 IP。详情页提供固定批次的射频、终端和广播查询命令。终端报障可以直接用 `wireless inspect client diagnose 192.0.2.10`。
+
+AI 按目标操作选批次。例如用 `wireless_collection_resolve` 传 `operation=ap.list`，取 `recommended=true` 的批次，再用 `wireless_ap_list` 传 `ap_id` 或 `ap_ip` 和 `inventory_only=true`。仅在 `unique=true` 时按返回的完整对象键继续核实。主备关系查 `wireless_ap_peers`，按规则和核实状态统计告警查 `wireless_risk_summary`。
+
+21 项检查默认显示中文文本，脚本请显式加 `--json`。字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
 
 [运行检查与配置发现方法论](docs/assurance-methodology.md)给出从授权范围、证据选择到开发与回归的完整工单。使用 `wireless inspect config aps`、`config services` 发现声明，使用 `ap check` 对账登记与运行清单，再用 `radio check` 和 `service check` 核对实测。先运行 `GOWORK=off make assurance` 即可在合成资料上复核差异和缺证处理。
 
@@ -103,7 +113,20 @@ wireless ap AP-1F-01 --weak 20             # AP 详情、射频、BSS 与弱信�
 wireless auth --method dot1x --vlan 3100-3199
 wireless conflicts --days 7              # 按模式归类：多 MAC 抢 IP / 两 MAC 互抢 / 偶发
 wireless summary                         # 控制器概览与 SSID 分布
-wireless health                          # 全局巡检（按规则汇总；--detail 明细；--fail-on high 用于监控）
+wireless health                          # 值班首屏，默认前 10 组，--limit 0 展开
+wireless health --focus ap --severity high --detail
+wireless health --focus redundancy --detail
+wireless health --focus evidence
+wireless ap --state idle
+wireless ap --abnormal
+wireless client 192.0.2.10 --symptom slow
+wireless inspect ap list                 # 直接查看本地历史中的 AP、射频数量和关联终端数
+wireless inspect ap get 10 --ac 198.51.100.1
+wireless inspect radio list --ap 192.0.2.21
+wireless inspect client list --ap 10 --ac 198.51.100.1
+wireless inspect controller list         # 按控制器核对可用批次
+wireless inspect assessment list
+wireless inspect risk compare --before "$BEFORE" --after "$AFTER"
 wireless rf --band 5g                    # 信道规划、终端质量最差的 AP、射频策略问题
 wireless roam                            # 全网乒乓与粘滞 Top N
 wireless roam 0200-5e10-0001 --live      # 单终端漫游时间线（含 AC roam-track）
@@ -158,9 +181,11 @@ wireless block list --environment lab --snapshot "$SNAPSHOT_ID"   # 从保存的
 
 `timeline MAC` 仅读取已选环境的历史批次。终端关联与认证表有各自的采样时间和来源摘要。认证事件保留初始 VLAN 和授权 VLAN。采样中断、同批多个关联或 SSID 改变时不推断漫游。缺测或多处关联返回已知事件和退出码 1。加 `--include-absent` 可查看完整关联表中未见该 MAC 的时间点。单台 AC 未见不能证明终端掉线，先按批次核对其他 AC 和缺测记录。
 
+`health` 将需核实的登记和历史线索单列，保留原始严重度。`--focus`、`--severity` 和 `client --symptom` 只影响文本。`--fail-on high`、已保存的巡检和 JSON 始终使用所选范围的全部原始告警。`ap --state idle|run` 和 `ap --abnormal` 也筛选 JSON。详见[值班与报障](docs/operations.md)。
+
 `health --collect` 将规则汇总和对象证据原子写入本批次。私有环境库保留对象、策略摘要、观测时间及来源。未达到采样门槛、被替换或未再次观测到的对象不能据此认定恢复。
 
-普通 `health` 可用已有快照查询。执行 `health --collect --all --max-age 10m` 时，若复用了终端表，跨控制器重复 MAC 检查缺少本批次的独立回执，`wireless.duplicate_mac` 会跳过并标记 `fleet_clients` 缺证，整单返回 `partial`（退出码 1）。要获取本批次的完整判重证据，请省略 `--max-age` 重新采集。
+普通 `health` 可用已有快照查询。执行 `health --collect --all --max-age 10m` 时，若复用了终端表，跨控制器重复 MAC 检查缺少本批次的独立回执，`wireless.duplicate_mac` 会跳过并标记 `fleet_clients` 缺证，缺少独立证据的评估会保存为不完整，单独复用 AP 表也可能触发此状态。若原始告警达到 `--fail-on` 阈值，仍优先返回 3。其余缺少必要证据的巡检返回 `partial`（退出码 1）。要获取本批次的完整判重证据，请省略 `--max-age` 重新采集。
 
 `change --plan` 的 `selection.impact` 与每一步绑定，记录关联状态、已知静态黑名单、可逆性与预计影响。`change --show` 复现当时证据。评估不触发额外查询，缺少完整配置时会标为待回读。执行时仍要重新授权和核对控制器状态。
 

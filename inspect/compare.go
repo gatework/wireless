@@ -15,11 +15,6 @@ import (
 	"github.com/gatework/wireless/health"
 )
 
-type hardware struct {
-	mac    wireless.MAC
-	serial string
-}
-
 type evaluation struct {
 	samples  map[string]map[evidence.Dimension]time.Time
 	hardware map[string]hardware
@@ -104,10 +99,10 @@ func (e *evaluation) record(s *sweep, claims map[wireless.MAC]int) {
 		}
 	}
 	e.samples[s.key] = times
-	if s.verified(aps) {
-		for _, ap := range s.snapshot.AccessPoints.Facts {
-			e.hardware[APKey(s.key, ap.Name)] = hardware{ap.MAC, ap.Serial}
-		}
+	// A small count drift still permits reading individual facts. A
+	// missing row can hide a competing hardware identifier, however.
+	if s.verified(aps) && len(s.snapshot.AccessPoints.Issues) == 0 {
+		e.recordHardware(s.key, s.snapshot.AccessPoints.Facts)
 	}
 	// Verified tables contain at most one row per station on this controller.
 	if e.fleet && s.verified(clients) {
@@ -158,17 +153,7 @@ func discontinuity(a, b evaluation, obj ObjectRef, meta assess.Meta) string {
 	if obj.APKey == "" {
 		return ""
 	}
-	x, y := a.hardware[obj.APKey], b.hardware[obj.APKey]
-	mac := !x.mac.IsZero() && !y.mac.IsZero()
-	serial := x.serial != "" && y.serial != ""
-	switch {
-	case mac && x.mac != y.mac || serial && x.serial != y.serial:
-		return "hardware_changed"
-	case !mac && !serial:
-		return "hardware_unverified"
-	default:
-		return ""
-	}
+	return a.hardware[obj.APKey].discontinuity(b.hardware[obj.APKey])
 }
 
 // The writer saves the oldest required command as the decision's witness.
@@ -245,6 +230,9 @@ func (r *Reader) compare(ctx context.Context, q Query) (Page[Transition], error)
 	}
 	if err != nil || q.Rule == "" && len(b.rows) == 0 {
 		p.gap("after_assessment_unavailable")
+	}
+	if (q.Rule == "" || q.Rule == string(health.RuleAPNotRunning)) && slices.Equal(a.keys, b.keys) {
+		alignRegistrations(a, b)
 	}
 	return transitions(ctx, p, q, a, b, rules)
 }

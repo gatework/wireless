@@ -148,5 +148,17 @@ func TestTimeGatesApplyOnlyToWitnessedRuns(t *testing.T) {
 		if got := ruleOutcome(t, report.Controllers[0], health.RulePolicyConflict); got.State != assess.RuleRan || got.Findings == 0 {
 			t.Errorf("changed ordinary inspection: %+v", got)
 		}
+		found := false
+		for _, issue := range report.Issues(ix, nil) {
+			if issue.Rule == health.RulePolicyConflict {
+				found = true
+				if issue.Priority != health.PriorityVerify || !issue.Occurrences[0].TimeMismatch {
+					t.Errorf("unverified policy comparison: %+v", issue)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("lost original policy finding")
+		}
 	}
 }

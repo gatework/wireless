@@ -36,7 +36,15 @@ func (a *app) index(ctx context.Context, dims ...evidence.Dimension) (*wireless.
 	if err != nil {
 		return nil, err
 	}
-	return a.decodeIndex(ctx, cfg, captures)
+	ix, err := a.decodeIndex(ctx, cfg, captures)
+	if err != nil {
+		return nil, err
+	}
+	var sources map[string]wireless.TunnelSource
+	if cfg.Snapshot == "" {
+		sources = a.fresh.TunnelSources()
+	}
+	return ix.ServiceView(sources), ctx.Err()
 }
 
 // stationPlanIndex retains the three required tables and their original
@@ -284,6 +292,14 @@ func (a *app) fixedCapture(ctx context.Context, set *snapshot.Set, v *h3c.Vendor
 	commands := v.CoveringCommands(v.CollectCommands(dims...))
 	commands = append(commands, h3c.CommandConfiguration)
 	c, err = set.ReadCommands(ctx, d.Mgmt, func(command string) bool { return slices.Contains(commands, command) })
+	// Authentication can use a saved client table as context. A missing,
+	// corrupt or mismatched optional command must not invalidate sessions.
+	if a.joinAuth && err == nil {
+		extra, readErr := set.ReadCommands(ctx, d.Mgmt, func(command string) bool { return command == h3c.CommandClients })
+		if readErr == nil && !mismatchedSession(extra.Outputs) {
+			c.Outputs = append(c.Outputs, extra.Outputs...)
+		}
+	}
 	// A supplementary configuration may belong to a different session.
 	// Discard it before decoding, but retain independently verified tables.
 	if err == nil && !slices.Contains(dims, wireless.DimensionConfiguration) {

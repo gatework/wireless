@@ -35,7 +35,13 @@ func lab(t *testing.T) (replay.Request, string) {
 	t.Helper()
 	req := radioRequest(t)
 	root := replaytest.Publish(t, req)
-	dir := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "environments")
+	config := os.Getenv("GATEWORK_CONFIG_HOME")
+	// The synthetic controller prints session times without a zone. Pin
+	// its clock in the isolated lab rather than inheriting the host zone.
+	if err := os.WriteFile(filepath.Join(config, "wireless.yml"), []byte("timezone: UTC\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(config, "environments")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +87,7 @@ func TestInspectionContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := (op.Operation{}).WithDeviceAuthorization(t.Context(), func(module string, d device.Device) bool { return module == "wireless" && d.ID == "ac1" })
-	argsFor := map[string]any{"device_key": req.DeviceKey, "collection_id": req.Ref.ID, "ap_key": APKey(req.DeviceKey, "AP-1F-01"), "target": "192.0.2.10", "before": req.Ref.ID, "after": "not-evaluated"}
+	argsFor := map[string]any{"operation": "ap.list", "device_key": req.DeviceKey, "collection_id": req.Ref.ID, "ap_key": APKey(req.DeviceKey, "AP-1F-01"), "target": "192.0.2.10", "before": req.Ref.ID, "after": "not-evaluated"}
 	for _, spec := range inspection.Specs() {
 		item, ok := reg.Lookup("wireless." + spec.Name)
 		if grant, scope := item.ManagedAccess(); !ok || grant != "read" || scope != "device_filter" || item.Effect != "read" {
@@ -170,7 +176,7 @@ func TestInspectionCLIAndRegistry(t *testing.T) {
 	if err := json.Unmarshal(raw, &example); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.ValidateResult("wireless.risk.list", example); err != nil {
+	if err := reg.ValidateResult("wireless.risk.list", example); !*updateConfigExamples && err != nil {
 		t.Fatal(err)
 	}
 	delete(example, "request_id")
@@ -231,12 +237,12 @@ func TestInspectionTransitions(t *testing.T) {
 			if tc.rule == health.RuleClientNoSession {
 				n = 0
 			}
-			o := assess.Observation{DeviceKey: req.DeviceKey, Rule: string(tc.rule), Subject: tc.subject, Policy: "p1",
+			o := assess.Observation{DeviceKey: req.DeviceKey, Rule: string(tc.rule), Subject: tc.subject, Policy: string(evidence.DigestString("p1")),
 				Status: tc.before, Severity: "medium", ObservedAt: m.Capture.Outputs[n].RecordedAt, ObservationID: environment.ObservationID(id, req.DeviceKey, n)}
 			if i == 1 {
 				o.Status = tc.after
 				if tc.rule == health.RuleAPEchoLoss {
-					o.Policy = "p2"
+					o.Policy = string(evidence.DigestString("p2"))
 				}
 			}
 			rows = append(rows, o)
@@ -249,6 +255,20 @@ func TestInspectionTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	managed, err := op.NewRegistry(OperationsForEnvironment("lab", t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := (op.Operation{}).WithDeviceAuthorization(t.Context(), func(module string, d device.Device) bool { return module == "wireless" && d.ID == "ac1" })
+	pairs := map[string]any{}
+	for _, name := range []string{"assessment.list", "risk.compare"} {
+		args := map[string]any{"device_key": req.DeviceKey}
+		if name == "risk.compare" {
+			args["before"], args["after"] = req.Ref.ID, "newer"
+		}
+		recordExchange(pairs, name, args, callRead(ctx, t, managed, name, args))
+	}
+	checkConfigExamples(t, pairs)
 	list := callRead(t.Context(), t, reg, "assessment.list", map[string]any{"environment": "lab"})
 	if page := list["result"].(inspect.Page[inspect.Assessment]); page.Total != 2 || page.Rows[0].CollectionID != "newer" {
 		t.Fatal(page)
@@ -514,7 +534,7 @@ func TestInspectionNativeArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argsFor := map[string]any{"device_key": req.DeviceKey, "collection_id": req.Ref.ID, "ap_key": APKey(req.DeviceKey, "AP-1F-01"), "target": "192.0.2.10", "before": req.Ref.ID, "after": "newer"}
+	argsFor := map[string]any{"operation": "ap.list", "device_key": req.DeviceKey, "collection_id": req.Ref.ID, "ap_key": APKey(req.DeviceKey, "AP-1F-01"), "target": "192.0.2.10", "before": req.Ref.ID, "after": "newer"}
 	for _, spec := range inspection.Specs() {
 		t.Run(spec.Name, func(t *testing.T) {
 			item, ok := reg.Lookup("wireless." + spec.Name)

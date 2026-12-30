@@ -44,6 +44,7 @@ type StationEvent struct {
 	host           string
 	online         time.Duration
 	onlineKnown    bool
+	tunnel         roam.TunnelEvidence
 	APID           int            `json:"ap_id,omitempty"`
 	AP             string         `json:"ap,omitempty"`
 	SSID           string         `json:"ssid,omitempty"`
@@ -52,6 +53,7 @@ type StationEvent struct {
 	VLAN           int            `json:"vlan,omitempty"`
 	AuthorizedVLAN int            `json:"authorized_vlan,omitempty"`
 	Ambiguous      bool           `json:"ambiguous,omitempty"`
+	Replica        bool           `json:"replica,omitempty"`
 	Transition     roam.EventKind `json:"transition,omitempty"`
 	Gap            string         `json:"gap,omitempty"`
 }
@@ -79,23 +81,25 @@ func (o TimelineOptions) Replay(ctx context.Context, h History, v Vendor, mac wi
 	out := StationTimeline{MAC: mac, Start: start, End: end, Events: []StationEvent{}, MissingControllers: []string{}}
 	observed := map[string]bool{}
 	reader := newStationReader(v, false)
-	err := h.Walk(ctx, start, end, func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error {
-		m, err := reader.read(ctx, id, at, d, c, r)
-		if err != nil {
-			return err
+	err := reader.walk(ctx, h, start, end, func(batch []stationMember) error {
+		for i := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			m := &batch[i]
+			for _, gap := range m.gaps {
+				out.append(gap)
+			}
+			s := m.snapshot
+			if s == nil {
+				continue
+			}
+			if at := s.Clients.ObservedAt; s.Clients.Status.Complete() && !at.Before(start) && at.Before(end) {
+				observed[m.base.Controller] = true
+				out.ClientSamples++
+			}
+			out.addSnapshot(m)
 		}
-		for _, gap := range m.gaps {
-			out.append(gap)
-		}
-		s := m.snapshot
-		if s == nil {
-			return ctx.Err()
-		}
-		if at := s.Clients.ObservedAt; s.Clients.Status.Complete() && !at.Before(start) && at.Before(end) {
-			observed[d.ID] = true
-			out.ClientSamples++
-		}
-		out.addSnapshot(s, m.base)
 		return ctx.Err()
 	})
 	if err != nil {
@@ -129,9 +133,10 @@ type clientPoll struct {
 
 type stationMember struct {
 	base     StationEvent
-	clients  bool
 	gaps     []StationEvent
 	snapshot *wireless.Snapshot
+	tunnels  wireless.TunnelView
+	aps      map[string]stationAP
 }
 
 func newStationReader(v Vendor, clientsOnly bool) stationReader {
@@ -148,26 +153,10 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 	}
 	m := stationMember{base: StationEvent{host: d.Mgmt.String(), Collection: id, DeviceKey: key, Controller: d.ID, ObservedAt: at, Kind: "gap"}}
 	if controller.ReceiptFailure(receipt) != "" {
-		m.clients = true
 		m.gap(wireless.DimensionClients, "collection_failed")
 		return m, ctx.Err()
 	}
-	selected := capture.Capture{Host: d.Mgmt, DeviceKey: key}
-	for _, dim := range receipt.Dimensions {
-		switch dim.Dimension {
-		case wireless.DimensionClients:
-			m.clients = true
-		case wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConflicts, wireless.DimensionConfiguration:
-			if r.clientsOnly {
-				continue
-			}
-		default:
-			continue
-		}
-		if reason := r.selectObservation(d, &selected, c, dim); reason != "" {
-			m.gap(dim.Dimension, reason)
-		}
-	}
+	selected := r.selectTables(&m, d, c, receipt.Dimensions)
 	if len(selected.Outputs) == 0 {
 		return m, ctx.Err()
 	}
@@ -183,16 +172,47 @@ func (r stationReader) read(ctx context.Context, id string, at time.Time, d devi
 		poll := clientPoll{key, snap.Clients.ObservedAt.UTC()}
 		r.polls[poll]++
 		if r.clientsOnly && r.polls[poll] > 1 {
-			m.gap(wireless.DimensionClients, "conflicting_observations")
+			// The command can be in scope even when the sweep started
+			// before the requested interval.
+			m.gapAt(wireless.DimensionClients, "conflicting_observations", poll.at)
 		}
 	}
 	m.snapshot = snap
 	return m, ctx.Err()
 }
 
+func (r stationReader) selectTables(m *stationMember, d device.Device, c capture.Capture, dims []cache.DimensionReceipt) capture.Capture {
+	selected := capture.Capture{Host: d.Mgmt, DeviceKey: m.base.DeviceKey}
+	if clients, duplicate := historyDimension(dims, wireless.DimensionClients); duplicate {
+		m.gap(wireless.DimensionClients, "incomplete_dimension")
+	} else if clients != nil {
+		if reason := r.selectObservation(d, &selected, c, *clients); reason != "" {
+			m.gap(wireless.DimensionClients, reason)
+		}
+	}
+	// A standby may have fresh AP inventory but no new client poll.
+	r.includeAPs(d, &selected, c, dims)
+	if r.clientsOnly {
+		return selected
+	}
+	for _, dim := range dims {
+		switch dim.Dimension {
+		case wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConflicts, wireless.DimensionConfiguration:
+			if reason := r.selectObservation(d, &selected, c, dim); reason != "" {
+				m.gap(dim.Dimension, reason)
+			}
+		}
+	}
+	return selected
+}
+
 func (m *stationMember) gap(dim evidence.Dimension, reason string) {
+	m.gapAt(dim, reason, m.base.ObservedAt)
+}
+
+func (m *stationMember) gapAt(dim evidence.Dimension, reason string, at time.Time) {
 	e := m.base
-	e.Dimension, e.Gap = dim, reason
+	e.Dimension, e.Gap, e.ObservedAt = dim, reason, at
 	m.gaps = append(m.gaps, e)
 }
 
@@ -204,12 +224,16 @@ func (t *StationTimeline) append(e StationEvent) {
 	t.Events = append(t.Events, e)
 }
 
-func (t *StationTimeline) addSnapshot(s *wireless.Snapshot, base StationEvent) {
+func (t *StationTimeline) addSnapshot(m *stationMember) {
+	s, base := m.snapshot, m.base
 	if e, ok := t.tableEvent(base, wireless.DimensionClients, s.Clients.ObservedAt, s.Clients.Status, "association"); ok {
 		e.SourceDigest = tableDigest(s.Clients)
 		start := len(t.Events)
-		for _, c := range s.Clients.Facts {
+		for i := range s.Clients.Facts {
+			c := &s.Clients.Facts[i]
 			if c.MAC == t.MAC {
+				e.Replica = m.tunnels.ClientReplica(c)
+				e.tunnel = m.tunnelFor(c)
 				e.APID, e.online, e.onlineKnown = c.APID, c.Online, c.OnlineKnown
 				e.AP, e.SSID, e.Address, e.IPv6, e.VLAN = strings.Clone(c.APName), strings.Clone(c.SSID), c.IPv4, c.IPv6, c.VLAN
 				t.append(e)
@@ -250,6 +274,12 @@ func tableDigest[T any](table evidence.Observation[T]) evidence.Digest {
 	return ""
 }
 
+// Keep physical replicas on the timeline, but never let them compete for
+// the station's position or become an endpoint of an inferred move.
+func (e *StationEvent) claimsPosition() bool {
+	return e.Kind == "association" && !e.Replica
+}
+
 func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 	slices.SortStableFunc(t.Events, func(a, b StationEvent) int {
 		return cmp.Or(a.ObservedAt.Compare(b.ObservedAt), cmp.Compare(a.Collection, b.Collection), cmp.Compare(a.DeviceKey, b.DeviceKey))
@@ -261,7 +291,7 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 		if e.Kind == "gap" && e.Dimension == wireless.DimensionClients {
 			gaps[e.Collection] = true
 		}
-		if e.Kind == "association" {
+		if e.claimsPosition() {
 			claims[e.Collection]++
 			instants[e.ObservedAt.UTC()]++
 		}
@@ -286,7 +316,7 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 		if gaps[e.Collection] {
 			last = nil
 		}
-		if e.Kind != "association" {
+		if !e.claimsPosition() {
 			continue
 		}
 		if claims[e.Collection] > 1 || instants[e.ObservedAt.UTC()] > 1 {
@@ -309,7 +339,7 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 
 func (e *StationEvent) observation(mac wireless.MAC) roam.Observation {
 	return roam.Observation{At: e.ObservedAt, DeviceKey: e.DeviceKey, Host: e.host, SSID: e.SSID,
-		APID: e.APID, AP: e.AP, MAC: mac, Online: e.online, OnlineKnown: e.onlineKnown}
+		APID: e.APID, AP: e.AP, MAC: mac, Online: e.online, OnlineKnown: e.onlineKnown, Tunnel: e.tunnel}
 }
 
 // tableEvent keeps data-quality gaps separate from positive station events.

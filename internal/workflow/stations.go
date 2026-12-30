@@ -71,7 +71,13 @@ func SelectStations(
 	all := ix.Snapshots()
 	byHost := make(map[string]*wireless.Snapshot, len(all))
 	for _, s := range all {
-		byHost[s.Controller.Host] = s
+		host := s.Controller.Host
+		if _, seen := byHost[host]; seen {
+			// A host-only selection cannot choose between different views.
+			byHost[host] = nil
+		} else {
+			byHost[host] = s
+		}
 	}
 	var snaps []*wireless.Snapshot
 	for _, row := range fresh.Controllers {
@@ -85,7 +91,7 @@ func SelectStations(
 		}
 		host := d.Mgmt.String()
 		s, found := byHost[host]
-		if stationIdentityMismatch(row.Receipt) {
+		if found && s == nil || stationIdentityMismatch(row.Receipt) {
 			// Keep the selected scope visible, but never index facts from
 			// the wrong controller or silently issue a smaller batch.
 			scope.identityConflicts = append(scope.identityConflicts, host)
@@ -111,7 +117,7 @@ func SelectStations(
 	}
 	slices.SortFunc(scope.Controllers, device.Compare)
 	scope.Index = ix
-	if len(snaps) != len(all) {
+	if !slices.Equal(snaps, all) {
 		scope.Index = wireless.NewIndex(snaps...)
 	}
 	return scope

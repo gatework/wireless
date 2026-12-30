@@ -82,7 +82,7 @@ func TestPolicyIdentityVersions(t *testing.T) {
 			version = "wireless/health/v1"
 		case health.RuleCochannel, health.RuleBandImbalance:
 			version = "wireless/health/v4"
-		case health.RuleRadioDown, health.RuleRadioBusy, health.RulePoorQualityShare, health.RuleStickyClients, health.RulePolicyConflict, health.RuleClientNoSession:
+		case health.RuleRadioDown, health.RuleRadioBusy, health.RulePoorQualityShare, health.RuleStickyClients, health.RulePolicyConflict, health.RuleClientNoSession, health.RuleDuplicateMAC, health.RulePingPong:
 			version = "wireless/health/v3"
 		}
 		identity := []any{version, m.ID, m.Severity, m.Requires, defaults, false, assess.RulePolicy{}}

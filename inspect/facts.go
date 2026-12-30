@@ -3,6 +3,7 @@ package inspect
 import (
 	"context"
 	"net/netip"
+	"slices"
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
@@ -49,7 +50,7 @@ func (r *Reader) Controller(ctx context.Context, q Query) (Page[Controller], err
 				row.Remaining = &snap.Capacity.LicensesRemaining
 			}
 		}
-		if s.verified(clients) {
+		if s.verified(clients) && !slices.Contains(s.gaps, "decode_warning_clients") {
 			row.Clients = new(len(snap.Clients.Facts))
 		}
 		p.Rows = append(p.Rows, row)
@@ -57,8 +58,23 @@ func (r *Reader) Controller(ctx context.Context, q Query) (Page[Controller], err
 	})
 }
 
-// AccessPoints optionally restricts results to one controller-scoped AP key.
+// AccessPoints reconciles confirmed replicas across the authorized batch.
+// A controller or AP filter always shows the original inventory.
 func (r *Reader) AccessPoints(ctx context.Context, q Query) (Page[AccessPoint], error) {
+	return r.accessPoints(ctx, q, nil)
+}
+
+// MatchAccessPoints resolves an inventory selection within a fixed batch.
+// The predicate sees only the AP projection, after replica reconciliation
+// and before pagination. No client evidence is loaded or inferred.
+func (r *Reader) MatchAccessPoints(ctx context.Context, q Query, match func(AccessPoint) bool) (Page[AccessPoint], error) {
+	if match == nil || q.APKey != "" {
+		return Page[AccessPoint]{}, ErrQuery
+	}
+	return r.accessPoints(ctx, q, match)
+}
+
+func (r *Reader) accessPoints(ctx context.Context, q Query, match func(AccessPoint) bool) (Page[AccessPoint], error) {
 	name := "ap.list"
 	if q.APKey != "" {
 		name = "ap.get"
@@ -66,49 +82,35 @@ func (r *Reader) AccessPoints(ctx context.Context, q Query) (Page[AccessPoint], 
 	if err := ValidateQuery(name, q); err != nil {
 		return Page[AccessPoint]{}, err
 	}
-	return facts(ctx, r, q, []evidence.Dimension{aps, clients}, func(ctx context.Context, p *Page[AccessPoint], s *sweep) error {
-		if !s.verified(aps) {
-			return ctx.Err()
+	return guarded(ctx, r, func(ctx context.Context) (Page[AccessPoint], error) {
+		var list apList
+		dims := []evidence.Dimension{aps}
+		if match == nil && !q.InventoryOnly {
+			dims = append(dims, clients)
 		}
-		a := s.snapshot.AccessPoints.Facts
-		idx := wireless.NewServingRadios(a)
-		counts, aligned, err := s.apCounts(ctx, p, idx)
+		p, err := facts(ctx, r, q, dims, list.add)
 		if err != nil {
-			return err
+			return Page[AccessPoint]{}, err
 		}
-		for _, ap := range a {
-			if err := ctx.Err(); err != nil {
-				return err
+		filter := match
+		if q.APID != 0 || q.APIP != "" {
+			ip, _ := netip.ParseAddr(q.APIP)
+			filter = func(row AccessPoint) bool {
+				return (q.APID == 0 || q.APID == row.APID) && (q.APIP == "" || ip.Unmap() == row.Address.Unmap()) && (match == nil || match(row))
 			}
-			key := APKey(s.key, ap.Name)
-			if q.APKey != "" && key != q.APKey {
-				continue
-			}
-			if idx.Conflicting(ap.Name) {
-				p.gap("ambiguous_ap")
-			}
-			if !p.take() {
-				continue
-			}
-			row := AccessPoint{Object: ObjectRef{Kind: "ap", DeviceKey: s.key, APKey: key}, APID: ap.ID,
-				Address: ap.IP.WithZone(""), State: "unknown", Radios: len(ap.Radios), EvidenceRefs: s.ids(aps)}
-			if ap.State == wireless.APRun || ap.State == wireless.APIdle {
-				row.State = string(ap.State)
-			}
-			if aligned && !idx.Conflicting(ap.Name) {
-				row.Clients = new(counts[ap.Name])
-				row.EvidenceRefs = s.ids(aps, clients)
-			}
-			p.Rows = append(p.Rows, row)
 		}
-		return ctx.Err()
+		err = list.page(ctx, &p, filter)
+		if filter != nil {
+			p.Unique = new(p.Total == 1 && !slices.ContainsFunc(p.EvidenceIssues, func(issue EvidenceIssue) bool { return issue.Dimension != clients }))
+		}
+		return p, err
 	})
 }
 
 // Exclude stale client rows before checking AP identities. An old name
 // or identifier must not turn a newer inventory into an apparent conflict.
 func (s *sweep) apCounts(ctx context.Context, p *Page[AccessPoint], idx *wireless.ServingRadios) (map[string]int, bool, error) {
-	if !s.verified(clients) {
+	if !s.verified(clients) || slices.Contains(s.gaps, "decode_warning_clients") {
 		return nil, false, nil
 	}
 	if !wireless.SessionTimeVerified(s.refs[aps].ObservedAt, s.refs[clients].ObservedAt) {
@@ -198,7 +200,7 @@ func ExactTarget(target string, macOnly bool) (wireless.Query, error) {
 func client(s *sweep, c *wireless.Client, key string) Client {
 	out := Client{Object: ObjectRef{Kind: "client", DeviceKey: s.key, MAC: c.MAC.String(), APKey: key, RadioID: c.RadioID},
 		IPv4: wireless.AssociationAddress(c.IPv4, 32), IPv6: wireless.AssociationAddress(c.IPv6, 128), VLAN: positive(c.VLAN),
-		Access: c.Access().String(), Signal: positive(c.RSSI), EvidenceRefs: s.ids(clients)}
+		Access: c.Access().String(), Signal: positive(c.RSSI), EvidenceRefs: []string{s.refs[clients].ID}}
 	if !c.BSSID.IsZero() {
 		out.BSSID = c.BSSID.String()
 	}
@@ -206,7 +208,8 @@ func client(s *sweep, c *wireless.Client, key string) Client {
 }
 
 // Clients returns exact IP/MAC matches or a page of associated stations.
-// Weak uses the configured roaming threshold, in dB above noise.
+// Controller-scoped reads preserve physical observations. Across controllers,
+// apply the configured weak-signal threshold only after reconciling replicas.
 func (r *Reader) Clients(ctx context.Context, q Query) (Page[Client], error) {
 	if err := ValidateQuery("client.list", q); err != nil {
 		return Page[Client]{}, err
@@ -215,22 +218,50 @@ func (r *Reader) Clients(ctx context.Context, q Query) (Page[Client], error) {
 	if q.Target != "" && err != nil {
 		return Page[Client]{}, err
 	}
-	return facts(ctx, r, q, []evidence.Dimension{clients}, func(ctx context.Context, p *Page[Client], s *sweep) error {
-		return s.appendClients(ctx, p, q, target)
+	return guarded(ctx, r, func(ctx context.Context) (Page[Client], error) {
+		candidates := associationCandidates{target: target}
+		var matches map[wireless.MAC]bool
+		if mac, ok := target.MAC(); ok {
+			matches = map[wireless.MAC]bool{mac: true}
+		}
+		p, err := facts(ctx, r, q, []evidence.Dimension{clients}, func(ctx context.Context, p *Page[Client], s *sweep) error {
+			if !s.observedClients() {
+				return ctx.Err()
+			}
+			if p.Scope.Devices < 2 || q.DeviceKey != "" || q.APKey != "" {
+				return s.appendClients(ctx, p, q, target, nil)
+			}
+			// Each controller has at most one row per MAC on an unambiguous
+			// table. Only a third controller can add an unseen competitor.
+			if _, ip := target.Addr(); ip && p.Scope.Devices > 2 && candidates.competing == nil {
+				candidates.competing = make(map[wireless.MAC]bool)
+			}
+			return candidates.add(ctx, s, matches)
+		})
+		if err != nil {
+			return Page[Client]{}, err
+		}
+		err = r.pageClients(ctx, &p, &candidates, q)
+		return p, err
 	})
 }
 
-func (s *sweep) appendClients(ctx context.Context, p *Page[Client], q Query, target wireless.Query) error {
-	if !s.verified(clients) {
-		return ctx.Err()
-	}
+func (s *sweep) appendClients(ctx context.Context, p *Page[Client], q Query, target wireless.Query, backups map[wireless.MAC]*sweep) error {
 	keys := map[string]string{}
+	paired := false
 	for i := range s.snapshot.Clients.Facts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		c := &s.snapshot.Clients.Facts[i]
 		if q.Target != "" && !target.MatchClient(*c) {
+			continue
+		}
+		// Reconcile before the signal filter: a weak backup cannot stand
+		// in for a strong master, even if the backup sorted first.
+		backup := backups[c.MAC]
+		paired = paired || backup != nil
+		if backup == s {
 			continue
 		}
 		if keys[c.APName] == "" {
@@ -248,8 +279,15 @@ func (s *sweep) appendClients(ctx context.Context, p *Page[Client], q Query, tar
 			continue
 		}
 		if p.take() {
-			p.Rows = append(p.Rows, client(s, c, key))
+			row := client(s, c, key)
+			if backup != nil {
+				row.EvidenceRefs = append(row.EvidenceRefs, backup.refs[clients].ID, s.refs[aps].ID, backup.refs[aps].ID)
+			}
+			p.Rows = append(p.Rows, row)
 		}
+	}
+	if paired {
+		p.Observations = append(p.Observations, s.refs[aps])
 	}
 	return ctx.Err()
 }

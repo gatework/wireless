@@ -161,3 +161,56 @@ func TestStationScopeChecksOnlySelectedPlanObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectStationsRejectsAmbiguousHost(t *testing.T) {
+	t.Parallel()
+	d := acs(1)[0]
+	host := d.Mgmt.String()
+	first := wireless.NewSnapshot(wireless.Controller{Host: host, Name: "first"}, t0)
+	second := wireless.NewSnapshot(wireless.Controller{Host: host, Name: "second"}, t0)
+	fr := cache.Freshness{Device: d, Receipt: &cache.Receipt{Source: cache.SourceStored}}
+	fresh := workflow.Freshness{Controllers: []workflow.ControllerFreshness{{Host: host, Freshness: fr}}}
+	for _, snaps := range [][]*wireless.Snapshot{{first, second}, {second, first}} {
+		scope := workflow.SelectStations(nil, fresh, wireless.NewIndex(snaps...), true)
+		targets, issues, err := scope.Resolve([]string{"0200-5e10-0001"}, false)
+		if err != nil || len(targets) != 0 || len(issues) != 1 || !issues[0].IdentityMismatch {
+			t.Fatalf("ambiguous controller scope: %v %v %v", targets, issues, err)
+		}
+		if len(scope.Index.Snapshots()) != 0 {
+			t.Fatal("kept data for an unidentified controller")
+		}
+	}
+}
+
+func TestTunnelSourcesRespectObservationBatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		source         cache.Source
+		id, attempt    string
+		fallback, want bool
+	}{
+		{"same sweep", cache.SourceCollected, "one", "one", false, true},
+		{"other batch", cache.SourceCollected, "two", "two", false, false},
+		{"fallback", cache.SourceCollected, "one", "one", true, false},
+		{"reused", cache.SourceReused, "one", "one", false, false},
+		{"missing batch", cache.SourceCollected, "", "", false, false},
+		{"missing attempt", cache.SourceCollected, "one", "", false, false},
+		{"unknown original source", cache.SourceCollected, "one", "late", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := workflow.Freshness{Controllers: []workflow.ControllerFreshness{
+				{Host: "a", Evidence: []workflow.DimensionEvidence{
+					{Dimension: wireless.DimensionClients, Status: evidence.StatusComplete, AttemptID: "one", CollectionID: "one", Source: cache.SourceCollected},
+					{Dimension: wireless.DimensionConfiguration, Status: evidence.StatusComplete, CollectionID: "other", Source: cache.SourceReused},
+				}},
+				{Host: "b", Evidence: []workflow.DimensionEvidence{{Dimension: wireless.DimensionAccessPoints, Status: evidence.StatusComplete, AttemptID: tc.attempt, CollectionID: tc.id, Source: tc.source, Fallback: tc.fallback}}},
+			}}
+			got := f.TunnelSources()
+			if got["a"].Clients == "" || (got["a"].Clients == got["b"].APs) != tc.want {
+				t.Fatal(got)
+			}
+		})
+	}
+}

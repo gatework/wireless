@@ -1,11 +1,9 @@
 package wireless
 
 import (
-	"net/netip"
+	"bytes"
 	"slices"
 	"strings"
-
-	"github.com/gatework/netops/v2/evidence"
 )
 
 // Evidence kinds explain why a MAC became an action target.
@@ -66,10 +64,9 @@ func (ix *Index) Resolve(q Query) []Target {
 	}
 	// A session-only match can still refer to a currently associated MAC.
 	// Resolve locations independently of which input supplied the identity.
-	ix.checkIdentities(r)
 	for _, t := range r.byMAC {
-		if !t.Hint && !t.Ambiguous {
-			t.Online = ix.Controllers(t.MAC)
+		if !t.Hint {
+			ix.confirm(t)
 		}
 	}
 	return r.targets()
@@ -80,21 +77,21 @@ func (ix *Index) Resolve(q Query) []Target {
 func (ix *Index) resolveMAC(m MAC) []Target {
 	r := resolver{byMAC: map[MAC]*Target{}}
 	r.add(m, EvidenceTyped)
-	for i := range ix.snapshots {
-		k := stationKey{i, m}
-		rows := ix.stations[k]
+	for i := range ix.joins {
+		j := &ix.joins[i]
+		rows := j.stations[m]
 		if rows.client != nil {
 			r.add(m, EvidenceClient)
 		}
 		if len(rows.sessions) != 0 {
 			r.add(m, EvidenceSession)
 		}
-		if len(ix.blocked[k]) != 0 {
+		if len(j.blocked[m]) != 0 {
 			r.add(m, EvidenceBlocked)
 		}
 	}
 	if t := r.byMAC[m]; t != nil {
-		t.Online = ix.Controllers(m)
+		t.Online = ix.controllers(m, TunnelView{})
 	}
 	return r.targets()
 }
@@ -160,7 +157,7 @@ func (r *resolver) targets() []Target {
 	for _, t := range r.byMAC {
 		out = append(out, *t)
 	}
-	slices.SortFunc(out, func(a, b Target) int { return strings.Compare(a.MAC.Hex(), b.MAC.Hex()) })
+	slices.SortFunc(out, func(a, b Target) int { return bytes.Compare(a.MAC[:], b.MAC[:]) })
 	return out
 }
 
@@ -169,94 +166,46 @@ func Actionable(targets []Target) []Target {
 	return slices.DeleteFunc(slices.Clone(targets), func(t Target) bool { return t.Hint || t.Ambiguous })
 }
 
-// Compare only reported attributes. A matching username cannot distinguish
-// an in-progress handover from stale evidence on a different controller.
-type identity struct {
-	sources    []Controller
-	associated bool
-	session    bool
-	user, ssid string
-	ipv4, ipv6 netip.Addr
-}
-
-func (id *identity) add(ac Controller, user, ssid string, ipv4, ipv6 netip.Addr) bool {
-	if n := len(id.sources); n == 0 || id.sources[n-1].Host != ac.Host {
-		id.sources = append(id.sources, ac)
-	}
-	if id.user == "" {
-		id.user = user
-	}
-	if id.ssid == "" {
-		id.ssid = ssid
-	}
-	if !id.ipv4.IsValid() {
-		id.ipv4 = ipv4
-	}
-	if !id.ipv6.IsValid() {
-		id.ipv6 = ipv6
-	}
-	return (user == "" || strings.EqualFold(id.user, user)) && !different(id.ssid, ssid) &&
-		!different(id.ipv4, ipv4) && !different(id.ipv6, ipv6)
-}
-
-func (ix *Index) checkIdentities(r resolver) {
-	ids := make(map[MAC]*identity, len(r.byMAC))
-	for m, t := range r.byMAC {
-		if !t.Hint {
-			ids[m] = &identity{}
+// All claims matter, including sessions and associations which did not
+// match the original query. Distinct views can share a management address.
+func (ix *Index) confirm(t *Target) {
+	sources := ix.byMAC[t.MAC]
+	if len(sources) == 1 {
+		i := sources[0]
+		if ix.joins[i].consistent(ix.snapshots[i], t.MAC) {
+			t.Online = ix.controllers(t.MAC, TunnelView{})
+			return
 		}
 	}
-	for i, s := range ix.snapshots {
-		for j := range s.Clients.Facts {
-			c := &s.Clients.Facts[j]
-			id := ids[c.MAC]
-			if id == nil {
-				continue
-			}
-			// Two rows for one MAC are competing claims, even if they
-			// repeat the same account and IP during a handoff.
-			if !id.add(s.Controller, c.Username, c.SSID, c.IPv4.Unmap(), c.IPv6) || id.associated ||
-				ix.serving[i].Conflicting(c.APName) || ix.conflictingSession(i, c) {
-				r.byMAC[c.MAC].Ambiguous = true
-			}
-			id.associated = true
-		}
-		r.checkSessions(s, ids, AuthDot1X, s.Dot1X)
-		r.checkSessions(s, ids, AuthMAC, s.MAC)
-	}
-	for m, id := range ids {
-		t := r.byMAC[m]
-		if t.Ambiguous || len(id.sources) > 1 {
-			t.Ambiguous = true
-			t.Sources = id.sources
-		}
+	t.Ambiguous = true
+	t.Sources = make([]Controller, 0, len(sources))
+	for _, i := range sources {
+		t.Sources = append(t.Sources, ix.snapshots[i].Controller)
 	}
 }
 
-func (r *resolver) checkSessions(s *Snapshot, ids map[MAC]*identity, kind AuthKind, table evidence.Observation[AuthSession]) {
-	verified := table.Status.Complete() && s.Clients.Status.Complete() && SessionTimeVerified(s.Clients.ObservedAt, table.ObservedAt)
-	for _, a := range table.Facts {
-		id := ids[a.MAC]
-		if id == nil {
-			continue
-		}
-		if !id.add(s.Controller, a.Username, a.SSID, a.IPv4.Unmap(), a.IPv6) || id.session || a.Kind != kind || !verified {
-			r.byMAC[a.MAC].Ambiguous = true
-		}
-		id.session = true
-	}
-}
-
-func (ix *Index) conflictingSession(i int, c *Client) bool {
-	sessions := ix.stations[stationKey{i, c.MAC}].sessions
-	if len(sessions) == 0 {
+// A session alone can identify a station, but cannot establish that it is
+// online. Reject competing rows even if one of them matches perfectly.
+func (j *snapshotJoins) consistent(s *Snapshot, m MAC) bool {
+	rows := j.stations[m]
+	if rows.wrongKind || len(j.duplicates[m]) > 0 || len(rows.sessions) > 1 {
 		return false
+	}
+	c := rows.client
+	if c != nil && j.serving.Conflicting(c.APName) {
+		return false
+	}
+	if len(rows.sessions) == 0 {
+		return c != nil
+	}
+	a := rows.sessions[0]
+	if !s.sessionVerified(a) {
+		return false
+	}
+	if c == nil {
+		return true
 	}
 	access := c.Access()
 	kind, required := access.Authenticator()
-	if len(sessions) > 1 || !required && access != AccessUnknown {
-		return true
-	}
-	a := sessions[0]
-	return !sameAssociation(c, a) || required && a.Kind != kind
+	return (access == AccessUnknown || required && kind == a.Kind) && sameAssociation(c, a)
 }

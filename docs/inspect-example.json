@@ -35,6 +35,7 @@
     "rows": [
       {
         "basis": "reassessed",
+        "confirmation": "observed",
         "evidence_refs": [
           "4b6c42f48a8df393cf48d78c940c1f6695e1d1b6b9ca03b15c99933e01b646de"
         ],

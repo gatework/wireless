@@ -46,7 +46,8 @@ func TestAPDetailsRejectConflictingJoins(t *testing.T) {
 					t.Fatalf("ambiguous join: %+v", d)
 				}
 			}
-			if len(channelPlan(ix, wireless.BandUnset))+len(apQuality(ix, quality.DefaultProfile()))+len(policyIssues(ix)) != 0 {
+			channels, coverage := channelPlan(ix, wireless.BandUnset)
+			if !coverage.conflict || len(channels)+len(apQuality(ix, quality.DefaultProfile()))+len(policyIssues(ix)) != 0 {
 				t.Fatal("ambiguous AP inferred RF results")
 			}
 		})
@@ -103,11 +104,11 @@ func TestUnknownAPMeasurements(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
 	a := app{env: Env{Stdout: &out}}
-	ap := &wireless.AccessPoint{Name: "lab", EchoLossUnknown: true, EchoRequests: 12, Radios: []wireless.Radio{{ID: 1, StateUnknown: true}}}
+	ap := &wireless.AccessPoint{Name: "lab", EchoLossUnknown: true, EchoRequests: 12, Radios: []wireless.Radio{{ID: 1, StateUnknown: true}, {ID: 2, Up: true, AdminUp: new(true), AdministrativeOnly: true}}}
 	if err := a.renderAP(apDetail{AP: ap}); err != nil {
 		t.Fatal(err)
 	}
-	if text := out.String(); strings.Contains(text, "Down") || !strings.Contains(text, "Echo 丢失 -") {
+	if text := out.String(); strings.Contains(text, "Down") || strings.Contains(text, "0 dBm") || !strings.Contains(text, apAdminEnabled) || !strings.Contains(text, "Echo 丢失 -") {
 		t.Fatalf("invented AP measurements: %s", text)
 	}
 	c := wireless.APCapacity{Licenses: 20, LicensesRemainingUnknown: true}

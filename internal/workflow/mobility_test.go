@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,59 @@ import (
 	"github.com/gatework/wireless/roam"
 	"github.com/gatework/wireless/vendors/h3c"
 )
+
+func TestMobilityContradictoryPollOrder(t *testing.T) {
+	t.Parallel()
+	v := h3c.New(h3c.Options{})
+	first := t0.Add(-10 * time.Minute)
+	middle, last := first.Add(time.Minute), first.Add(2*time.Minute)
+	mac := wireless.MAC{2, 0, 0x5e, 0x10, 0, 1}
+	for _, order := range []string{"present first", "absent first", "sweep straddles start"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			h := stationHistory{polls: []tunnelPoll{
+				{"first", "1", "", first, first}, {"present", "1", "", middle, middle},
+				{"absent", "1", "", middle, middle}, {"last", "1", "", last, last},
+			}}
+			if order == "absent first" {
+				h.polls[1], h.polls[2] = h.polls[2], h.polls[1]
+			}
+			if order == "sweep straddles start" {
+				// The acquisition began before the request. All actual
+				// command observations, including both claims, are in scope.
+				for i := range 3 {
+					h.polls[i].clientsAt = first.Add(time.Duration(i-3) * time.Second)
+				}
+			}
+			h.edit = func(poll tunnelPoll, c *capture.Capture) {
+				c.Outputs[0].RecordedAt = poll.apsAt
+				switch poll.batch {
+				case "present":
+					for i := range c.Outputs {
+						o := &c.Outputs[i]
+						o.Raw = strings.NewReplacer("lobby", "hall", "AP ID: 11", "AP ID: 21").Replace(o.Raw)
+					}
+				case "absent":
+					c.Outputs[0].Raw = "Total number of clients: 0"
+				}
+			}
+			p := roam.DefaultParams()
+			tl, err := workflow.Timeline(t.Context(), h.history(), v, mac, first, t0, p, nil)
+			if err != nil || !tl.Incomplete || len(tl.Events) != 3 || !tl.Events[1].Ambiguous ||
+				tl.Events[1].Transition != "" || tl.Events[2].Transition != "" {
+				t.Fatalf("timeline accepted conflicting tables: %+v err=%v", tl, err)
+			}
+			tracks, found, err := workflow.Mobility(t.Context(), h.history(), v, first, t0, p, nil)
+			if err != nil || !found || len(tracks) != 1 {
+				t.Fatalf("unexpected history coverage found=%v tracks=%d err=%v", found, len(tracks), err)
+			}
+			tr := tracks[0]
+			if !tr.HasGaps || !tr.Insufficient || tr.Sightings != 3 || len(tr.Events) != 0 || tr.PingPong != nil {
+				t.Fatalf("inferred %d moves through contradiction, gaps=%v insufficient=%v", len(tr.Events), tr.HasGaps, tr.Insufficient)
+			}
+		})
+	}
+}
 
 func TestMobilityHistoryPrecedence(t *testing.T) {
 	t.Parallel()

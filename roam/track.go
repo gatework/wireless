@@ -21,6 +21,8 @@ type Observation struct {
 	SSID       string       `json:"ssid,omitempty"`
 	APID       int          `json:"ap_id,omitempty"`
 	BSSID      wireless.MAC `json:"bssid,omitzero"`
+	// Tunnel only applies to the verified selection in this sweep.
+	Tunnel TunnelEvidence `json:"-"`
 	// Incomplete marks a sighting from a partial table. It cannot establish a transition.
 	Incomplete bool          `json:"incomplete,omitempty"`
 	MAC        wireless.MAC  `json:"mac"`
@@ -34,6 +36,14 @@ type Observation struct {
 	OnlineKnown bool `json:"online_known,omitempty"`
 	// Start marks At as the beginning of the association.
 	Start bool `json:"start,omitempty"`
+}
+
+// TunnelEvidence records a local AP's identity and, when verified, its
+// redundant controller. AP IDs are local and cannot identify an AP across ACs.
+type TunnelEvidence struct {
+	PeerHost string
+	MAC      wireless.MAC
+	Serial   string
 }
 
 // Observe turns a snapshot's clients into sightings.
@@ -191,15 +201,37 @@ func (p Params) Continuous(a, b Observation) bool {
 	if !b.Start && (b.At.Sub(a.At) > p.Window || a.SSID != b.SSID) {
 		return false
 	}
+	if possibleTakeover(a, b) {
+		return false
+	}
 	if a.DeviceKey != "" || b.DeviceKey != "" {
 		if a.DeviceKey == "" || b.DeviceKey == "" || a.SSID == "" || (a.DeviceKey == b.DeviceKey) != (a.Host == b.Host) {
 			return false
 		}
 	}
-	if a.Host == b.Host && a.APID > 0 && b.APID > 0 && (a.AP == b.AP) != (a.APID == b.APID) {
+	return compatibleAPIDs(a, b)
+}
+
+// Either sweep may be missing the standby's inventory. One verified peer
+// is enough to suspect takeover unless the other sweep contradicts it.
+func possibleTakeover(a, b Observation) bool {
+	x, y := a.Tunnel, b.Tunnel
+	if a.Host == b.Host || a.AP != b.AP || x.PeerHost == "" && y.PeerHost == "" {
 		return false
 	}
-	return true
+	if x.PeerHost != "" && x.PeerHost != b.Host || y.PeerHost != "" && y.PeerHost != a.Host {
+		return false
+	}
+	return (x.MAC.IsZero() || y.MAC.IsZero() || x.MAC == y.MAC) &&
+		(x.Serial == "" || y.Serial == "" || x.Serial == y.Serial)
+}
+
+// An optional ID can disprove continuity only if both polls report it.
+func compatibleAPIDs(a, b Observation) bool {
+	if a.Host != b.Host || a.APID <= 0 || b.APID <= 0 {
+		return true
+	}
+	return (a.AP == b.AP) == (a.APID == b.APID)
 }
 
 // Transition reports an ordered change between adjacent samples. An
@@ -232,6 +264,67 @@ func event(a, b Observation) (Event, bool) {
 	return e, true
 }
 
+// ClosesPingPong reports whether the newest move completes a return or
+// a burst. Pass ordered roam and inter-AC events from Transition, with
+// no reassociations. The caller must reset the sequence on every break in
+// continuity, since polls between moves are absent from this event list.
+// Only the last Burst moves are examined. The slice is read-only.
+func (p Params) ClosesPingPong(moves []Event) bool {
+	if p.Burst < 2 || len(moves) < 2 {
+		return false
+	}
+	moves = moves[max(0, len(moves)-p.Burst):]
+	lastReturn := 0
+	for i := range moves {
+		m := &moves[i]
+		if m.Kind != EventRoam && m.Kind != EventInterAC {
+			return false
+		}
+		verified, ok := p.Transition(m.From, m.To)
+		if !ok || verified.Kind != m.Kind || !verified.At.Equal(m.At) {
+			return false
+		}
+		if i == 0 {
+			continue
+		}
+		prev := &moves[i-1]
+		if !sameStop(prev.To, m.From) {
+			return false
+		}
+		if p.returnTrip(prev, m) > 0 {
+			lastReturn = i
+		}
+	}
+	// A return already counted in this window is not a fresh burst.
+	if lastReturn > 0 {
+		return lastReturn == len(moves)-1
+	}
+	return len(p.burst(moves)) > 0
+}
+
+// The time between departure and arrival polls at one stop may exceed
+// Window even though all intermediate polls were timely.
+func sameStop(arrival, departure Observation) bool {
+	if arrival.At.Equal(departure.At) {
+		return sameSighting(arrival, departure)
+	}
+	sameAP := arrival.Host == departure.Host && arrival.DeviceKey == departure.DeviceKey &&
+		arrival.AP == departure.AP && compatibleAPIDs(arrival, departure)
+	return sameAP && departure.At.After(arrival.At) && arrival.MAC == departure.MAC &&
+		arrival.Start == departure.Start && arrival.SSID == departure.SSID
+}
+
+func (p Params) returnTrip(prev, cur *Event) time.Duration {
+	if cur.To.position() != prev.From.position() {
+		return 0
+	}
+	trip := cur.At.Sub(prev.At)
+	if trip <= 0 || trip > p.Window {
+		return 0
+	}
+	return trip
+}
+
 // pingPong finds A→B→A returns within the window, or a burst of roams
 // among few APs within an hour.
 func (p Params) pingPong(events []Event) *PingPong {
@@ -244,12 +337,9 @@ func (p Params) pingPong(events []Event) *PingPong {
 	pp := &PingPong{}
 	var involved []Event
 	for i := 1; i < len(moves); i++ {
-		prev, cur := moves[i-1], moves[i]
-		if cur.To.position() != prev.From.position() {
-			continue
-		}
-		if trip := cur.At.Sub(prev.At); trip > 0 && trip <= p.Window {
-			involved = append(involved, prev, cur)
+		prev, cur := &moves[i-1], &moves[i]
+		if trip := p.returnTrip(prev, cur); trip > 0 {
+			involved = append(involved, *prev, *cur)
 			pp.Bounces++
 			if pp.Fastest == 0 || trip < pp.Fastest {
 				pp.Fastest = trip

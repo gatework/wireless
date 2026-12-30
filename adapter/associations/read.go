@@ -57,7 +57,7 @@ func Read(ctx context.Context, path, collectionID, subject string, selection dev
 		}
 		// Keep the outer generation guard around the private replay. A new
 		// publication must not mix an old projection with a different member.
-		return read.readStations(ctx, path, ref)
+		return read.readStations(ctx, db, ref)
 	})
 	if err != nil {
 		return Report{}, err
@@ -229,7 +229,7 @@ func (r reader) readCandidates(ctx context.Context, db *sql.DB, selected map[str
 	return errors.Join(rows.Err())
 }
 
-func (r reader) readStations(ctx context.Context, path string, batch environment.CollectionRef) error {
+func (r reader) readStations(ctx context.Context, db *sql.DB, batch environment.CollectionRef) error {
 	q, err := wireless.ParseQuery(r.Subject)
 	if err != nil {
 		return fmt.Errorf("wireless association subject: %w", err)
@@ -243,7 +243,7 @@ func (r reader) readStations(ctx context.Context, path string, batch environment
 		}
 		c := &r.Candidates[i]
 		if c.DeviceKey != previous {
-			m, err := environment.PinnedMember(ctx, path, batch, c.DeviceKey)
+			m, err := environment.PinnedMemberInView(ctx, db, batch, c.DeviceKey)
 			if err != nil {
 				return err
 			}

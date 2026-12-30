@@ -59,7 +59,7 @@ func routes() []op.Route {
 		{Action: "lookup", Operands: "target"},
 		{Path: "find", Operands: "target"},
 		{Path: "client", Operands: "target", Flags: "since"},
-		{Path: "ap", Flags: "weak limit"},
+		{Path: "ap", Flags: "weak limit state abnormal"},
 		{Path: "auth", Flags: "method user ssid vlan"},
 		{Path: "conflicts", Flags: "ip days"},
 		{Path: "rf", Flags: "band top"},
@@ -171,6 +171,9 @@ func stationInputs(files bool) []any {
 }
 
 func declare(item *op.Operation, id string, fields map[string]any, s scope) {
+	if field, ok := fields["state"].(map[string]any); ok && (id == "ap" || id == "ap.live") {
+		field["enum"] = []string{"idle", "run"}
+	}
 	if dim, ok := fields["dimension"].(map[string]any); ok {
 		var values []string
 		for _, d := range wireless.Dimensions() {

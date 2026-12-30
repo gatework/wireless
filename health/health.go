@@ -165,11 +165,14 @@ func (in *Inspector) run(ctx context.Context, ix *wireless.Index, tracks []roam.
 	var r Report
 	snapshots := ix.Snapshots()
 	fleet, fleetStatus := fleetClients(snapshots, witnesses)
+	if collect && fleetStatus.Complete() {
+		ix = ix.ServiceView(witnessedTunnels(snapshots, witnesses))
+	}
 	for _, s := range snapshots {
 		cov := s.Coverage().With(DimensionFleetClients, fleetStatus).With(DimensionRoaming, evidence.StatusNotRequested)
 		// A complete table with a repeated key cannot identify which
 		// object passed or failed. Keep unrelated dimensions usable.
-		if !fleetStatus.Complete() && s.Clients.Status.Complete() && s.AmbiguousIdentity(wireless.DimensionClients) {
+		if !fleetStatus.Complete() && s.Clients.Status.Complete() && (s.Station != nil || s.AmbiguousIdentity(wireless.DimensionClients)) {
 			cov = cov.With(wireless.DimensionClients, evidence.StatusPartial)
 		}
 		if s.AccessPoints.Status.Complete() && s.AmbiguousIdentity(wireless.DimensionAccessPoints) {

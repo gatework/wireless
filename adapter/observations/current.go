@@ -20,7 +20,10 @@ import (
 	"github.com/gatework/wireless/controller"
 )
 
-type reference struct{ id, key string }
+type reference struct {
+	id, key string
+	at      time.Time
+}
 
 // Keep the latest controller envelope even for a whole-device failure with
 // no coverage. Per-dimension attempts and observations come from NetOps.
@@ -117,29 +120,21 @@ func Current(ctx context.Context, path string, targets []device.Device, dims []e
 		for _, state := range states {
 			byKey[state.DeviceKey] = append(byKey[state.DeviceKey], state)
 		}
-		rows, err := db.QueryContext(ctx, currentSQL, encoded, encoded)
+		refs, err := currentReferences(ctx, db, encoded)
 		if err != nil {
-			return fmt.Errorf("load current controllers: %w", err)
+			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id, key, at string
-			if err := rows.Scan(&id, &key, &at); err != nil {
-				return fmt.Errorf("scan controller publication: %w", err)
-			}
-			published, err := time.Parse(time.RFC3339Nano, at)
-			if err != nil {
-				return fmt.Errorf("parse controller publication: %w", err)
-			}
-			ref := environment.CollectionRef{Environment: name, Module: "wireless", ID: id}
-			current, err := replayCurrent(ctx, path, ref, key, byKey[key])
+		out = slices.Grow(out, len(refs))
+		for _, head := range refs {
+			ref := environment.CollectionRef{Environment: name, Module: "wireless", ID: head.id}
+			current, err := replayCurrent(ctx, db, ref, head.key, byKey[head.key])
 			if err != nil {
 				return err
 			}
-			current.PublishedAt = published
+			current.PublishedAt = head.at
 			out = append(out, current)
 		}
-		return rows.Err()
+		return ctx.Err()
 	})
 	if err != nil {
 		return nil, fmt.Errorf("observations: latest dimensions: %w", err)
@@ -147,11 +142,38 @@ func Current(ctx context.Context, path string, targets []device.Device, dims []e
 	return out, nil
 }
 
+// The read-only view has one connection. Release the metadata cursor before
+// loading the verified members in that same view.
+func currentReferences(ctx context.Context, db *sql.DB, encoded sql.NullString) ([]reference, error) {
+	rows, err := db.QueryContext(ctx, currentSQL, encoded, encoded)
+	if err != nil {
+		return nil, fmt.Errorf("load current controllers: %w", err)
+	}
+	defer rows.Close()
+	var refs []reference
+	for rows.Next() {
+		var ref reference
+		var at string
+		if err := rows.Scan(&ref.id, &ref.key, &at); err != nil {
+			return nil, fmt.Errorf("scan controller publication: %w", err)
+		}
+		ref.at, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, fmt.Errorf("parse controller publication: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load current controllers: %w", err)
+	}
+	return refs, nil
+}
+
 // A failed attempt may refer to a previous success for diagnosis. Only
 // display the failed attempt in the current view. Never substitute an older
 // answer as proof of health, absence, or eligibility for a change.
-func replayCurrent(ctx context.Context, path string, ref environment.CollectionRef, key string, states []environment.DimensionState) (Latest, error) {
-	head, err := environment.PinnedMember(ctx, path, ref, key)
+func replayCurrent(ctx context.Context, db *sql.DB, ref environment.CollectionRef, key string, states []environment.DimensionState) (Latest, error) {
+	head, err := environment.PinnedMemberInView(ctx, db, ref, key)
 	if err != nil {
 		return Latest{}, err
 	}
@@ -168,7 +190,7 @@ func replayCurrent(ctx context.Context, path string, ref environment.CollectionR
 			return m, nil
 		}
 		ref.ID = id
-		v, err := environment.PinnedMember(ctx, path, ref, key)
+		v, err := environment.PinnedMemberInView(ctx, db, ref, key)
 		if err != nil {
 			return environment.Member{}, err
 		}
@@ -255,8 +277,19 @@ func (latest *Latest) addDimension(state environment.DimensionState, m environme
 	if d.HasFallback() {
 		d.Source = cache.SourceFallback
 	}
-	if id == state.AttemptID && (state.Source != d.Source || state.Status != d.Status) || id == state.CollectionID && (!d.ObservedAt.Equal(state.ObservedAt) || !d.Status.Complete()) {
+	if id == state.AttemptID && (state.Source != d.Source || state.Status != d.Status) {
 		return failure.New(failure.CodeStorage, "wireless: dimension receipt mismatch")
+	}
+	// The pinned receipt verifies the command sources. A different attempt
+	// cannot supply a missing source for the selected observation.
+	if id == state.CollectionID {
+		source := state.ObservedSource
+		if source == "" && id == state.AttemptID {
+			source = state.Source
+		}
+		if source != d.Source || !d.ObservedAt.Equal(state.ObservedAt) || !d.Status.Complete() {
+			return failure.New(failure.CodeStorage, "wireless: observation receipt mismatch")
+		}
 	}
 	latest.Receipt.Dimensions = append(latest.Receipt.Dimensions, d)
 	if code := controller.ReceiptFailure(m.Receipt); code != "" {
