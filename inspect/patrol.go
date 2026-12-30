@@ -1,0 +1,381 @@
+package inspect
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/patrol"
+	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/term"
+	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/health"
+)
+
+// Patrol pins authorized controllers and decisions to one database generation.
+// A failed read of an explicitly selected collection never falls back to "current".
+func (r *Reader) Patrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
+	return guarded(ctx, r, func(ctx context.Context) (patrol.Report, error) {
+		return r.patrol(ctx, q)
+	})
+}
+
+func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
+	var p patrol.Report
+	current := r.current("")
+	if len(current) == 0 {
+		return p, environment.ErrReplayUnavailable
+	}
+	if q.After == "" {
+		runs, err := environment.ListScopedBatches(ctx, r.Path, r.ref(""), 2, func(d device.Device) bool {
+			_, ok := current[cache.DeviceKey(d, d.Labels["view"])]
+			return ok && r.permits(d)
+		})
+		if err != nil {
+			return p, err
+		}
+		if len(runs) == 0 {
+			return p, environment.ErrReplayUnavailable
+		}
+		if runs[0].Failed > 0 {
+			p.Gaps = append(p.Gaps, "latest_incomplete")
+			if runs[0].Failed == runs[0].Members && len(runs) > 1 {
+				runs = runs[1:]
+			}
+		}
+		q.After = runs[0].ID
+	}
+	rules, err := catalog()
+	if err != nil {
+		return p, err
+	}
+	b, err := r.readEvaluation(ctx, q.After, Query{}, rules, true)
+	if err != nil {
+		return p, err
+	}
+	p.After = q.After
+	p.Source = "wireless_assessment"
+	if b.reviewed {
+		p.Source = "wireless_offline_review"
+	}
+	if len(current) != len(b.keys) {
+		p.Gaps = append(p.Gaps, "partial_inventory")
+	}
+	var a evaluation
+	if q.Before != "" {
+		a, err = r.readEvaluation(ctx, q.Before, Query{}, rules, true)
+		switch {
+		case errors.Is(err, environment.ErrReplayUnavailable):
+			p.Gaps = append(p.Gaps, "before_assessment_unavailable")
+			a = evaluation{}
+		case err != nil:
+			return patrol.Report{}, err
+		default:
+			p.Before = q.Before
+		}
+	}
+	if !q.Assistant {
+		for key, d := range current {
+			b.names[key] = cmp.Or(d.Name, d.Mgmt.String())
+		}
+	}
+	err = projectPatrol(ctx, &p, q, a, b, rules, r.Freshness)
+	return p, err
+}
+
+// Ordinary collection has no saved assessments. Only in that case evaluate
+// the verified sweep in memory, without mixing current and historical policies.
+func (r *Reader) review(ctx context.Context, e *evaluation, sweeps []*sweep, rules map[assess.RuleID]assess.Meta) error {
+	byHost := make(map[string]*sweep, len(sweeps))
+	witnesses := map[string]health.ClientWitness{}
+	snaps := make([]*wireless.Snapshot, 0, len(sweeps))
+	for _, s := range sweeps {
+		host := s.snapshot.Controller.Host
+		if byHost[host] != nil {
+			return environment.ErrReplayUnavailable
+		}
+		byHost[host] = s
+		snaps = append(snaps, s.snapshot)
+		if ref := s.refs[clients]; e.fleet {
+			ap := s.refs[aps]
+			witnesses[host] = health.ClientWitness{DeviceKey: s.key, ObservationID: ref.ID, ObservedAt: ref.ObservedAt, APObservationID: ap.ID, APObservedAt: ap.ObservedAt}
+		}
+	}
+	report, err := r.Inspector.RunWitnessed(ctx, wireless.NewIndex(snaps...), witnesses)
+	if err != nil {
+		return err
+	}
+	for _, c := range report.Controllers {
+		s := byHost[c.Controller.Host]
+		if s == nil {
+			return environment.ErrReplayUnavailable
+		}
+		r.reviewController(e, s, c, rules)
+	}
+	return ctx.Err()
+}
+
+func (r *Reader) reviewController(e *evaluation, s *sweep, c health.ControllerReport, rules map[assess.RuleID]assess.Meta) {
+	severities := map[assess.RuleID]assess.Severity{}
+	for _, f := range c.Assessment.Findings {
+		severities[f.Rule] = max(severities[f.Rule], f.Severity)
+	}
+	for _, o := range c.Assessment.Rules {
+		if o.Rule == health.RuleDuplicateMAC && !e.fleet {
+			continue
+		}
+		m := rules[o.Rule]
+		ref, ok := s.original(m)
+		if !ok || o.State != assess.RuleRan {
+			if o.State != assess.RuleDisabled {
+				e.incomplete = true
+			}
+			continue
+		}
+		status := "pass"
+		if o.Findings > 0 {
+			status = "fail"
+		} else if c.Unobserved(o.Rule) {
+			status = "unobserved"
+		}
+		base := assess.Observation{DeviceKey: s.key, Rule: string(o.Rule), Status: status, Severity: cmp.Or(severities[o.Rule], m.Severity).String(), ObservationID: ref.ID, ObservedAt: ref.ObservedAt}
+		e.refs[ref.ID] = ref
+		e.rows = append(e.rows, r.Inspector.Outcomes(c, base)...)
+	}
+}
+
+// The decision witness is the oldest required command, but each dimension
+// has a different reuse window. A recent AP table cannot extend client TTL.
+type patrolClocks struct {
+	now      time.Time
+	policy   cache.Policy
+	fleetGap string
+}
+
+func (c patrolClocks) check(at time.Time, ttl time.Duration) string {
+	switch {
+	case at.IsZero() || ttl <= 0 || c.now.IsZero():
+		return "missing_freshness"
+	case at.After(c.now):
+		return "future_evidence"
+	case c.now.Sub(at) > ttl:
+		return "stale_evidence"
+	default:
+		return ""
+	}
+}
+
+// An invalid or future clock takes priority over a stale but genuine sample.
+func clockGap(gap, next string) string {
+	if gap == "" || next == "future_evidence" || gap == "stale_evidence" && next != "" {
+		return next
+	}
+	return gap
+}
+
+func (c patrolClocks) gap(e evaluation, row assess.Observation, m assess.Meta) string {
+	if row.ObservationID == "" || row.ObservedAt.IsZero() {
+		return "incomplete_assessment"
+	}
+	if row.ObservedAt.After(c.now) {
+		return "future_evidence"
+	}
+	samples := e.samples[row.DeviceKey]
+	maxAge := time.Duration(0)
+	gap := ""
+	for _, d := range m.Requires {
+		if d == health.DimensionFleetClients {
+			gap = clockGap(gap, c.fleetGap)
+			continue
+		}
+		ttl := c.policy.TTLOf(d)
+		gap = clockGap(gap, c.check(samples[d], ttl))
+		if maxAge == 0 || ttl < maxAge {
+			maxAge = ttl
+		}
+	}
+	if d := health.Supplemental(m.ID); d != "" && !samples[d].IsZero() {
+		maxAge = c.policy.TTLOf(d)
+		gap = clockGap(gap, c.check(samples[d], maxAge))
+	}
+	if !row.SupportingAt.IsZero() {
+		gap = clockGap(gap, c.check(row.SupportingAt, maxAge))
+	}
+	for _, proof := range row.Evidence {
+		if proof.Dimension == "" || proof.Quality != "complete" || proof.ObservationID == "" {
+			return "incomplete_assessment"
+		}
+		gap = clockGap(gap, c.check(proof.ObservedAt, c.policy.TTLOf(evidence.Dimension(proof.Dimension))))
+	}
+	return gap
+}
+
+func (c patrolClocks) coverage(p *patrol.Report, b evaluation, rules map[assess.RuleID]assess.Meta) bool {
+	fresh := false
+	valid := map[string]bool{}
+	for _, row := range b.rows {
+		if row.Rule == string(health.RuleDuplicateMAC) && !b.fleet {
+			continue
+		}
+		if row.Status != "fail" && row.Status != "pass" {
+			if row.Status == "incomplete" || row.Status == "failed" {
+				p.Gaps = append(p.Gaps, "incomplete_assessment")
+			}
+			continue
+		}
+		code := c.gap(b, row, rules[assess.RuleID(row.Rule)])
+		if code != "" && !slices.Contains(p.Gaps, code) {
+			p.Gaps = append(p.Gaps, code)
+		}
+		if code != "" && code != "stale_evidence" {
+			continue
+		}
+		fresh = fresh || code == ""
+		valid[row.DeviceKey] = true
+		if row.ObservedAt.After(p.ObservedAt) {
+			p.ObservedAt = row.ObservedAt.UTC()
+		}
+	}
+	p.Checked = len(valid)
+	if p.Checked < len(b.keys) {
+		p.Gaps = append(p.Gaps, "assessment_unavailable")
+	}
+	return fresh
+}
+
+func projectPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, a, b evaluation, rules map[assess.RuleID]assess.Meta, policy cache.Policy) error {
+	if a.incomplete || b.incomplete {
+		p.Gaps = append(p.Gaps, "incomplete_assessment")
+	}
+	clocks := patrolClocks{now: q.Now, policy: policy}
+	if b.fleet {
+		for _, key := range b.keys {
+			if code := clocks.check(b.samples[key][clients], policy.TTLOf(clients)); code != "" {
+				clocks.fleetGap = clockGap(clocks.fleetGap, code)
+			}
+		}
+	}
+	fresh := clocks.coverage(p, b, rules)
+	switch {
+	case p.Before == "":
+	case len(a.rows) == 0 || len(b.rows) == 0:
+		p.Gaps = append(p.Gaps, "assessment_unavailable")
+	case !slices.Equal(a.keys, b.keys):
+		p.Gaps = append(p.Gaps, "scope_changed")
+	case a.reviewed != b.reviewed:
+		p.Gaps = append(p.Gaps, "assessment_source_changed")
+	default:
+		p.Comparable = fresh
+		if fresh {
+			alignRegistrations(a, b)
+		}
+	}
+	for _, t := range assess.Compare(a.rows, b.rows) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if (t.Before == nil || t.Before.Status != "fail") && (t.After == nil || t.After.Status != "fail") {
+			continue
+		}
+		row := cmp.Or(t.After, t.Before)
+		if row.Rule == string(health.RuleDuplicateMAC) && (!b.fleet || p.Before != "" && !a.fleet) {
+			continue
+		}
+		obj := object(row.DeviceKey, row.Subject)
+		meta := rules[assess.RuleID(row.Rule)]
+		status := clocks.transition(p, a, b, &t, obj, meta)
+		item := patrolItem(q, obj, a, b, t, meta, status)
+		p.Items = append(p.Items, item)
+	}
+	return ctx.Err()
+}
+
+func (c patrolClocks) transition(p *patrol.Report, a, b evaluation, t *assess.Transition, obj ObjectRef, m assess.Meta) string {
+	if !p.Comparable {
+		t.State = "incomparable"
+	} else if t.State != "incomparable" {
+		if reason := discontinuity(a, b, obj, m); reason != "" {
+			t.State, t.Reason = "incomparable", reason
+		}
+	}
+	code := ""
+	if t.After != nil {
+		code = c.gap(b, *t.After, m)
+		if code != "" {
+			t.State, t.Reason = "incomparable", code
+		}
+	}
+	if t.State == "incomparable" && p.Comparable && t.Reason != "" {
+		p.Gaps = append(p.Gaps, t.Reason)
+	}
+	switch {
+	case t.After != nil && t.After.Status == "fail" && (code == "" || code == "stale_evidence"):
+		return "fail"
+	case t.State == "resolved":
+		return "pass"
+	default:
+		return "unknown"
+	}
+}
+
+func patrolItem(q patrol.Query, obj ObjectRef, a, b evaluation, t assess.Transition, meta assess.Meta, status string) patrol.Item {
+	row := cmp.Or(t.After, t.Before)
+	item := patrol.Item{Subject: cmp.Or(obj.APKey, obj.ObjectKey, obj.DeviceKey), Rule: row.Rule, Severity: meta.Severity.String(), Summary: meta.Title, Change: t.State, Status: status, Next: "wireless.risk.list"}
+	if controller := b.names[obj.DeviceKey]; !q.Assistant && controller != "" {
+		item.Subject = term.SingleLine(controller)
+		if name := cmp.Or(b.names[obj.APKey], a.names[obj.APKey]); name != "" {
+			item.Subject += "/" + term.SingleLine(name)
+		} else if obj.ObjectKey != "" {
+			item.Subject += "/" + obj.ObjectKey
+		}
+	}
+	if obj.RadioID > 0 {
+		item.Subject += "/radio/" + strconv.Itoa(obj.RadioID)
+	}
+	switch {
+	case b.reviewed:
+		item.Next = "wireless.controller.get"
+	case !a.reviewed && len(a.keys) > 0:
+		item.Next = "wireless.risk.compare"
+	}
+	switch status {
+	case "pass":
+		item.Summary = "本轮复核通过，上轮发现" + meta.Title
+	case "unknown":
+		item.Summary = "证据不足，需复核" + meta.Title
+	case "fail":
+		patrolImpact(&item, obj, meta.ID)
+		if severity, err := assess.ParseSeverity(row.Severity); err == nil {
+			item.Severity = severity.String()
+		}
+	}
+	for _, o := range []*assess.Observation{t.Before, t.After} {
+		if o != nil && o.ObservationID != "" {
+			item.Evidence = append(item.Evidence, o.ObservationID)
+		}
+	}
+	return item
+}
+
+// A pinned observation cannot establish AP history. As in risk.summary, keep
+// the finding, but do not promote an idle registration to a physical outage.
+func patrolImpact(item *patrol.Item, obj ObjectRef, rule assess.RuleID) {
+	o := health.Occurrence{Finding: &assess.Finding{Rule: rule}}
+	if o.NeedsVerification() {
+		item.Summary += "，影响待核"
+		return
+	}
+	item.Impact = 1
+	if rule == health.RuleAPEchoLoss {
+		item.Unit = "条 CAPWAP 隧道"
+		return
+	}
+	item.Unit = cmp.Or(map[string]string{"ap": "条 AP 观测", "radio": "射频", "client": "终端", "controller": "控制器"}[obj.Kind], "对象")
+}

@@ -34,7 +34,7 @@ func (rt Runtime) reader(ctx context.Context, env string, policy bool) (*inspect
 		rt.Home, _ = os.UserHomeDir()
 	}
 	opts := bootstrap.Options{Offline: true, Current: true, Environment: env, Home: rt.Home, Environ: rt.Environ, ConfigPath: rt.Settings, NoSettings: rt.NoSettings}
-	if rt.Bound {
+	if rt.Bound || rt.Environment != "" {
 		opts.OperatorEnvironment = cmp.Or(rt.Environment, "default")
 	}
 	cfg, err := bootstrap.Load(ctx, opts)
@@ -68,6 +68,7 @@ func (rt Runtime) reader(ctx context.Context, env string, policy bool) (*inspect
 	}
 	if policy {
 		r.Inspector, err = cfg.Inspector(ctx)
+		r.Freshness = cfg.Cache.Cache()
 	}
 	return r, err
 }

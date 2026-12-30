@@ -38,7 +38,11 @@ func (e *evaluation) recordHardware(device string, rows []wireless.AccessPoint) 
 		ap := &rows[i]
 		id := hardware{mac: ap.MAC, serial: ap.HardwareSerial(), model: ap.Model, inventory: claims}
 		id.ambiguous = claims.serials[id.serial] > 1 || !id.mac.Unicast() || claims.macs[id.mac] > 1
-		e.hardware[APKey(device, ap.Name)] = id
+		key := APKey(device, ap.Name)
+		e.hardware[key] = id
+		if e.names != nil {
+			e.names[key] = ap.Name
+		}
 	}
 }
 
