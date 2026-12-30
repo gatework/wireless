@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/wireless"
+	"github.com/gatework/wireless/health"
 	"github.com/gatework/wireless/inspect"
 )
 
@@ -43,6 +44,10 @@ func (a *app) inspectionKey(key string) string {
 
 func (a *app) renderInventory(v inspectionView, doc map[string]any) error {
 	switch p := doc["result"].(type) {
+	case inspect.Page[inspect.Coverage]:
+		return a.renderCoverage(v, p)
+	case inspect.Page[inspect.Redundancy]:
+		return a.renderRedundancy(v, p)
 	case inspect.Page[inspect.CollectionChoice]:
 		return a.renderCollections(v, p)
 	case inspect.Page[inspect.RiskGroup]:
@@ -70,6 +75,12 @@ func (a *app) renderInventory(v inspectionView, doc map[string]any) error {
 		if err := renderBatch(a, v, msgBatchAPs, p, t); err != nil {
 			return err
 		}
+		if v.spec.Name == "ap.list" && !p.Scope.InventoryOnly && len(p.Rows) > 0 && onlyClientGaps(p.EvidenceIssues) {
+			args := maps.Clone(v.args)
+			args["inventory_only"] = true
+			next := a.candidateArgs(v, args, p.Scope.CollectionID)
+			a.printf(msgAPInventoryOnly, a.nextCommand(next...))
+		}
 		if p.Unique != nil && p.Total > 1 && len(p.Rows) > 0 {
 			a.printf(msgMultipleAPMatches)
 		}
@@ -93,6 +104,15 @@ func (a *app) renderInventory(v inspectionView, doc map[string]any) error {
 	default:
 		return a.renderNetworkRows(v, doc)
 	}
+}
+
+func onlyClientGaps(issues []inspect.EvidenceIssue) bool {
+	for _, issue := range issues {
+		if issue.Dimension != wireless.DimensionClients {
+			return false
+		}
+	}
+	return len(issues) > 0
 }
 
 func (a *app) apFollowUps(name string, scope inspect.Scope, obj inspect.ObjectRef) {
@@ -139,6 +159,10 @@ func renderBatch[T any](a *app, v inspectionView, title string, p inspect.Page[T
 	a.printf(msgBatchSource, source, scope.CollectionID, window.text())
 	a.printf(msgSavedScope, scope.Environment, scope.Devices, p.Offset, p.Limit)
 	a.batchGaps(p.Gaps)
+	if scope.Rule == string(health.RulePingPong) && slices.Contains(p.Gaps, "roaming_history_required") {
+		a.roamingHint(scope)
+		return nil
+	}
 	filters := maps.Clone(v.args)
 	delete(filters, "limit")
 	delete(filters, "offset")
@@ -154,7 +178,7 @@ func renderBatch[T any](a *app, v inspectionView, title string, p inspect.Page[T
 		}
 		switch {
 		case p.Total > 0:
-			a.emptySavedPage(args, p.Total, p.Limit)
+			savedPage(a, args, p)
 		case len(p.Gaps) > 0:
 			a.printf(msgBatchNoRows)
 			a.batchHint(scope.DeviceKey)
@@ -170,7 +194,7 @@ func renderBatch[T any](a *app, v inspectionView, title string, p inspect.Page[T
 		a.printf(msgBatchKeys)
 	}
 	if p.NextOffset > 0 {
-		a.savedPage(args, p.NextOffset, p.Limit)
+		savedPage(a, args, p)
 	}
 	return nil
 }
@@ -190,7 +214,7 @@ func (a *app) controllerBatches(p inspect.Page[inspect.Controller]) error {
 		args = append(args, "--verbose")
 	}
 	if len(p.Rows) == 0 && p.Total > 0 {
-		a.emptySavedPage(args, p.Total, p.Limit)
+		savedPage(a, args, p)
 		return nil
 	}
 	choices := inspect.CollectionChoices(p.Rows, "controller.get", "")
@@ -220,7 +244,7 @@ func (a *app) controllerBatches(p inspect.Page[inspect.Controller]) error {
 		a.printf(msgBatchVerbose)
 	}
 	if p.NextOffset > 0 {
-		a.savedPage(args, p.NextOffset, p.Limit)
+		savedPage(a, args, p)
 	}
 	if len(choices) == 0 {
 		a.printf(msgBatchNone)
@@ -269,26 +293,47 @@ func (a *app) renderNetworkRows(v inspectionView, doc map[string]any) error {
 		for _, r := range p.Rows {
 			t.add(a.inspectionKey(r.Object.DeviceKey), a.comparisonObject(r.Object), firstNonEmpty(severityWords[r.Severity], r.Severity), inspectConfirmation[r.Confirmation], dash(shiftRules[assess.RuleID(r.Rule)].title), r.Rule)
 		}
-		return renderBatch(a, v, msgBatchRisk, p, t)
+		if err := renderBatch(a, v, msgBatchRisk, p, t); err != nil {
+			return err
+		}
+		// AP keys in the table are shortened. Keep the full identity, both
+		// ends of the authorized scope and this exact batch in the drill-down.
+		for i, row := range p.Rows {
+			obj := row.Object
+			if row.Rule == string(health.RuleAPNotRunning) && obj.DeviceKey != "" && obj.APKey != "" {
+				a.printf(msgInspectRiskPeer, i+1, a.nextCommand("inspect", "ap", "peers", "--collection-id", p.Scope.CollectionID, "--device-key", obj.DeviceKey, "--ap-key", obj.APKey))
+				break
+			}
+		}
+		return nil
 	default:
 		return a.renderChecks(v, doc["result"])
 	}
 }
 
+func collectionArgs(scope inspect.Scope) []string {
+	args := savedDevice([]string{"inspect", "collection", "resolve", "--operation", scope.Operation}, scope)
+	if scope.Rule != "" {
+		args = append(args, "--rule", scope.Rule)
+	}
+	return args
+}
+
 func (a *app) renderCollections(v inspectionView, p inspect.Page[inspect.CollectionChoice]) error {
 	a.printf(msgSavedScope, p.Scope.Environment, p.Scope.Devices, p.Offset, p.Limit)
 	a.batchGaps(p.Gaps)
+	if slices.Contains(p.Gaps, "roaming_history_required") {
+		a.roamingHint(p.Scope)
+		return nil
+	}
 	if p.Total == 0 {
 		a.printf(msgBatchNone)
 		a.batchHint(p.Scope.DeviceKey)
 		return nil
 	}
-	args := savedDevice([]string{"inspect", "collection", "resolve", "--operation", p.Scope.Operation}, p.Scope)
-	if p.Scope.Rule != "" {
-		args = append(args, "--rule", p.Scope.Rule)
-	}
+	args := collectionArgs(p.Scope)
 	if len(p.Rows) == 0 {
-		a.emptySavedPage(args, p.Total, p.Limit)
+		savedPage(a, args, p)
 		return nil
 	}
 	t := newTable(headCollectionChoices...)
@@ -299,7 +344,7 @@ func (a *app) renderCollections(v inspectionView, p inspect.Page[inspect.Collect
 		return err
 	}
 	if p.NextOffset > 0 {
-		a.savedPage(args, p.NextOffset, p.Limit)
+		savedPage(a, args, p)
 	}
 	return nil
 }

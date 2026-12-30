@@ -96,9 +96,27 @@ func TestCollectedHealthInspectionRoundTrip(t *testing.T) {
 	if len(saved.Rows) != 1 || saved.Rows[0].State != "persistent" || len(saved.Observations) != 2 {
 		t.Fatalf("lost saved decisions: %+v", saved)
 	}
+	auto := decode[inspect.Page[inspect.Transition]](t, l.run(cli.ExitOK, nil, "inspect", "risk", "compare", "--rule", rule, "--select", "id=ac1")).Result
+	if auto.Scope.Before != before || auto.Scope.After != after || auto.Scope.Environment != "lab" ||
+		len(auto.Rows) != 1 || auto.Rows[0].State != "persistent" || auto.Rows[0].Object != saved.Rows[0].Object {
+		t.Fatalf("automatic comparison diverged from pinned decisions: %+v", auto)
+	}
 	actual := decode[inspect.Page[inspect.Finding]](t, l.run(cli.ExitOK, nil, "inspect", "risk", "list", "--collection-id", after, "--rule", rule)).Result
 	if len(actual.Rows) != 1 || actual.Rows[0].Object != saved.Rows[0].Object || actual.Rows[0].Measurement == nil || actual.Rows[0].Measurement.Value != 82 || !slices.Contains(actual.Rows[0].EvidenceRefs, saved.Rows[0].After.ObservationID) {
 		t.Fatalf("reassessment lost the object or its witness: %+v", actual)
+	}
+}
+
+func TestHealthPreviewAndReusedPair(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, true)
+	l.run(cli.ExitOK, nil, "health", "--collect", "--dry-run", "--all")
+	l.run(cli.ExitOK, [][]step{fullSweep(t)}, "health", "--collect", "--all")
+	l.run(cli.ExitIncomplete, nil, "inspect", "risk", "compare")
+	l.run(cli.ExitIncomplete, nil, "health", "--collect", "--all", "--max-age", "10m")
+	code, text, diag := labRun(t, l.home, "inspect", "risk", "compare", "--settings", l.settings)
+	if code != cli.ExitIncomplete || !strings.Contains(text, "独立证据") || !strings.Contains(text, "inspect assessment list") || strings.Contains(text, "已恢复") {
+		t.Fatalf("reused observations should not establish two samples: %d %s %s", code, text, diag)
 	}
 }
 

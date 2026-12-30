@@ -2,7 +2,6 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,13 +10,25 @@ import (
 	"github.com/gatework/netops/v2/device"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/term"
+	"github.com/gatework/wireless/inspect"
 	"github.com/gatework/wireless/internal/inspection"
 )
 
+// These are discovery annotations and CLI checks. The operation registry
+// independently authorizes every requested device.
+func offlineInspection(cmd *cobra.Command) {
+	ncli.ExcludeInheritedFlags(cmd, "snapshot", "live", "env-file", "cache-dir")
+	ncli.SetCommandScope(cmd, "offline_read", "environment")
+}
+
 func (a *app) inspectCommand() *cobra.Command {
 	root := &cobra.Command{Use: "inspect", Short: shortInspect, Example: inspectExamples}
+	offlineInspection(root)
 	groups := map[string]*cobra.Command{}
 	for _, spec := range inspection.Specs() {
+		if !strings.Contains(spec.Name, ".") {
+			continue
+		}
 		name, _, _ := strings.Cut(spec.Name, ".")
 		group := groups[name]
 		if group == nil {
@@ -26,8 +37,10 @@ func (a *app) inspectCommand() *cobra.Command {
 			root.AddCommand(group)
 		}
 		cmd := spec.Command()
+		ncli.SetCommandScope(cmd, "offline_read", "environment")
 		if !a.env.linked && a.env.OperatorEnvironment == "" {
 			a.inspectGuidance(cmd, spec)
+			a.inspectHelp(cmd)
 		}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return a.inspect(cmd, spec) }
 		group.AddCommand(cmd)
@@ -36,11 +49,6 @@ func (a *app) inspectCommand() *cobra.Command {
 }
 
 func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
-	for _, flag := range []string{"snapshot", "live", "env-file", "cache-dir"} {
-		if cmd.Flags().Changed(flag) {
-			return fmt.Errorf("%w: inspect --%s", ncli.ErrUsage, flag)
-		}
-	}
 	args, err := a.inspectionArguments(cmd, spec)
 	if err != nil {
 		return err
@@ -62,13 +70,19 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 		})
 	}
 	view := inspectionView{spec: spec, args: args}
-	if !a.env.linked && !runtime.Bound {
+	if !a.env.linked && !runtime.Bound && strings.Contains(spec.Name, ".") {
 		view.auto = cmd.Flags().Lookup("collection-id") != nil && !cmd.Flags().Changed("collection-id")
 		if err := a.resolveInspection(ctx, cmd, runtime, &view); err != nil {
 			if errors.Is(err, op.ErrArguments) {
 				return a.inspectionArgumentError(cmd, err)
 			}
 			return err
+		}
+		if spec.Name == "risk.compare" && args["before"] == nil && args["after"] == nil {
+			if err := a.resolveComparison(ctx, runtime, args); err != nil {
+				return err
+			}
+			view.auto = true
 		}
 	}
 	reg, err := op.NewRegistry([]op.Operation{item})
@@ -132,7 +146,14 @@ func (a *app) showInspection(v inspectionView, doc map[string]any) error {
 	case a.json:
 		err = term.WriteOutcome(a.env.Stdout, doc)
 	case name == "assessment.list" || name == "risk.compare":
+		if v.auto && doc["result"] != nil {
+			a.printf(msgCompareAuto)
+		}
 		err = a.renderSavedInspection(doc)
+		if err == nil && name == "assessment.list" && doc["result"] == nil {
+			key, _ := v.args["device_key"].(string)
+			a.printf(msgHistoryNext, a.nextCommand(savedDevice([]string{"coverage"}, inspect.Scope{DeviceKey: key})...))
+		}
 	case doc["result"] == nil:
 		if err := a.renderInspectionIssues(doc); err != nil {
 			return err

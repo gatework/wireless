@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -8,7 +9,70 @@ import (
 
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/wireless/inspect"
+	"github.com/gatework/wireless/internal/inspection"
 )
+
+// Only the interactive shortcut discovers IDs. Never skip a newer partial
+// assessment to find a more convenient pair. The actual comparison still
+// verifies each rule, object, policy and observation under its own scope.
+func (a *app) resolveComparison(ctx context.Context, rt inspection.Runtime, args map[string]any) error {
+	item := inspection.AssessmentList().Operation(rt)
+	reg, err := op.NewRegistry([]op.Operation{item})
+	if err != nil {
+		return err
+	}
+	query := map[string]any{"limit": 2}
+	for _, k := range []string{"environment", "device_key"} {
+		if value, ok := args[k]; ok {
+			query[k] = value
+		}
+	}
+	doc, err := reg.Call(ctx, item.ID, query, nil)
+	if err != nil {
+		return err
+	}
+	p, ok := doc["result"].(inspect.Page[inspect.Assessment])
+	if !ok {
+		if !a.json {
+			if err := a.renderInspectionIssues(doc); err != nil {
+				return err
+			}
+			key, _ := args["device_key"].(string)
+			a.printf(msgHistoryNext, a.nextCommand(savedDevice([]string{"inspect", "assessment", "list"}, inspect.Scope{DeviceKey: key})...))
+		}
+		return errIncomplete
+	}
+	if reason := pairGap(p); reason != "" {
+		if !a.json {
+			a.printf("%s", reason)
+			a.printf(msgHistoryNext, a.commandIn(p.Scope.Environment, a.controllers, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope)...))
+		}
+		return errIncomplete
+	}
+	args["before"], args["after"] = p.Rows[1].CollectionID, p.Rows[0].CollectionID
+	args["environment"] = p.Scope.Environment
+	return nil
+}
+
+func pairGap(p inspect.Page[inspect.Assessment]) string {
+	if len(p.Rows) > 0 && p.Rows[0].LinkedOutcomes == 0 {
+		return msgCompareUnlinked
+	}
+	if len(p.Rows) < 2 {
+		return msgCompareNeedTwo
+	}
+	before, after := p.Rows[1], p.Rows[0]
+	if len(p.Gaps) != 0 || p.Scope.Devices < 1 || before.Devices != p.Scope.Devices || after.Devices != p.Scope.Devices {
+		return msgComparePartial
+	}
+	if before.LinkedOutcomes == 0 {
+		return msgCompareBeforeUnlinked
+	}
+	if before.LastObservedAt.IsZero() || !after.FirstObservedAt.After(before.LastObservedAt) {
+		return msgCompareOverlap
+	}
+	return ""
+}
 
 // The registry has already validated and authorized this page. Do not
 // issue another query for totals or expand a command's selected scope.
@@ -32,13 +96,13 @@ func (a *app) renderSavedInspection(doc map[string]any) error {
 func (a *app) renderAssessments(p inspect.Page[inspect.Assessment]) error {
 	if p.Total == 0 {
 		a.printf(msgAssessmentNone)
-		a.printf(msgAssessmentCollect)
+		a.baselinePreview(p.Scope)
 		return nil
 	}
 	a.printf(msgAssessmentSummary, p.Total, len(p.Rows))
 	a.printf(msgSavedScope, p.Scope.Environment, p.Scope.Devices, p.Offset, p.Limit)
 	if len(p.Rows) == 0 {
-		a.emptySavedPage(savedDevice([]string{"inspect", "assessment", "list"}, p.Scope), p.Total, p.Limit)
+		savedPage(a, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope), p)
 		return nil
 	}
 	t := newTable(headAssessments...)
@@ -49,20 +113,44 @@ func (a *app) renderAssessments(p inspect.Page[inspect.Assessment]) error {
 		return err
 	}
 	if p.NextOffset > 0 {
-		a.savedPage(savedDevice([]string{"inspect", "assessment", "list"}, p.Scope), p.NextOffset, p.Limit)
+		savedPage(a, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope), p)
 	}
 	switch {
+	case p.Rows[0].LinkedOutcomes == 0:
+		a.printf(msgCompareUnlinked)
+		a.coverageForAssessment(p.Scope)
+		if p.Scope.DeviceKey == "" {
+			a.baselinePreview(p.Scope)
+		}
 	case p.Total < 2:
 		a.printf(msgAssessmentOne)
-		a.printf(msgAssessmentCollect)
+		a.baselinePreview(p.Scope)
 	case len(p.Rows) > 1:
+		if reason := pairGap(p); reason != "" {
+			a.printf("%s", reason)
+			a.baselinePreview(p.Scope)
+			return nil
+		}
 		// Rows sort newest first. Readers still verify the observation clocks.
 		compare := []string{"inspect", "risk", "compare", "--before", p.Rows[1].CollectionID, "--after", p.Rows[0].CollectionID}
-		a.printf(msgHistoryNext, a.nextCommand(savedDevice(compare, p.Scope)...))
+		a.printf(msgHistoryNext, a.commandIn(p.Scope.Environment, a.controllers, savedDevice(compare, p.Scope)...))
 	default:
-		a.printf(msgAssessmentHint)
+		a.printf(msgAssessmentHint, a.commandIn(p.Scope.Environment, a.controllers, savedDevice([]string{"inspect", "risk", "compare"}, p.Scope)...))
 	}
 	return nil
+}
+
+func (a *app) baselinePreview(s inspect.Scope) {
+	if s.DeviceKey != "" {
+		// A collection selector cannot express an opaque device key.
+		a.coverageForAssessment(s)
+		return
+	}
+	a.printf(msgAssessmentCollect, a.healthPreviewCommand(s.Environment, a.controllers))
+}
+
+func (a *app) coverageForAssessment(s inspect.Scope) {
+	a.printf(msgAssessmentCoverage, a.commandIn(s.Environment, a.controllers, savedDevice([]string{"coverage"}, s)...))
 }
 
 func savedDevice(args []string, scope inspect.Scope) []string {
@@ -72,14 +160,14 @@ func savedDevice(args []string, scope inspect.Scope) []string {
 	return args
 }
 
-func (a *app) emptySavedPage(args []string, total, limit int) {
-	a.printf(msgSavedEmptyPage, total)
-	a.printf(msgHistoryNext, a.nextCommand(append(args, "--offset", "0", "--limit", strconv.Itoa(limit))...))
-}
-
-func (a *app) savedPage(args []string, offset, limit int) {
-	args = append(args, "--offset", strconv.Itoa(offset), "--limit", strconv.Itoa(limit))
-	a.printf(msgHistoryMore, a.nextCommand(args...))
+func savedPage[T any](a *app, args []string, p inspect.Page[T]) {
+	msg, offset := msgHistoryMore, p.NextOffset
+	if len(p.Rows) == 0 {
+		a.printf(msgSavedEmptyPage, p.Total)
+		msg, offset = msgHistoryNext, 0
+	}
+	args = append(args, "--offset", strconv.Itoa(offset), "--limit", strconv.Itoa(p.Limit))
+	a.printf(msg, a.commandIn(p.Scope.Environment, a.controllers, args...))
 }
 
 func (a *app) renderComparison(p inspect.Page[inspect.Transition]) error {
@@ -112,7 +200,7 @@ func (a *app) renderComparison(p inspect.Page[inspect.Transition]) error {
 		args = append(args, "--rule", s.Rule)
 	}
 	if len(p.Rows) == 0 && p.Total > 0 {
-		a.emptySavedPage(args, p.Total, p.Limit)
+		savedPage(a, args, p)
 		return nil
 	}
 	if len(p.Rows) > 0 {
@@ -122,7 +210,7 @@ func (a *app) renderComparison(p inspect.Page[inspect.Transition]) error {
 		a.printf(msgCompareInScope)
 	}
 	if p.NextOffset > 0 {
-		a.savedPage(args, p.NextOffset, p.Limit)
+		savedPage(a, args, p)
 	}
 	a.comparisonNext(p, counts)
 	return nil

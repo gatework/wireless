@@ -9,13 +9,25 @@ const (
 	longHealth = `按值班处置顺序查看巡检结果。默认读取所选控制器的本地证据，列出前 10 组。
 --focus、--severity、--detail 和 --limit 只改变文本视图。JSON、保存的结果和
 --fail-on 始终使用所选范围内的全部原始告警。缺证、待核实均不能证明恢复。
-需要保存一轮新评估时，明确使用 --collect 和 --select 或 --all。`
+需要保存巡检时，用 --dry-run 预览所选设备与维度。授权后用 --collect 和 --select 或 --all。
+预览指定的缓存复用期限时，请同时使用 --collect --dry-run --max-age，预览不连接设备。
+保存两轮后用 inspect risk compare 复验。常规调度单独管理。`
 	healthExamples = `  wireless health
   wireless health --focus ap --severity high --detail
   wireless health --focus redundancy
   wireless health --focus evidence --detail
   wireless health --fail-on high --json
+  wireless health --dry-run --select site=hq
   wireless health --collect --select site=hq`
+
+	flagHealthPreview        = "离线预览保存一轮巡检的采集范围，需 --select 或 --all，不连接设备"
+	msgHealthAll             = "--all 需要配合 --dry-run 预览或 --collect 采集"
+	msgHealthPreviewConflict = "巡检预览不能与 --live 或 --snapshot 同用"
+	msgHealthPreview         = "巡检预览 · 不连接设备，不保存结果。正式巡检会读取运行数据和配置，并在本地保存证据与评估。\n"
+	msgHealthPreviewReuse    = "允许复用缓存，复用的观测不能作为新一轮独立证据。\n"
+	msgHealthPreviewEmpty    = "未匹配到控制器，请核对环境与筛选条件。\n"
+	msgHealthPreviewNext     = "共 %d 台 AC。取得采集授权后使用 --collect，去掉 --dry-run。两轮巡检需保持相同范围。\n"
+
 	flagDetail           = "逐条展示原始证据和核实建议，配合 --limit 0 展开全部"
 	flagFailOn           = "所选范围内任一告警达到级别即触发监控阈值（info/low/medium/high/critical）"
 	flagHealthFocus      = "文本聚焦 ap、redundancy、rf、client、auth、security 或 evidence"
@@ -29,7 +41,7 @@ const (
 	msgHealthMatched     = "当前筛选命中 %d 组、%d 条原始告警。\n"
 	msgHealthNoHit       = "当前筛选没有匹配告警，其他类别和未评估对象仍需单独核对。\n"
 	msgHealthNone        = "可评估范围内未发现告警。\n"
-	msgHealthEmpty       = "缺少可评估的规则结果，无法判断是否正常。\n"
+	msgHealthEmpty       = "值班巡检  %d 台 AC  无法评估，缺少可用的规则结果，不能判断是否正常。\n"
 	msgMoreIssues        = "已显示 %d/%d 组，其余 %d 组可用 --limit 0 展开。\n"
 	msgMoreDetails       = "已显示 %d/%d 条，使用 --limit 0 展开全部原始告警。\n"
 	msgIssueDetail       = "\n[%s · %s] %s  %s\n  %s  %s\n"
@@ -44,7 +56,8 @@ const (
 	msgBaselineNone      = "当前范围没有已保存的巡检基线，暂不能判断新增或恢复。\n"
 	msgBaselineUnknown   = "未能核实巡检基线，仅展示本次证据。\n"
 	msgBaselineFixed     = "固定快照回放，仅展示快照内证据。\n"
-	msgBaselineSaved     = "已保存巡检批次 %s，复验请核对前后两轮的对象、策略和观测时间。\n"
+	msgBaselineSaved     = "已保存巡检批次 %s。核对基线与复验条件  %s\n"
+	msgBaselineSkipped   = "已保存巡检批次 %s。本轮没有完成任何检查，不能用作复验基线。核对采集覆盖  %s\n"
 	msgBaselineCount     = "可见 %d 个已保存巡检批次，尚未比较。复验入口  %s\n"
 	msgBaselinePartial   = "本批证据不完整或复用了缓存。缺少独立观测的检查不能确认恢复。\n"
 	msgShiftClock        = "有 %d 项跨表检查缺少时间或超出比较窗口，相关告警列为待核实。\n"
@@ -107,7 +120,8 @@ var shiftRules = map[assess.RuleID]struct{ focus, title, check string }{
 }
 
 const (
-	msgObservationWindow = "观测时间  %s\n"
-	msgObservationStale  = "证据提醒  过期 %d 台  存在历史回退 %d 台  最近尝试失败 %d 台\n"
-	msgMoreGaps          = "已显示 %d/%d 项证据缺口，使用 --limit 0 展开。\n"
+	msgObservationWindow  = "观测时间  %s\n"
+	msgObservationUnknown = "未取得可核实的观测时间。\n"
+	msgObservationStale   = "证据提醒  过期 %d 台  存在历史回退 %d 台  最近尝试失败 %d 台\n"
+	msgMoreGaps           = "已显示 %d/%d 项证据缺口，使用 --limit 0 展开。\n"
 )

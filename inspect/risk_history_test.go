@@ -64,6 +64,11 @@ func TestAssessmentMetadataIsScopedAndWitnessed(t *testing.T) {
 	sorted := slices.Clone(policies)
 	slices.Sort(sorted)
 	check(2, 5, 2, first, last, sorted)
+	r.Devices = append(r.Devices, device.Device{ID: "ac-new", Mgmt: netip.MustParseAddr("192.0.2.254"), Platform: h3c.Platform})
+	page, err := r.Assessments(t.Context(), Query{})
+	if err != nil || page.Scope.Devices != 3 || len(page.Rows) != 1 || page.Rows[0].Devices != 2 {
+		t.Fatalf("new controller hidden from current coverage: %+v %v", page, err)
+	}
 	r.Authorize = func(d device.Device) bool { return d.ID == "ac0" }
 	check(1, 4, 1, first, first, policies[:1])
 	r.Authorize = func(d device.Device) bool { return d.ID == "ac1" }

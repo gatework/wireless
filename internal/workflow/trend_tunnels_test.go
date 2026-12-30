@@ -148,6 +148,37 @@ func TestTrendTunnelRoleChange(t *testing.T) {
 	}
 }
 
+func TestTrendPartialTablePeriods(t *testing.T) {
+	t.Parallel()
+	split := t0.Add(-time.Hour)
+	for _, tc := range []struct {
+		name              string
+		clientAt, apAt    time.Time
+		previous, current int
+	}{
+		{"separate windows", split.Add(-time.Second), split, 1, 1},
+		{"same window", split, split.Add(time.Second), 0, 1},
+		{"AP outside", split, t0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stationHistory{
+				polls: []tunnelPoll{{"partial", "1", "Master", tc.clientAt, tc.apAt}},
+				editReceipt: func(_ tunnelPoll, r *cache.Receipt) {
+					for i := range r.Dimensions {
+						r.Dimensions[i].Status = evidence.StatusPartial
+					}
+				},
+			}
+			r := replayTunnelTrend(t, trend.BySite, h)
+			if r.Previous.Skipped != tc.previous || r.Current.Skipped != tc.current ||
+				r.Previous.ClientSamples+r.Current.ClientSamples+r.Previous.APSamples+r.Current.APSamples != 0 {
+				t.Fatalf("unexpected coverage: %+v %+v", r.Previous, r.Current)
+			}
+		})
+	}
+}
+
 func TestTrendRejectsDuplicateDimension(t *testing.T) {
 	t.Parallel()
 	at := t0.Add(-time.Minute)

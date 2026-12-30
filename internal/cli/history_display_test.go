@@ -66,10 +66,10 @@ func TestHistoryAssessmentSourceAndPagination(t *testing.T) {
 	t.Parallel()
 	page := inspect.Page[inspect.Assessment]{
 		Scope: inspect.Scope{Environment: "lab", Devices: 1, AuthorizedOnly: true},
-		Total: 2, Limit: 1, NextOffset: 1, Rows: []inspect.Assessment{{CollectionID: "batch-2\x1b", Devices: 1}},
+		Total: 2, Limit: 1, NextOffset: 1, Rows: []inspect.Assessment{{CollectionID: "batch-2\x1b", Devices: 1, Outcomes: 1, LinkedOutcomes: 1}},
 	}
 	historyText(t, func(a *app) error { return a.renderAssessments(page) },
-		"授权", "batch-2", "--offset 1", "--limit 1", "wireless inspect risk compare")
+		"授权", "batch-2", "--offset 1 --limit 1 --environment lab", "wireless inspect risk compare")
 	page.Total, page.NextOffset = 1, 0
 	historyText(t, func(a *app) error { return a.renderAssessments(page) }, "缺少基线")
 	page.Rows = nil
@@ -78,6 +78,34 @@ func TestHistoryAssessmentSourceAndPagination(t *testing.T) {
 	historyText(t, func(a *app) error {
 		return a.renderSavedInspection(map[string]any{"issues": []map[string]any{{"code": "receipt_unverified"}}})
 	}, "证据缺口", "回执未核验", "下一步")
+}
+
+func TestSavedPairNeedsFullIndependentRounds(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	first := inspect.Assessment{CollectionID: "first", Devices: 2, LinkedOutcomes: 1, FirstObservedAt: at, LastObservedAt: at.Add(time.Minute)}
+	latest := inspect.Assessment{CollectionID: "latest", Devices: 2, LinkedOutcomes: 2, FirstObservedAt: at.Add(2 * time.Minute), LastObservedAt: at.Add(3 * time.Minute)}
+	for _, tc := range []struct {
+		name string
+		edit func(*inspect.Assessment)
+		want string
+	}{
+		{"ready", func(*inspect.Assessment) {}, ""},
+		{"partial", func(v *inspect.Assessment) { v.Devices = 1 }, msgComparePartial},
+		{"reuse", func(v *inspect.Assessment) { v.LinkedOutcomes = 0 }, msgCompareUnlinked},
+		{"overlap", func(v *inspect.Assessment) { v.FirstObservedAt = first.LastObservedAt }, msgCompareOverlap},
+		{"backwards", func(v *inspect.Assessment) { v.FirstObservedAt = at.Add(-time.Minute) }, msgCompareOverlap},
+	} {
+		p := inspect.Page[inspect.Assessment]{Scope: inspect.Scope{Environment: "lab", Devices: 2}, Rows: []inspect.Assessment{latest, first}, Total: 2}
+		tc.edit(&p.Rows[0])
+		if got := pairGap(p); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+		text := historyText(t, func(a *app) error { return a.renderAssessments(p) }, "--environment lab")
+		if strings.Contains(text, "--before first --after latest") != (tc.want == "") {
+			t.Fatalf("%s: wrong pair suggestion %q", tc.name, text)
+		}
+	}
 }
 
 func TestHistoryPageKeepsDeviceAndRule(t *testing.T) {

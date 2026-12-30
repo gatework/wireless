@@ -29,21 +29,27 @@ func (a *app) findCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.writeMatches(q, ix.Find(q))
+			a.lookupScope(ix)
+			return a.writeMatches(ix, q, ix.Find(q))
 		},
 	}
 }
 
 // writeMatches preserves the lookup outcome across text and JSON output.
-func (a *app) writeMatches(q wireless.Query, r wireless.Result) error {
+func (a *app) writeMatches(ix *wireless.Index, q wireless.Query, r wireless.Result, clientFlags ...string) error {
 	if a.json {
 		if err := a.emitJSON(r); err != nil {
 			return err
 		}
 	} else if r.Empty() {
 		a.printf(msgNotFound, q.String())
+		a.lookupMiss()
 	} else {
-		return a.renderResult(r)
+		if err := a.renderResult(ix, r); err != nil {
+			return err
+		}
+		a.clientChoices(r.Clients, clientFlags...)
+		a.apChoicesForLookup(r.APs)
 	}
 	if r.Empty() {
 		return errNotFound
@@ -63,7 +69,7 @@ func (a *app) noMatches(query string, empty any) error {
 	return errNotFound
 }
 
-func (a *app) renderResult(r wireless.Result) error {
+func (a *app) renderResult(ix *wireless.Index, r wireless.Result) error {
 	conflicts := groupConflicts(r.Conflicts)
 	sections := []struct {
 		title string
@@ -72,7 +78,7 @@ func (a *app) renderResult(r wireless.Result) error {
 	}{
 		{msgSectionClients, len(r.Clients), clientsTable(r.Clients)},
 		{msgSectionOrphans, len(r.Sessions), sessionsTable(r.Sessions)},
-		{msgSectionAPs, len(r.APs), apsTable(r.APs)},
+		{msgSectionAPs, len(r.APs), apsTable(ix, r.APs)},
 		{msgSectionConfl, len(conflicts), conflictsTable(conflicts)},
 		{msgSectionBlocked, len(r.Blocked), blockedTable(r.Blocked)},
 	}
@@ -126,14 +132,12 @@ func sessionTable(views []wireless.SessionView, states map[*wireless.AuthSession
 	return t
 }
 
-func apsTable(views []wireless.APView) *table {
+func apsTable(ix *wireless.Index, views []wireless.APView) *table {
 	t := newTable(headAPs...)
 	for _, v := range views {
 		ap := v.AP
-		count := fmt.Sprint(v.Clients)
-		if v.APConflict {
-			count = "-"
-		}
+		s, _ := ix.Snapshot(v.Controller.Host)
+		count := apClientCount(s, v.APConflict, v.Clients)
 		t.add(v.Controller.Label(), ap.Name, dash(string(ap.State)), dash(ap.TunnelRole.String()), dash(ap.Model), addrCell(ap.IP), macCell(ap.MAC),
 			count, durationCell(ap.Online), dash(ap.Software))
 	}

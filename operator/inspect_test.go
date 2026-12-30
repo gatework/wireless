@@ -552,7 +552,11 @@ func TestInspectionNativeArgv(t *testing.T) {
 				args["radio_id"], args["weak"], args["device_key"] = 1, false, req.DeviceKey
 			}
 			argv, err := item.CommandLine(args)
-			if err != nil || len(argv) < 5 || strings.Join(argv[:4], " ") != "wireless inspect "+strings.ReplaceAll(spec.Name, ".", " ") {
+			wantRoute := "wireless " + spec.Name
+			if strings.Contains(spec.Name, ".") {
+				wantRoute = "wireless inspect " + strings.ReplaceAll(spec.Name, ".", " ")
+			}
+			if err != nil || len(argv) < 5 || !strings.HasPrefix(strings.Join(argv, " "), wantRoute+" ") {
 				t.Fatal(argv, err)
 			}
 			var stdout, stderr bytes.Buffer

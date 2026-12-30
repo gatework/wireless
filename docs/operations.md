@@ -2,6 +2,32 @@
 
 ## 一、接班时先核对范围和证据
 
+先执行 `wireless patrol`。套件用户可以执行 `netops wireless patrol`，也可以从 `netops patrol --module wireless` 进入。同一环境的这三个入口读取同一批证据。无需填写批次号。
+
+1. 看“最近采集”和“本次评估”。前者显示最近一次可见尝试及失败数，后者显示实际采用的批次范围。一次单机补采可能比常规巡检更新。若只覆盖 1/10 台 AC，先用“查看各控制器数据缺口”核对其他控制器。
+2. 看规则命中和其中的待核实项。告警级别保持不变。高危 AP 未运行可能来自备机登记、预部署或停用，尚不能判断用户中断。运行 `wireless patrol --focus ap` 或用 `--detail` 展开，复制“查历史 AP 告警”，再从明细页复制“同批主备登记”命令。对端不可见时保留待核实状态。重复 MAC 复核要保留整个授权范围。
+3. 对照“同批清单”或“历史清单”的时间和覆盖。清单完整只说明 AP 表可核验。历史清单下仅列按当前策略重算的 AP 未运行和重复 MAC 待核实项，缺少某一行不等于该项通过。它们不计入本轮统计、退出码或恢复判断。限定规则、变化或仅失败时会省略此参考。
+4. 判断变化前先核对常规回执。没有可比的两轮时，`--changes` 空结果不能说明没有变化。`netops schedule plan` 只预览计划。常规调度、人工补采、保存巡检结论是三个不同操作，前两者的执行情况也不能从基线缺失推断。
+
+### 按问题查证
+
+| 值班问题 | 命令 | 判断方法 |
+| --- | --- | --- |
+| 为什么刚采过还显示过期 | `wireless coverage` | 对照每台 AC 的八个维度。AP 与射频来自同一张表。退表示使用先前可用观测，复表示复用 |
+| 哪一次尝试失败了 | `wireless coverage --verbose` | 核对 UTC 尝试时间、失败原因、原观测时间和逐维度有效期。可加 `--select site=hq`、`--exclude id=ac2` 缩小范围 |
+| 怎样补齐过期或缺失的数据 | `wireless coverage` | 看本页缺口总数，复制末尾带 `--dry-run` 的预览。逐台缺口不同或只显示部分控制器时，先核对其中一台 |
+| 哪些风险在第二轮通过了检查 | `wireless inspect risk compare` | 只比较已保存的巡检，复验结果限于当时的观测。不能确认时按提示核对批次 |
+| 为什么 AP 有记录，终端数却是横线 | `wireless inspect ap list --inventory-only` | 终端表缺失或总数与记录数不符时，先按提示查看同一历史批次的 AP 清单。横线表示终端数未核实 |
+| AP 是刚掉线还是长期未运行 | `wireless patrol --focus ap --detail` | 查看每条的独立样本数、状态变化次数及首末时间。一个 Idle 样本只能说明当时未运行 |
+| 两台控制器各报一条是否重复 | `wireless redundancy` | 先看批次覆盖和时间。核对主备配对、共同登记与同角色冲突。复制同批 AP 对端查询验证样本 |
+| 本轮是否也能证明这种配对 | `wireless patrol --focus redundancy` | 只在本批证据完整时给出关系计数。缺证时可查历史清单，禁止把历史计数加到本批 |
+
+简版巡检默认每页 3 条，下一页保留原环境、聚焦范围和筛选。用 `--detail` 或 `--verbose` 展开证据和复核命令，默认每页 50 条。JSON 默认每页 10 条。按 `--limit` 设置页长。巡检使用当前授权范围，按设备缩小范围时使用 `coverage` 和 `redundancy` 的选择器。
+
+一组堆叠有一个逻辑管理入口时登记一次。两台主备各有管理 IP 时两台都登记，同批采集。单侧可见还可能来自授权范围、未配置双隧道或独立部署，需进一步核对配置意图。示例最多给出 3 个可复核对象，不能据此计算比例。
+
+想看本地快照的全网分布、原始严重度和逐项缺口时再运行以下命令。
+
 ```sh
 wireless summary --environment lab --offline
 wireless health --environment lab --offline
@@ -11,7 +37,7 @@ wireless status --environment lab
 
 `summary` 第一屏给出已观测与所选 AC 数、AP、终端和观测窗口。在线率的分母是状态明确的 Run 与 Idle，未知状态单列。每台控制器的行使用原始口径。跨控制器汇总只归并已核实的副本，保留竞争记录。一个 MAC 可有多条关联，不能把 MAC 数直接当作人数。不同时间的表不能当作同时在线的证明。
 
-`health` 第一行保留全部原始告警的严重度分布。规则执行次数按规则与控制器的组合计数。一项检查即使有发现，也可能只评估了部分对象。漫游历史缺失单列，单独缺少这项可选历史不会使退出码变成 1。
+`health` 第一行保留全部原始告警的严重度分布。若没有任何规则运行且没有发现，首行显示“无法评估”，省略告警与分组的零值。此时若也没有 AP 记录，主备数量同样无法判断。规则执行次数按规则与控制器的组合计数。一项检查即使有发现，也可能只评估了部分对象。漫游历史缺失单列，单独缺少这项可选历史不会使退出码变成 1。
 
 | 值班顺序 | 首先核对的证据 | 容易误判的情况 |
 | --- | --- | --- |
@@ -50,7 +76,9 @@ wireless ap AP-1F-01 --environment lab
 
 `--state idle|run` 查询明确状态。`--abnormal` 使用已启用的 AP 未运行、Echo 丢失、射频 Down、信道繁忙规则，并保留同角色冲突。两者可以组合，对 JSON 也执行筛选。启用的检查缺少必要测量时保留已证实的结果，并报告不完整。AP 详情可见对端、关联和 BSS 的证据边界。
 
-AP 历史只用于文本解释。采用近 7 天同一控制器、AP 名、有效序列号与相容 MAC 的独立观测。当前样本及相邻间隔最多 24 小时。至少三次连续 Idle 且跨 24 小时才标记持续离线，至少两次状态转换才提示反复上下线。缺表、采集失败、复用、采样时间倒退、冲突、换机或过长间隔会中断连续判断。固定快照不拼接其他批次。重新观测到 Run 只表示采到了运行状态，风险复验另行判断。
+`ap` 和 `health` 用历史样本解释当前状态。采用近 7 天同一控制器、AP 名、有效序列号与相容 MAC 的独立观测。当前样本及相邻间隔最多 24 小时。至少三次连续 Idle 且跨 24 小时才标记持续离线，至少两次状态转换才提示反复上下线。缺表、采集失败、复用、采样时间倒退、冲突、换机或过长间隔会中断连续判断。固定快照不拼接其他批次。
+
+`patrol --focus ap --detail` 用于判断这次未运行是否刚出现。最近两次从 Run 变为 Idle 提示疑似离线，24 小时内至少两次切换优先提示反复切换。至少三次独立观测均为 Idle、期间无状态变化且跨度达到 7 天，才提示长期未运行。相隔十分钟的两轮可以复验单项风险，无法证明 AP 已经长期离线。重新观测到 Run 也需要按原规则核实恢复。
 
 ### 用户报慢、无法接入、掉线或漫游异常
 
@@ -79,18 +107,69 @@ wireless conflicts --environment lab --days 7
 
 同一控制器的采集批次可能重叠。历史批次顺序与终端表采样顺序冲突时，保留测量，在受影响的时段停止推算漫游和终端小时数。用 `timeline --include-absent` 核对中间是否有完整空表。
 
+时间线、漫游和趋势都包含窗口起点，排除终点。跨窗口采集时，能核实来源、身份、摘要和时间的残缺回显按命令观测时间记录缺口，不能证明终端在线或离线。无法核实命令时按批次开始时间记录失败，复用缓存不算新采样。一次采集中的 AP 表和终端表都不完整时，同一周期计一次跳过，落在两个周期则各计一次。
+
 `auth` 的本地文本查询可用同一 AC 的终端表核对关联。实时请求仍只采集原有会话维度。认证方式不明时，同 MAC 会话不足以确认授权 VLAN 不一致。确认差异后需核对动态授权与业务设计。IP 冲突历史只与报告 AC 的可比终端表对照，历史记录不能单独证明仍在冲突。地址或身份缺测时，无法排除其他占用，已观测到的两个不同 MAC 仍会列出。多 MAC 占用还需检查租约、网段和 VLAN。
 
 本流程参考 [Cisco Catalyst Center 的终端时间线](https://www.cisco.com/c/en/us/td/docs/cloud-systems-management/network-automation-and-management/catalyst-center-assurance/3-3-x/cisco-catalyst-assurance-user-guide-3-3-x/b_cisco_catalyst_assurance_3_2_x_ug_chapter_0111/t_monitor_and_troubleshoot_the_health_of_a_client.html)和 [Mist 的服务体验排查方法](https://www.juniper.net/documentation/us/en/software/mist/mist-wireless/topics/concept/mist-wireless-sle-troubleshooting.html)。先限定对象与时段，再看影响范围与异常证据。当前快照缺少全部接入尝试和连续事件，不能推出接入成功率、精确中断时长或主备切换次数。
 
 ## 三、复验与留痕
 
+### 多台控制器同时无法连接
+
+先用 `wireless coverage` 查看本页各维度的最近尝试。若多台同时显示 `unreachable`，先检查采集端是否在办公网或已通过 VPN 接入管理网。确认网络恢复前暂停补采，保留已有告警。单凭连接失败，无法断言 AC 或 AP 离线。
+
+每种失败原因按 AC 去重，统计该原因对应的失败项目。同一台 AC 可能出现在多个原因中。某台 AC 的一条命令超时，之前已完成的表仍然有效。回退到旧观测时，同时显示最近一次失败和旧观测的时效。
+
+用 `wireless inspect assessment list` 查看“已关联观测 / 总记录数”。如果 18 项检查全部跳过，列表会保留这一轮，显示 `0 / 18`。这轮无法提供通过或异常的独立证据。若从未取得过有效基线，接通管理网后仍需两轮同范围的有效巡检。只拿到一轮时，无法判断新增或恢复。
+
+### 从采集缺口到巡检基线
+
+先做离线预览。下面示例只看总部，主备控制器各有管理 IP 时应同时出现在预览里。
+
 ```sh
+wireless coverage --environment lab --select site=hq
+wireless health --environment lab --dry-run --select site=hq
+```
+
+覆盖表第一行的范围是当前授权清单，维度统计只覆盖本页。回退和复用属于来源信息，不能与过期、未采等数量相加。观测时间异常的项目应先核实设备时钟和有效期。单表补采只更新采集记录，无法把多次补采拼成一轮巡检。
+
+巡检预览不连接设备，不保存评估。检查控制器、配置读取范围、并发数和超时。托管环境分别列出登录、单条命令、每台控制器的时限。即使每台 AC 的总时限充足，慢命令仍可能先超时。动态清单未解析完时，不能把预览当成最终范围。
+
+获得采集授权后，执行一次 `wireless health --environment lab --collect --select site=hq`，该操作连接设备，读取含配置在内的八个维度，在本地保存证据和评估。先检查回执和覆盖。第二轮应在下一个获准的观测时间使用相同范围。省略 `--max-age` 时巡检重新采集，复用旧证据不能建立独立基线。
+
+```sh
+wireless inspect risk compare --environment lab --select site=hq
+```
+
+命令尝试选择最近两轮已保存的巡检。当前授权范围新增了控制器、两批覆盖不全、时间重叠或缺少可关联观测时，停止自动选择。不会跳过最近的残缺巡检找更早的成功批次。选择具体批次复验或翻页时沿用输出中的两个批次号。手工保存的结果不会生成调度回执，`patrol --changes` 自动比较仍使用常规调度记录。
+
+### 为何常规采集已完成，评估仍不完整
+
+先查看已配置的任务。若计划中有 `wireless.runtime`，再核对该任务的 `regular_receipt`，确认两次尝试的范围、覆盖与观测时间。
+
+```sh
+netops schedule plan --environment lab
+netops schedule status --environment lab --job wireless.runtime --json
+wireless patrol --environment lab --changes
+```
+
+`wireless.fast` 只读终端和两类认证会话。`wireless.runtime` 读七张运行表，配置由 `wireless.running_config` 单独读取。仅有运行表时，两轮可比较的规则仍会显示变化，缺少配置等证据的规则保留待核实。调度需要单独启用，`schedule run --once` 不产生常规回执。这些采集都不会向 `inspect assessment list` 写入巡检结论。
+
+### 固定复查
+
+```sh
+wireless patrol --environment lab --detail
+wireless inspect risk summary --environment lab --rule wireless.duplicate_mac
 wireless inspect assessment list --environment lab
 wireless inspect risk compare --environment lab --before "$BEFORE" --after "$AFTER"
 ```
 
-从已保存的巡检选择前后两批。普通 `health` 和 `--live` 查询不会保存巡检结论。需要积累基线时，授权人员可执行 `wireless health --environment lab --collect --select site=hq`，该操作会连接所选设备并保存本轮评估。保持前后范围一致，确保获取新的独立证据。使用 `--max-age` 复用缓存可能得到一个已保存但不完整的批次。要复验时请省略该参数。
+`patrol` 展示本轮异常和变化。先看覆盖范围和观测时间，最近一次局部采集可能只覆盖一台 AC。`inspect risk summary` 则按所选规则查找授权范围内共同可用的批次。查看同一批次的明细时，请沿用汇总中的批次号。
+
+上一轮缺少控制器或沿用旧终端表时，只要本轮具有完整的跨控制器证据，`patrol` 仍保留本轮重复 MAC 告警。此时变化为不可比较，影响待核实。若本轮缺证，也不能把先前的告警判为已恢复。
+
+普通 `health`、`health --live` 和 `collect` 均不会保存巡检结论。用 `inspect assessment list` 查看已保存巡检，按目标范围选择前后两批。
 
 按设备、对象、规则、策略及观测时间复验，结果区分新增、持续、已恢复和不可比较。只有前次失败，后次明确通过，且身份、策略、回执、时间和必要佐证都可比，才能报告该项已恢复。对象消失、测量缺失或仅有重复回执均不能作为恢复依据。分页统计只覆盖本页，下一页命令保留筛选范围。
 

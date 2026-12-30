@@ -65,15 +65,19 @@ func TestInspectStartupFailure(t *testing.T) {
 func TestInspectProcessCommands(t *testing.T) {
 	t.Parallel()
 	for _, spec := range inspection.Specs() {
-		args := append([]string{"inspect"}, strings.Split(spec.Name, ".")...)
+		path := spec.Name
+		if strings.Contains(spec.Name, ".") {
+			path = "inspect." + path
+		}
+		args := strings.Split(path, ".")
 		args = append(args, "--offset", "1", "--environment", "lab")
 		opts := ncli.ProcessOptions(cli.ProcessCommands, args)
-		if opts.Command != "inspect."+spec.Name || !opts.EnvironmentSet || opts.Environment != "lab" {
-			t.Errorf("inspect %s: startup options %+v", spec.Name, opts)
+		if opts.Command != path || opts.Acquisition || !opts.EnvironmentSet || opts.Environment != "lab" {
+			t.Errorf("%s: startup options %+v", path, opts)
 		}
 	}
 	for _, cmd := range cli.OperatorCommands().Commands() {
-		if cmd.Name() == "inspect" {
+		if cmd.Name() == "inspect" || cmd.Name() == "coverage" || cmd.Name() == "redundancy" {
 			t.Fatal("native reads must not be registered as linked CLI operations")
 		}
 	}

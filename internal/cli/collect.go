@@ -138,7 +138,14 @@ func (a *app) previewCollect(ctx context.Context, dims []evidence.Dimension, par
 			return err
 		}
 	} else {
-		a.printf(msgCollectionPlan, result.Plan.Requested, result.Plan.Parallel, result.Plan.MaxAge)
+		labels := make([]string, 0, len(result.Plan.Requested))
+		for _, dim := range result.Plan.Requested {
+			labels = append(labels, collectLabels[dim])
+		}
+		a.printf(msgCollectionPlan, len(labels), strings.Join(labels, "、"), result.Plan.Parallel, result.Plan.MaxAge)
+		if c := result.Concurrency; c != nil {
+			a.printf(msgCollectionLimits, c.LoginTimeout, c.CommandTimeout, c.DeviceTimeout)
+		}
 		for _, d := range result.Targets {
 			a.printf("%s\n", d.Label())
 		}

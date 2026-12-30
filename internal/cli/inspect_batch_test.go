@@ -120,6 +120,11 @@ func TestInspectBatchGuidance(t *testing.T) {
 		{"client diagnose --target invalid", "--target"},
 		{"ap list --live", "--live"},
 		{"risk compare", "inspect assessment list"},
+		{"risk compare --before old", "--after"},
+		{"risk compare --after new", "--before"},
+		{"risk compare --before= --after new", "inspect assessment list"},
+		{"risk compare --offset 1", "翻页"},
+		{"risk compare --rule invalid", "--rule"},
 	} {
 		args := append([]string{"inspect"}, strings.Fields(tc.cmd)...)
 		code, text, diag := labRun(t, home, args...)
@@ -150,6 +155,59 @@ func TestInspectBatchMissingController(t *testing.T) {
 	}
 }
 
+func TestInspectPeerBatchScope(t *testing.T) {
+	t.Parallel()
+	home := inspectFleet(t, floorAP)
+	key := cache.DeviceKey(batchController("ac1", "198.51.100.1"), "")
+	for _, anchor := range [][]string{{"--ac", "198.51.100.1"}, {"--device-key", key}} {
+		args := append([]string{"inspect", "ap", "peers", "--ap", "10"}, anchor...)
+		code, text, diag := labRun(t, home, args...)
+		if code != cli.ExitIncomplete || strings.Contains(text, "自动选用") ||
+			!strings.Contains(text, "2 台") || !strings.Contains(text, "--collection-id fleet") ||
+			!strings.Contains(text, "--device-key "+key) || !strings.Contains(text, "--ap 10") {
+			t.Fatalf("incomplete peer selection: %d %s %s", code, text, diag)
+		}
+		code, text, diag = labRun(t, home, append(args, "--collection-id", "fleet")...)
+		if code != cli.ExitIncomplete || !strings.Contains(text, "无法确认对端") {
+			t.Fatalf("explicit peer inspection: %d %s %s", code, text, diag)
+		}
+	}
+	other := batchController("ac2", "198.51.100.2")
+	publishAP(t, home, "peer-only", other, time.Now().UTC().Add(-time.Minute), cache.SourceCollected, otherAP)
+	code, text, diag := labRun(t, home, "inspect", "ap", "peers", "--ac", "198.51.100.1", "--ap", "10")
+	if code != cli.ExitIncomplete || !strings.Contains(text, "--collection-id fleet") ||
+		strings.Contains(text, "peer-only") || strings.Contains(text, "inspect controller list --device-key") {
+		t.Fatalf("suggested a batch without the requested controller: %d %s %s", code, text, diag)
+	}
+}
+
+func TestInspectRiskBatchGuidance(t *testing.T) {
+	t.Parallel()
+	home := inspectFleet(t, floorAP, otherAP)
+	code, text, diag := labRun(t, home, "inspect", "risk", "summary", "--rule", "wireless.duplicate_mac")
+	if code != cli.ExitOK || !strings.Contains(text, "自动选用") || !strings.Contains(text, "fleet") {
+		t.Fatalf("complete fleet: %d %s %s", code, text, diag)
+	}
+	code, text, diag = labRun(t, home, "inspect", "risk", "list", "--rule", "wireless.duplicate_mac", "--ac", "198.51.100.1")
+	if code != cli.ExitIncomplete || !strings.Contains(text, "至少有两台") || strings.Contains(text, "--collection-id fleet") {
+		t.Fatalf("single AC cannot establish duplicates: %d %s %s", code, text, diag)
+	}
+	for _, cmd := range []string{"risk summary", "risk list --collection-id fleet", "collection resolve --operation risk.list"} {
+		args := append([]string{"inspect"}, strings.Fields(cmd)...)
+		args = append(args, "--rule", "wireless.pingpong", "--select", "id=ac1")
+		code, text, diag = labRun(t, home, args...)
+		if code != cli.ExitIncomplete || !strings.Contains(text, "连续漫游历史") ||
+			!strings.Contains(text, "roam --environment lab --select id=ac1 --offline") ||
+			strings.Contains(text, "inspect controller list") {
+			t.Fatalf("history-only rule: %d %s %s", code, text, diag)
+		}
+		code, text, diag = labRun(t, home, append(args, "--ac", "198.51.100.1")...)
+		if code != cli.ExitIncomplete || !strings.Contains(text, "连续漫游历史") || strings.Contains(text, "roam --") {
+			t.Fatalf("follow-up broadened a device-specific query: %d %s %s", code, text, diag)
+		}
+	}
+}
+
 func TestInspectBatchFailedAttempt(t *testing.T) {
 	t.Parallel()
 	home := labHome(t, ac1)
@@ -173,6 +231,10 @@ func TestInspectBatchFailedAttempt(t *testing.T) {
 	code, text, diag = labRun(t, home, "inspect", "controller", "list")
 	if code != cli.ExitIncomplete || !strings.Contains(text, "*") || !strings.Contains(text, "--collection-id usable") {
 		t.Fatalf("fallback reference: %d %s %s", code, text, diag)
+	}
+	code, text, diag = labRun(t, home, "coverage", "--verbose")
+	if code != cli.ExitIncomplete || !strings.Contains(text, "回退") || !strings.Contains(text, at.UTC().Format("2006-01-02 15:04:05Z")) || !strings.Contains(text, at.Add(-time.Minute).UTC().Format("2006-01-02 15:04:05Z")) {
+		t.Fatalf("coverage lost failed attempt or real observation: %d %s %s", code, text, diag)
 	}
 }
 
@@ -214,5 +276,31 @@ func TestInspectBatchIncompleteCheck(t *testing.T) {
 	code, text, diag := labRun(t, home, "inspect", "ap", "check", "--device-key", key)
 	if code != cli.ExitIncomplete || !strings.Contains(text, "只覆盖部分") || !strings.Contains(text, "--collection-id without-config") || strings.Count(text, "--device-key "+key) != 2 {
 		t.Fatalf("check missing configuration: %d %s %s", code, text, diag)
+	}
+}
+
+func TestInspectAPRiskPeerHint(t *testing.T) {
+	t.Parallel()
+	home := labHome(t, ac1+ac2)
+	d := batchController("ac1", "198.51.100.1")
+	publishAP(t, home, "historical", d, time.Now().UTC().Add(-time.Hour), cache.SourceCollected, batchAPs)
+	publishAP(t, home, "newer", d, time.Now().UTC().Add(-time.Minute), cache.SourceCollected, strings.ReplaceAll(batchAPs, "Idle", "Run"))
+	code, text, diag := labRun(t, home, "inspect", "risk", "list", "--rule", "wireless.ap_not_running", "--collection-id", "historical", "--select", "id=ac1", "--exclude", "id=ac2")
+	if code != cli.ExitOK {
+		t.Fatalf("list: %d %s %s", code, text, diag)
+	}
+	_, hint, ok := strings.Cut(text, "同批主备登记  wireless ")
+	if !ok {
+		t.Fatalf("missing peer review: %s", text)
+	}
+	cmd, _, _ := strings.Cut(hint, "\n")
+	deviceKey := cache.DeviceKey(d, "")
+	want := []string{"inspect", "ap", "peers", "--collection-id", "historical", "--device-key", deviceKey, "--ap-key", inspect.APKey(deviceKey, "hall"), "--environment", "lab", "--select", "id=ac1", "--exclude", "id=ac2"}
+	if cmd != strings.Join(want, " ") {
+		t.Fatalf("unexpected review: %s", cmd)
+	}
+	code, text, diag = labRun(t, home, strings.Fields(cmd)...)
+	if code != cli.ExitIncomplete || !strings.Contains(text, "historical") || !strings.Contains(text, "Idle") || !strings.Contains(text, "无法确认对端") {
+		t.Fatalf("peer review: %d %s %s", code, text, diag)
 	}
 }

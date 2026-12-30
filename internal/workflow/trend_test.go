@@ -162,3 +162,69 @@ func TestTrendCountsOriginalObservationsOnly(t *testing.T) {
 		t.Fatalf("reused or incomplete evidence counted: %+v", r1)
 	}
 }
+
+func TestPartialClientWindow(t *testing.T) {
+	t.Parallel()
+	v := h3c.New(h3c.Options{})
+	d := device.Device{ID: "ac1", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	mac := wireless.MAC{2, 0, 0x5e, 0x10, 0, 1}
+	opts := trend.Options{
+		Window: time.Hour, End: t0, GroupBy: trend.BySite,
+		Quality: quality.DefaultProfile(), Roaming: roam.DefaultParams(),
+	}
+	start := opts.End.Add(-opts.Window)
+	for _, tc := range []struct {
+		name              string
+		at                time.Time
+		previous, current int
+	}{
+		{"at start", start, 0, 1},
+		{"at end", t0, 0, 0},
+		{"malformed reply", start, 0, 1},
+		{"wrong digest", start, 1, 0},
+		{"wrong clock", start, 1, 0},
+		{"fallback", start, 1, 0},
+		{"reused", start, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := historyFunc(func(_ context.Context, _, _ time.Time, visit func(string, time.Time, device.Device, capture.Capture, cache.Receipt) error) error {
+				o := clientPoll(tc.at, mac)
+				if tc.name == "malformed reply" {
+					o.Raw = "-----"
+				}
+				c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{o}}
+				r := ops.Receipt(d, v, []evidence.Dimension{wireless.DimensionClients}, c, cache.SourceCollected, nil)
+				dim := &r.Dimensions[0]
+				dim.Status, r.Failure = evidence.StatusPartial, failure.CodeIncomplete
+				switch tc.name {
+				case "malformed reply":
+					dim.Status, r.Failure = evidence.StatusComplete, ""
+				case "wrong digest":
+					c.Outputs[0].Raw += "changed"
+				case "wrong clock":
+					dim.ObservedAt = tc.at.Add(time.Minute)
+				case "fallback":
+					dim.Commands[0].Source = cache.SourceFallback
+				case "reused":
+					dim.Source, r.Failure = cache.SourceReused, ""
+				}
+				return visit("crossing", tc.at.Add(-time.Second), d, c, r)
+			})
+			report, err := workflow.Trend(t.Context(), h, v, opts, nil)
+			if err != nil || report.Previous.Skipped != tc.previous || report.Current.Skipped != tc.current ||
+				report.Previous.ClientSamples+report.Current.ClientSamples != 0 {
+				t.Errorf("skipped %d/%d, want %d/%d: %v", report.Previous.Skipped, report.Current.Skipped, tc.previous, tc.current, err)
+			}
+			tracks, found, err := workflow.Mobility(t.Context(), h, v, start, t0, opts.Roaming, nil)
+			if err != nil || found != (tc.current != 0) || len(tracks) != 0 {
+				t.Errorf("mobility found=%v tracks=%d: %v", found, len(tracks), err)
+			}
+			tl, err := workflow.Timeline(t.Context(), h, v, mac, start, t0, opts.Roaming, nil)
+			if err != nil || len(tl.Events) != tc.current || tl.ClientSamples != 0 ||
+				tc.current == 1 && (tl.Events[0].Kind != "gap" || !tl.Events[0].ObservedAt.Equal(tc.at)) {
+				t.Errorf("unexpected timeline: %+v %v", tl, err)
+			}
+		})
+	}
+}

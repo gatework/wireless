@@ -10,6 +10,7 @@ import (
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/health"
 )
@@ -34,6 +35,11 @@ func PrimaryDimensions(operation, rule string) []evidence.Dimension {
 	if rule != "" {
 		if operation != "risk.list" && operation != "risk.summary" {
 			return nil
+		}
+		// Fleet coverage is derived from the individual client tables.
+		// There is no separate fleet_clients command in the store.
+		if rule == string(health.RuleDuplicateMAC) {
+			return []evidence.Dimension{clients}
 		}
 		rules, err := catalog()
 		if err != nil {
@@ -113,10 +119,10 @@ func CollectionChoices(rows []Controller, operation, rule string) []CollectionCh
 			}
 		}
 	}
-	return rankChoices(byID, required, len(rows))
+	return rankChoices(byID, required, len(rows), rule)
 }
 
-func rankChoices(byID map[string]*coverage, required []evidence.Dimension, total int) []CollectionChoice {
+func rankChoices(byID map[string]*coverage, required []evidence.Dimension, total int, rule string) []CollectionChoice {
 	choices := make([]CollectionChoice, 0, len(byID))
 	for id, c := range byID {
 		v := CollectionChoice{
@@ -144,6 +150,14 @@ func rankChoices(byID map[string]*coverage, required []evidence.Dimension, total
 		if c.future {
 			v.Reasons = append(v.Reasons, "future_observation")
 		}
+		if rule == string(health.RuleDuplicateMAC) {
+			switch {
+			case total < 2:
+				v.Reasons = append(v.Reasons, "fleet_scope_required")
+			case !c.window.aligned():
+				v.Reasons = append(v.Reasons, "observation_time_mismatch")
+			}
+		}
 		v.Recommended = len(v.Reasons) == 0
 		choices = append(choices, v)
 	}
@@ -164,23 +178,21 @@ func (r *Reader) ResolveCollection(ctx context.Context, q Query) (Page[Collectio
 		if err != nil {
 			return p, err
 		}
-		p.Scope.RequiredDimensions = PrimaryDimensions(q.Operation, q.Rule)
-		keys := slices.Sorted(maps.Keys(r.current(q.DeviceKey)))
-		if len(keys) > 0 && q.Rule == string(health.RulePingPong) {
-			p.Scope.Devices = len(keys)
-			p.gap("roaming_history_required")
-			return p, ctx.Err()
-		}
-		allowed, err := r.controllerStates(ctx, keys, p.Scope.RequiredDimensions)
+		keys, err := r.collectionKeys(q)
 		if err != nil {
 			return p, err
 		}
-		rows := make([]Controller, len(keys))
-		for i, k := range keys {
-			rows[i] = Controller{DeviceKey: k, Dimensions: allowed[k]}
+		p.Scope.Devices = len(keys)
+		p.Scope.RequiredDimensions = PrimaryDimensions(q.Operation, q.Rule)
+		if q.Rule == string(health.RulePingPong) {
+			p.gap("roaming_history_required")
+			return p, ctx.Err()
 		}
-		p.Scope.Devices = len(rows)
-		for _, v := range CollectionChoices(rows, q.Operation, q.Rule) {
+		choices, err := r.candidates(ctx, keys, p.Scope)
+		if err != nil {
+			return p, err
+		}
+		for _, v := range choices {
 			for _, code := range v.Reasons {
 				p.gap(code)
 			}
@@ -193,4 +205,52 @@ func (r *Reader) ResolveCollection(ctx context.Context, q Query) (Page[Collectio
 		}
 		return p, ctx.Err()
 	})
+}
+
+// For ap.peers the device identifies one end of the tunnel. Both the
+// anchor and any corroborating controllers must be visible to the caller.
+func (r *Reader) collectionKeys(q Query) ([]string, error) {
+	filter := q.DeviceKey
+	if q.Operation == "ap.peers" {
+		filter = ""
+	}
+	current := r.current(filter)
+	if _, ok := current[q.DeviceKey]; len(current) == 0 || q.DeviceKey != "" && !ok {
+		return nil, environment.ErrReplayUnavailable
+	}
+	return slices.Sorted(maps.Keys(current)), nil
+}
+
+func (r *Reader) candidates(ctx context.Context, keys []string, scope Scope) ([]CollectionChoice, error) {
+	allowed, err := r.controllerStates(ctx, keys, scope.RequiredDimensions)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]Controller, len(keys))
+	for i, k := range keys {
+		rows[i] = Controller{DeviceKey: k, Dimensions: allowed[k]}
+	}
+	choices := CollectionChoices(rows, scope.Operation, scope.Rule)
+	if scope.Operation == "ap.peers" && scope.DeviceKey != "" {
+		// Score the full scope first, then omit unusable links to a batch
+		// discovered solely on a different controller.
+		choices = slices.DeleteFunc(choices, func(c CollectionChoice) bool {
+			return !slices.ContainsFunc(allowed[scope.DeviceKey], func(s environment.DimensionState) bool {
+				return s.CollectionID == c.CollectionID
+			})
+		})
+	}
+	// Only one otherwise eligible batch needs a membership check. A
+	// scoped subset must not certify a fleet-wide claim.
+	if scope.Rule == string(health.RuleDuplicateMAC) && len(choices) == 1 && choices[0].Recommended {
+		full, err := r.fleetScope(ctx, choices[0].CollectionID, len(keys))
+		if err != nil {
+			return nil, err
+		}
+		if !full {
+			choices[0].Recommended = false
+			choices[0].Reasons = append(choices[0].Reasons, "fleet_scope_required")
+		}
+	}
+	return choices, nil
 }

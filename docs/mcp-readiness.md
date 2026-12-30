@@ -1,8 +1,20 @@
 # 无线 MCP 能力与证据边界
 
-已知管理 IP 时从 `wireless_controller_list` 取设备键。已知要查的对象时从 `wireless_collection_resolve` 选择固定批次。21 项对象查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
+已知管理 IP 时从 `wireless_controller_list` 取设备键。已知要查的对象时从 `wireless_collection_resolve` 选择固定批次。23 项设备范围查询使用独立的输入白名单，结果含授权范围、行、观测和缺口。详见[数据字典与可运行样例](inspect.md)及[JSON Schema](inspect-schema.json)。
 
 有全环境读取授权时，定位某个终端还可直接用 `wireless.find` 或 `wireless.client`。需要把终端、AP、射频和认证表交给另一个程序关联时，先选定批次与控制器，再分表读取 `wireless.model`。一次回放只读本地私有环境库。没有数据时会返回缺口，补采需要单独授权。
+
+## 交接班巡检
+
+使用 `wireless_shift_review` 提示或直接调用 `wireless_patrol`。从统一入口开始时调用 `netops_patrol`，传入 `{"module":"wireless"}`。这些操作仅回放本地记录。
+
+- 先读 `result.reports[].coverage`。比较 `latest.id` 与报告的 `after`，按 `members / selected` 说明本次评估范围。可选的 `reference` 仅保证授权范围内同批 AP 清单完整。其 `checks` 为另一批次的历史复核，保留独立的时间、规则和数量。
+- `result.needs_verification` 是 `result.failures` 的子集。单条看 `confirmation`，变化同时检查报告的 `comparable` 与该条 `change`。不要将两批的数量相加。缺少常规回执或证据过期时不能报告恢复。
+- 用 `next_actions` 或具体结果的 `next_action` 取原生操作 ID 和参数。仅在当前授权下复查。例如 `wireless.risk.list` 对应 `wireless_risk_list`，从明细行取完整设备键与 AP 键，再按该批次调用 `wireless_ap_peers`。HTTP 已绑定环境，个人 stdio 保留环境参数。若没有获准的建议，保留缺口，不补造参数、不自动采集。
+
+`wireless_patrol` 接受 `{"focus":"ap"}` 和 `{"focus":"redundancy"}`，总览同时给 `"module":"wireless"`。聚焦只筛选相关明细，`failures`、`needs_verification` 与退出状态仍覆盖本批全范围。`reports[].breakdown` 是本批观察计数，不能与规则命中相加。AP 条目中的 `assessment.kind` 可能是 `suspected_offline`、`flapping`、`long_idle`、`shared_registration` 或 `needs_verification`。它不改变 `confirmation`。
+
+查询时效用 `wireless_coverage`，查询主备清单用 `wireless_redundancy`。两者可无参数调用，无需先解析批次。固定回放时仅后者接受 `collection_id`。按授权检查 `complete`、`historical` 和 `stale` 后再解释样本。参见[字段与计数](inspect.md)。
 
 ## 设备范围内的工单
 
@@ -21,6 +33,7 @@
 | 运维问题 | 按顺序读取 | 能判断的范围 |
 | --- | --- | --- |
 | 两台控制器是否重复登记 | `ap.list` → `ap.peers` | 对端、角色冲突及全局计数依据，仅限可见的同批设备 |
+| 同一终端是否同时出现在多台 AC | `collection.resolve` 传 `operation=risk.list` 和 `rule=wireless.duplicate_mac` → `risk.list` 带同一规则和推荐批次 | 需要同批全部成员的实采终端表。不要限定单台 AC。遇到 `fleet_scope_required` 时说明缺证，保留设备授权范围 |
 | 剩余 AP 许可 | `controller.get` 或 `risk.list` 加 `wireless.license_low` | 核对 `capacity` 和 `licenses_remaining`，空值不当作零 |
 | 弱信号与繁忙射频 | `client.list` 加 `weak=true` → 同批、同设备、同 AP 和射频的 `radio.list` | 核对观测时间与测量值，高负载本身不能证明用户受影响 |
 | 配置与运行偏差 | `ap.check` → `radio.check`，`bss.list` → `service.check` | 分开核对型号、分组、有效信道和已广播服务。缺少 BSSID 时不能把模板配置当作实际广播 |

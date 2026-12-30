@@ -59,6 +59,16 @@ func ControllerList() Spec {
 	return declare("controller.list", "列出授权控制器和各维度的最近尝试、可用批次及回退状态，可按管理 IP 精确查找。", "", "device_key mgmt_ip", (*inspect.Reader).Controllers)
 }
 
+// AssessmentList discovers saved decisions under the current device filter.
+func AssessmentList() Spec {
+	return declare("assessment.list", "列出授权范围内有已保存巡检结论的批次。", "", "device_key", (*inspect.Reader).Assessments)
+}
+
+// CollectionResolve supplies the same batch decision to CLI shortcuts and machine clients.
+func CollectionResolve() Spec {
+	return declare("collection.resolve", "按目标查询选择授权控制器共有的可用批次。仅 recommended=true 时自动使用该 collection_id，时间为原始观测时间。", "operation", "device_key rule", (*inspect.Reader).ResolveCollection)
+}
+
 // AccessPointList uses the standard ap.list scope and result permissions.
 // Only standalone target resolution supplies a pre-pagination filter.
 func AccessPointList(match func(inspect.AccessPoint) bool) Spec {
@@ -76,8 +86,10 @@ func Specs() []Spec {
 	const batch = "collection_id"
 	const byAP = "device_key ap_key radio_id"
 	return []Spec{
+		declare("coverage", "按授权控制器核对各维度的最近尝试、观测、回退和有效期。只读本地记录。", "", "device_key", (*inspect.Reader).Coverage),
+		declare("redundancy", "核对同批 AP 主备配对、同角色冲突与单侧观测。未指定批次时优先选择授权范围内完整清单，单侧可见不能证明失去保护。", "", batch, (*inspect.Reader).Redundancy),
 		ControllerList(),
-		declare("collection.resolve", "按目标查询选择授权控制器共有的可用批次。仅 recommended=true 时自动使用该 collection_id，时间为原始观测时间。", "operation", "device_key rule", (*inspect.Reader).ResolveCollection),
+		CollectionResolve(),
 		declare("controller.get", "核对指定批次的一台控制器、容量、许可证和各维度覆盖。", "collection_id device_key", "", (*inspect.Reader).Controller),
 		AccessPointList(nil),
 		declare("ap.peers", "核实该 AP 在授权控制器中的主备隧道关系和全局计数依据，不能推断整机角色。", "collection_id device_key ap_key", "", (*inspect.Reader).APPeers),
@@ -93,7 +105,7 @@ func Specs() []Spec {
 		declare("client.associations", "用完整 IP 或 MAC 定位所有候选接入关系，保留多重关联。", "collection_id target", "device_key", (*inspect.Reader).Associations),
 		declare("client.diagnose", "按完整 IP 或 MAC 分层诊断。关联不唯一或证据不足时返回候选与缺口。", "collection_id target", "device_key", (*inspect.Reader).Diagnose),
 		declare("auth.sessions", "查询独立的 802.1X 和 MAC 认证观测，可指定完整 MAC。", batch, "device_key target", (*inspect.Reader).Sessions),
-		declare("assessment.list", "列出授权范围内有已保存巡检结论的批次。", "", "device_key", (*inspect.Reader).Assessments),
+		AssessmentList(),
 		declare("risk.summary", "按规则、级别和核实状态汇总本批次的原始风险。待核实项仍计入，不代表确认故障。", batch, "device_key ap_key rule severity confirmation", (*inspect.Reader).RiskSummary),
 		declare("risk.list", "按当前环境策略重新分析固定批次的风险和证据，不修改原评估。", batch, "device_key ap_key rule severity confirmation", (*inspect.Reader).Risks),
 		declare("risk.compare", "复验两次已保存的巡检，识别新增、持续、恢复和不可比项。", "before after", "device_key rule", (*inspect.Reader).Compare),

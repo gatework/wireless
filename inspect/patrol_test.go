@@ -104,7 +104,7 @@ func TestPatrolTunnelEvidence(t *testing.T) {
 		a, b := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
 		b.reused = tc.reused
 		r := stationSamples(t, 0, a, b)
-		p := patrolStations(t, r)
+		p := patrolStations(t, r, "")
 		// A real duplicate contributes one subject on each controller.
 		duplicates := 0
 		for _, item := range p.Items {
@@ -121,6 +121,80 @@ func TestPatrolTunnelEvidence(t *testing.T) {
 	}
 }
 
+func TestPatrolDuplicateMACWithIncompleteFleet(t *testing.T) {
+	t.Parallel()
+	master, backup := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
+	reused := backup
+	reused.reusedClients = true
+	for _, tc := range []struct {
+		name          string
+		before, after []stationSample
+		want          int
+	}{
+		{"smaller baseline", []stationSample{master}, []stationSample{master, backup}, 2},
+		{"reused baseline", []stationSample{master, reused}, []stationSample{master, backup}, 2},
+		{"reused current", []stationSample{master, backup}, []stationSample{master, reused}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, now := t.TempDir(), stationTime()
+			publishStations(t, root, "earlier", now.Add(-time.Minute), 0, tc.before...)
+			r := publishStations(t, root, "stations", now, 0, tc.after...)
+			p := patrolStations(t, r, "earlier")
+			var n int
+			for _, item := range p.Items {
+				if item.Rule != string(health.RuleDuplicateMAC) {
+					continue
+				}
+				n++
+				if item.Status != "fail" || item.Change != "incomparable" || item.Impact != 0 ||
+					len(item.Evidence) != 1 {
+					t.Fatalf("unverified baseline affected the current claim: %+v", item)
+				}
+			}
+			if n != tc.want || !slices.Contains(p.Gaps, "risk_evidence_incomplete") {
+				t.Fatalf("got %d duplicate claims, want %d, gaps %v", n, tc.want, p.Gaps)
+			}
+		})
+	}
+}
+
+func TestPatrolStoredFleetEvidence(t *testing.T) {
+	t.Parallel()
+	rules, err := catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := stationTime()
+	sweep := func(id string, at time.Time, fleet bool) evaluation {
+		return evaluation{
+			keys: []string{"ac1", "ac2"}, fleet: fleet,
+			samples: map[string]map[evidence.Dimension]time.Time{"ac1": {clients: at}, "ac2": {clients: at}},
+			rows: []assess.Observation{{
+				DeviceKey: "ac1", Rule: string(health.RuleDuplicateMAC), Subject: "client:02:00:5e:10:00:01",
+				Status: "fail", Policy: "stable", ObservationID: id, ObservedAt: at,
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		fleet    bool
+		change   string
+		evidence []string
+	}{
+		{false, "incomparable", []string{"current"}},
+		{true, "persistent", []string{"baseline", "current"}},
+	} {
+		a := sweep("baseline", now.Add(-time.Minute), tc.fleet)
+		b := sweep("current", now, true)
+		p := patrol.Report{Before: "before", After: "after"}
+		err := projectPatrol(t.Context(), &p, patrol.Query{Now: now}, a, b, rules, cache.Policy{DefaultTTL: time.Hour})
+		if err != nil || len(p.Items) != 1 || p.Items[0].Change != tc.change ||
+			p.Items[0].Status != "fail" || !slices.Equal(p.Items[0].Evidence, tc.evidence) {
+			t.Fatalf("fleet=%t: %+v %v", tc.fleet, p, err)
+		}
+	}
+}
+
 func TestPatrolIdleNeedsVerification(t *testing.T) {
 	t.Parallel()
 	master, backup := tunnelSample(t, "Master"), tunnelSample(t, "Backup")
@@ -130,12 +204,20 @@ func TestPatrolIdleNeedsVerification(t *testing.T) {
 	}
 	for _, fleet := range [][]stationSample{{master}, {master, backup}} {
 		r := stationSamples(t, 0, fleet...)
-		p := patrolStations(t, r)
+		p := patrolStations(t, r, "")
 		idle, echo := 0, 0
 		for _, item := range p.Items {
 			switch item.Rule {
 			case string(health.RuleAPNotRunning):
 				idle++
+				if item.Confirmation != ConfirmationNeedsVerification || item.NextAction == nil || item.NextAction.Operation != "wireless.ap.peers" {
+					t.Fatalf("missing registration review: %+v", item)
+				}
+				args := item.NextAction.Arguments
+				peers, err := r.APPeers(t.Context(), Query{CollectionID: args["collection_id"], DeviceKey: args["device_key"], APKey: args["ap_key"]})
+				if err != nil || len(peers.Rows) != 1 {
+					t.Fatalf("invalid peer replay: %+v %v", peers, err)
+				}
 				if item.Status != "fail" || item.Severity != "high" || item.Impact != 0 || item.Unit != "" ||
 					!strings.Contains(item.Summary, "影响待核") || len(item.Evidence) == 0 {
 					t.Errorf("idle registration does not prove a physical outage: %+v", item)
@@ -153,16 +235,16 @@ func TestPatrolIdleNeedsVerification(t *testing.T) {
 	}
 }
 
-func patrolStations(t *testing.T, r *Reader) patrol.Report {
+func patrolStations(t *testing.T, r *Reader, before string) patrol.Report {
 	t.Helper()
-	now := time.Date(2025, 1, 1, 0, 1, 0, 0, time.UTC)
+	q := patrol.Query{Before: before, After: "stations", Now: stationTime().Add(time.Minute)}
 	in, err := health.New(assess.Policy{}, nil, health.Options{Quality: r.Models.Quality, Roaming: r.Models.Roaming})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Inspector = in
 	r.Freshness = cache.Policy{DefaultTTL: time.Hour}
-	p, err := r.Patrol(t.Context(), patrol.Query{After: "stations", Now: now})
+	p, err := r.Patrol(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}

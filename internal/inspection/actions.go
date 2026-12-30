@@ -5,6 +5,7 @@ import "github.com/gatework/wireless/inspect"
 // Each page can suggest another page of the same query and at most one
 // related read. The same transitions constrain both the wire schema and links.
 var relatedRead = map[string]string{
+	"redundancy":          "ap.peers",
 	"controller.list":     "controller.get",
 	"controller.get":      "ap.list",
 	"ap.list":             "radio.list",
@@ -98,6 +99,13 @@ func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
 	// An individual row is a safe destination only when it is the only
 	// result across all pages.
 	switch v := out.single.(type) {
+	case inspect.Redundancy:
+		if len(v.Samples) == 0 {
+			return inspect.Query{}, false
+		}
+		obj := v.Samples[0].Object
+		q.DeviceKey, q.APKey = obj.DeviceKey, obj.APKey
+		return q, inspect.ValidateQuery("ap.peers", q) == nil
 	case inspect.Controller:
 		q.DeviceKey = v.DeviceKey
 		if s.Name == "controller.list" {
