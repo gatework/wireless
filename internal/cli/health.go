@@ -13,6 +13,7 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/term"
 )
 
 const defaultIssueLimit = 10
@@ -25,7 +26,7 @@ type healthView struct {
 }
 
 func (a *app) healthCommand() *cobra.Command {
-	var collect, all bool
+	var collect, all, preview bool
 	var maxAge time.Duration
 	var view healthView
 	var severity, failOn string
@@ -36,27 +37,64 @@ func (a *app) healthCommand() *cobra.Command {
 			if err := view.validate(cmd, a.limit, severity, failOn); err != nil {
 				return err
 			}
-			if err := ncli.ValidateCollection(collect, maxAge); err != nil {
+			if err := ncli.ValidateCollection(collect || preview, maxAge); err != nil {
 				return err
 			}
-			if collect {
+			if collect || preview {
 				if err := a.checkCollectionScope(all, false); err != nil {
 					return err
 				}
 			} else if all {
-				return fmt.Errorf("%w: --all requires --collect", ncli.ErrUsage)
+				return fmt.Errorf("%w: %s", ncli.ErrUsage, msgHealthAll)
+			}
+			if preview {
+				if a.live || a.snapshot != "" {
+					return fmt.Errorf("%w: %s", ncli.ErrUsage, msgHealthPreviewConflict)
+				}
+				return a.previewHealth(cmd.Context(), maxAge)
 			}
 			return a.runHealth(cmd.Context(), view, collect, maxAge)
 		},
 	}
 	f := cmd.Flags()
 	ncli.CollectionFlags(f, &collect, &maxAge)
+	if !a.env.linked && a.env.OperatorEnvironment == "" {
+		f.BoolVar(&preview, "dry-run", false, flagHealthPreview)
+		ncli.SetFlagContract(f.Lookup("dry-run"), ncli.FlagContract{Effect: "offline_read", Exclusive: []string{"live", "snapshot"}})
+		ncli.SetPreviewSchema(cmd, resultSchema("collect.preview"))
+		a.inspectHelp(cmd)
+	}
 	f.BoolVar(&all, "all", false, flagAllControllers)
 	f.BoolVar(&view.detail, "detail", false, flagDetail)
 	f.StringVar(&view.focus, "focus", "", flagHealthFocus)
 	f.StringVar(&severity, "severity", "", flagHealthSeverity)
 	f.StringVar(&failOn, "fail-on", "", flagFailOn)
 	return cmd
+}
+
+// Preview the same complete plan as healthIndex, including the default of
+// forcing fresh observations. No extra operation or collection is needed.
+func (a *app) previewHealth(ctx context.Context, maxAge time.Duration) error {
+	if !a.json {
+		a.printf(msgHealthPreview)
+	}
+	if err := a.previewCollect(ctx, nil, 0, maxAge); err != nil {
+		return err
+	}
+	if len(a.selected) == 0 {
+		if !a.json {
+			a.printf(msgHealthPreviewEmpty)
+		}
+		return term.WithIssue(errIncomplete, term.Issue{Code: "inventory_incomplete", Reason: "no_targets"})
+	}
+	if a.json {
+		return nil
+	}
+	if maxAge > 0 {
+		a.printf(msgHealthPreviewReuse)
+	}
+	a.printf(msgHealthPreviewNext, len(a.selected))
+	return nil
 }
 
 func (v *healthView) validate(cmd *cobra.Command, limit int, severity, failOn string) error {

@@ -23,7 +23,7 @@ import (
 
 type overlapPoll struct {
 	started, recorded int
-	ap                string // empty is a complete absence, "-" not requested, "?" malformed
+	ap                string // empty is a complete absence, "-" not requested, "?" malformed, "!" partial receipt
 }
 
 func overlappingHistory(polls []overlapPoll) historyFunc {
@@ -42,6 +42,9 @@ func overlappingHistory(polls []overlapPoll) historyFunc {
 			}
 			c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{{Command: h3c.CommandClients, RecordedAt: at, Raw: raw}}}
 			r := ops.Receipt(d, v, []evidence.Dimension{wireless.DimensionClients}, c, cache.SourceCollected, nil)
+			if p.ap == "!" {
+				r.Dimensions[0].Status = evidence.StatusPartial
+			}
 			if p.ap == "-" {
 				r.Dimensions[0] = cache.DimensionReceipt{Dimension: wireless.DimensionClients, Status: evidence.StatusNotRequested}
 				c.Outputs = nil
@@ -65,6 +68,7 @@ func TestMovementOverlapPreservesSamples(t *testing.T) {
 		{"absence first", []overlapPoll{{0, 3, ""}, {1, 2, "lab"}, {4, 5, "hall"}}, 3, 2, 0, true},
 		{"absence last", []overlapPoll{{0, 1, "lab"}, {1, 3, "hall"}, {2, 2, ""}}, 3, 2, 0, true},
 		{"partial last", []overlapPoll{{0, 1, "lab"}, {1, 3, "hall"}, {2, 2, "?"}}, 2, 2, 0, true},
+		{"partial receipt last", []overlapPoll{{0, 1, "lab"}, {1, 3, "hall"}, {2, 2, "!"}}, 2, 2, 0, true},
 		{"start outside", []overlapPoll{{-3, 3, ""}, {-2, 2, "lab"}, {4, 5, "hall"}}, 3, 2, 0, true},
 		{"two older then new interval", []overlapPoll{{0, 4, ""}, {1, 2, "lab"}, {2, 3, "hall"}, {4, 5, "west"}, {5, 6, "east"}}, 5, 4, 1, true},
 		{"between disjoint gaps", []overlapPoll{
@@ -99,7 +103,7 @@ func TestMovementOverlapPreservesSamples(t *testing.T) {
 			}
 			m := report.Groups[0].Current
 			skipped := 0
-			if tc.name == "partial last" {
+			if tc.name == "partial last" || tc.name == "partial receipt last" {
 				skipped = 1
 			}
 			if report.Current.Skipped != skipped {

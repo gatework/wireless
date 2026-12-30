@@ -132,11 +132,12 @@ type clientPoll struct {
 }
 
 type stationMember struct {
-	base     StationEvent
-	gaps     []StationEvent
-	snapshot *wireless.Snapshot
-	tunnels  wireless.TunnelView
-	aps      map[string]stationAP
+	base        StationEvent
+	gaps        []StationEvent
+	clientGapAt time.Time
+	snapshot    *wireless.Snapshot
+	tunnels     wireless.TunnelView
+	aps         map[string]stationAP
 }
 
 func newStationReader(v Vendor, clientsOnly bool) stationReader {
@@ -186,8 +187,9 @@ func (r stationReader) selectTables(m *stationMember, d device.Device, c capture
 	if clients, duplicate := historyDimension(dims, wireless.DimensionClients); duplicate {
 		m.gap(wireless.DimensionClients, "incomplete_dimension")
 	} else if clients != nil {
-		if reason := r.selectObservation(d, &selected, c, *clients); reason != "" {
-			m.gap(wireless.DimensionClients, reason)
+		if gap := r.selectObservation(d, &selected, c, *clients); gap.reason != "" {
+			m.clientGapAt = gap.at
+			m.gapAt(wireless.DimensionClients, gap.reason, cmp.Or(gap.at, m.base.ObservedAt))
 		}
 	}
 	// A standby may have fresh AP inventory but no new client poll.
@@ -198,8 +200,8 @@ func (r stationReader) selectTables(m *stationMember, d device.Device, c capture
 	for _, dim := range dims {
 		switch dim.Dimension {
 		case wireless.DimensionDot1X, wireless.DimensionMAC, wireless.DimensionConflicts, wireless.DimensionConfiguration:
-			if reason := r.selectObservation(d, &selected, c, dim); reason != "" {
-				m.gap(dim.Dimension, reason)
+			if gap := r.selectObservation(d, &selected, c, dim); gap.reason != "" {
+				m.gapAt(dim.Dimension, gap.reason, cmp.Or(gap.at, m.base.ObservedAt))
 			}
 		}
 	}

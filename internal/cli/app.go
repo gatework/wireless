@@ -46,6 +46,7 @@ type Env struct {
 	linked              bool
 	OperatorEnvironment string
 	Program             string
+	Suite               bool // netops dispatch removed the wireless subcommand
 	Stdin               io.Reader
 	Stdout, Stderr      io.Writer
 	Environ             []string
@@ -178,16 +179,13 @@ func (a *app) root() *cobra.Command {
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.MaximumNArgs(1)(cmd, args); err != nil {
 				if hint := suggestion(cmd, args[0]); hint != "" {
-					return fmt.Errorf("%w；建议使用 wireless %s", err, hint)
+					return fmt.Errorf("%w；建议使用 %s %s", err, term.ShellCommand(a.program()), hint)
 				}
 				return err
 			}
 			return nil
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if err := validatePatrolFlags(cmd); err != nil {
-				return err
-			}
 			BindResult(cmd)
 			if (cmd.Flags().Changed("cache-dir") || cmd.Flags().Changed("journal")) && layoutFor(a.env).Managed() {
 				return fmt.Errorf("%w: --cache-dir 和 --journal 已停用，请用 netops settings paths --module wireless 查看托管位置", bootstrap.ErrConfig)
@@ -217,6 +215,8 @@ func (a *app) root() *cobra.Command {
 			return a.lookup(cmd.Context(), args[0])
 		},
 	}
+	ncli.SetHelpProgram(root, a.program()...)
+	root.Long = strings.ReplaceAll(root.Long, "wireless ", term.ShellCommand(a.program())+" ")
 	root.Version = ncli.Version()
 	f := root.PersistentFlags()
 	f.BoolVar(&a.noSettings, "no-settings", false, "仅跳过可选模块设置，保留环境配置与凭据")
@@ -233,7 +233,10 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.verbose, "verbose", false, flagVerbose)
 	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(a.settingsCommand(), patrol.Command("wireless", inspection.Patrol, layoutFor(a.env)), a.inspectCommand())
+	duty := patrol.ModuleCommand("wireless", inspection.Patrol, layoutFor(a.env), a.program()...)
+	ncli.ExcludeInheritedFlags(duty, "live", "settings", "no-settings", "env-file", "snapshot", "select", "exclude", "cache-dir", "journal")
+	root.AddCommand(a.settingsCommand(), duty, a.inspectCommand())
+	a.addDutyReads(root)
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
 		a.conflictsCommand(), a.summaryCommand(), a.healthCommand(), a.changeCommand(), a.blockCommand(),
@@ -241,7 +244,7 @@ func (a *app) root() *cobra.Command {
 	)
 	(ncli.Workflows{
 		Query:    []string{"find", "client", "ap", "auth", "conflicts", "timeline"},
-		Inspect:  []string{"patrol", "summary", "health", "rf", "roam", "trend", "status", "inspect"},
+		Inspect:  []string{"patrol", "coverage", "redundancy", "summary", "health", "rf", "roam", "trend", "status", "inspect"},
 		Collect:  []string{"collect", "watch"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "block"},
@@ -262,18 +265,6 @@ func (a *app) readSelector(cmd *cobra.Command) error {
 	a.selector, err = ncli.DeviceSelector(cmd)
 	if err != nil {
 		return err
-	}
-	return nil
-}
-
-func validatePatrolFlags(cmd *cobra.Command) error {
-	if cmd.Name() != "patrol" {
-		return nil
-	}
-	for _, name := range []string{"live", "settings", "no-settings", "env-file", "snapshot", "select", "exclude", "cache-dir", "journal"} {
-		if cmd.Flags().Changed(name) {
-			return fmt.Errorf("%w: patrol 不支持 --%s，请用 --environment 并按需指定 --before、--after", ncli.ErrUsage, name)
-		}
 	}
 	return nil
 }
@@ -428,6 +419,9 @@ func errText(err error) string {
 	case errors.Is(err, bootstrap.ErrConfig):
 		return errConfigPrefix + err.Error()
 	case errors.Is(err, ncli.ErrUsage):
+		if strings.Contains(err.Error(), "--help") {
+			return errUsagePrefix + err.Error()
+		}
 		return errUsagePrefix + err.Error() + errUsageHint
 	}
 	return errPrefix + err.Error()

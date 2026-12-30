@@ -1651,6 +1651,210 @@
       "status": "ok"
     }
   },
+  "wireless.coverage": {
+    "request": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+        "arguments": {
+          "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3"
+        },
+        "name": "wireless_coverage"
+      }
+    },
+    "structuredContent": {
+      "evidence": [],
+      "issues": [
+        {
+          "code": "stale_evidence"
+        },
+        {
+          "code": "incomplete_ip_conflicts"
+        },
+        {
+          "code": "incomplete_blocked_macs"
+        }
+      ],
+      "next_actions": [],
+      "operation": "wireless.coverage",
+      "request_id": "7CGWCYXDDLUWMOZZJG2LQNKV46",
+      "result": {
+        "evidence_issues": [
+          {
+            "affected_fields": [
+              "coverage"
+            ],
+            "code": "stale_evidence",
+            "effect": "unknown",
+            "retryable": false
+          },
+          {
+            "affected_fields": [
+              "coverage"
+            ],
+            "code": "incomplete_ip_conflicts",
+            "dimension": "ip_conflicts",
+            "effect": "unknown",
+            "retryable": true
+          },
+          {
+            "affected_fields": [
+              "coverage"
+            ],
+            "code": "incomplete_blocked_macs",
+            "dimension": "blocked_macs",
+            "effect": "unknown",
+            "retryable": true
+          }
+        ],
+        "gaps": [
+          "stale_evidence",
+          "incomplete_ip_conflicts",
+          "incomplete_blocked_macs"
+        ],
+        "limit": 50,
+        "observations": [],
+        "offset": 0,
+        "rows": [
+          {
+            "address": "192.0.2.1",
+            "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+            "dimensions": [
+              {
+                "dimension": "clients",
+                "expires_at": "2025-01-01T00:30:02Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "clients",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:02Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 1800
+              },
+              {
+                "dimension": "dot1x_sessions",
+                "expires_at": "2025-01-01T00:30:00Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "dot1x_sessions",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:00Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 1800
+              },
+              {
+                "dimension": "mac_sessions",
+                "expires_at": "2025-01-01T00:30:03Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "mac_sessions",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:03Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 1800
+              },
+              {
+                "dimension": "access_points",
+                "expires_at": "2025-01-01T02:00:01Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "access_points",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:01Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 7200
+              },
+              {
+                "dimension": "bss",
+                "expires_at": "2025-01-01T02:00:04Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "bss",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:04Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 7200
+              },
+              {
+                "dimension": "ip_conflicts",
+                "state": "missing",
+                "ttl_seconds": 7200
+              },
+              {
+                "dimension": "blocked_macs",
+                "state": "missing",
+                "ttl_seconds": 7200
+              },
+              {
+                "dimension": "configuration",
+                "expires_at": "2025-01-03T00:00:05Z",
+                "record": {
+                  "attempt_at": "2025-01-01T00:00:05Z",
+                  "attempt_id": "wireless-synthetic",
+                  "collection_id": "wireless-synthetic",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "dimension": "configuration",
+                  "fallback": false,
+                  "observed_at": "2025-01-01T00:00:05Z",
+                  "observed_source": "collected",
+                  "source": "collected",
+                  "status": "complete"
+                },
+                "state": "stale_evidence",
+                "ttl_seconds": 172800
+              }
+            ]
+          }
+        ],
+        "scope": {
+          "authorized_only": true,
+          "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+          "devices": 1,
+          "environment": "lab"
+        },
+        "total": 1
+      },
+      "result_version": 1,
+      "schema": "gatework.operation.v2",
+      "status": "partial"
+    }
+  },
   "wireless.radio.check": {
     "request": {
       "id": 1,
@@ -1850,6 +2054,123 @@
       "result_version": 1,
       "schema": "gatework.operation.v2",
       "status": "ok"
+    }
+  },
+  "wireless.redundancy": {
+    "request": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+        "arguments": {
+          "collection_id": "wireless-synthetic"
+        },
+        "name": "wireless_redundancy"
+      }
+    },
+    "structuredContent": {
+      "evidence": [
+        "4e3b63793f3d6791c310dbb2a73ae05b62664beaba124e6fa9ebe4cec056da4e"
+      ],
+      "issues": [
+        {
+          "code": "stale_evidence"
+        }
+      ],
+      "next_actions": [
+        {
+          "arguments": {
+            "ap_key": "4e25938204ffab767c343179b13d4c2941a7bea355f2174787d4ab70ff84a9c4",
+            "collection_id": "wireless-synthetic",
+            "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3"
+          },
+          "operation": "wireless.ap.peers"
+        }
+      ],
+      "operation": "wireless.redundancy",
+      "request_id": "7CGWCYXDDLUWMOZZJG2LQNKV46",
+      "result": {
+        "evidence_issues": [
+          {
+            "affected_fields": [
+              "complete",
+              "paired",
+              "role_conflicts",
+              "shared_idle",
+              "master_only",
+              "backup_only",
+              "unknown"
+            ],
+            "code": "stale_evidence",
+            "dimension": "access_points",
+            "effect": "unknown",
+            "retryable": false
+          }
+        ],
+        "gaps": [
+          "stale_evidence"
+        ],
+        "limit": 50,
+        "observations": [
+          {
+            "collection_id": "wireless-synthetic",
+            "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+            "dimension": "access_points",
+            "identity": "unavailable",
+            "observation_id": "4e3b63793f3d6791c310dbb2a73ae05b62664beaba124e6fa9ebe4cec056da4e",
+            "observed_at": "2025-01-01T00:00:01Z",
+            "source": "collected",
+            "status": "complete"
+          }
+        ],
+        "offset": 0,
+        "rows": [
+          {
+            "backup_only": 0,
+            "complete": true,
+            "first_observed_at": "2025-01-01T00:00:01Z",
+            "historical": true,
+            "last_observed_at": "2025-01-01T00:00:01Z",
+            "master_only": 0,
+            "members": 1,
+            "objects": 2,
+            "observations": 2,
+            "paired": 0,
+            "role_conflicts": 0,
+            "samples": [
+              {
+                "evidence_refs": [
+                  "4e3b63793f3d6791c310dbb2a73ae05b62664beaba124e6fa9ebe4cec056da4e"
+                ],
+                "included": true,
+                "object": {
+                  "ap_key": "4e25938204ffab767c343179b13d4c2941a7bea355f2174787d4ab70ff84a9c4",
+                  "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+                  "kind": "ap"
+                },
+                "peer": null,
+                "relation": "unverified",
+                "state": "Run",
+                "tunnel_role": "unknown"
+              }
+            ],
+            "selected": 1,
+            "shared_idle": 0,
+            "stale": true,
+            "unknown": 2
+          }
+        ],
+        "scope": {
+          "authorized_only": true,
+          "collection_id": "wireless-synthetic",
+          "devices": 1,
+          "environment": "lab"
+        },
+        "total": 1
+      },
+      "result_version": 1,
+      "schema": "gatework.operation.v2",
+      "status": "partial"
     }
   },
   "wireless.risk.compare": {

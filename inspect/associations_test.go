@@ -50,9 +50,16 @@ type stationSample struct {
 
 func stationSamples(tb testing.TB, skew time.Duration, samples ...stationSample) *Reader {
 	tb.Helper()
-	root := tb.TempDir()
-	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	batch := environment.Collection{Module: "wireless", ID: "stations", Started: at, Finished: at}
+	return publishStations(tb, tb.TempDir(), "stations", stationTime(), skew, samples...)
+}
+
+func stationTime() time.Time {
+	return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+}
+
+func publishStations(tb testing.TB, root, id string, at time.Time, skew time.Duration, samples ...stationSample) *Reader {
+	tb.Helper()
+	batch := environment.Collection{Module: "wireless", ID: id, Started: at, Finished: at}
 	path, err := environment.Path(root, "lab")
 	if err != nil {
 		tb.Fatal(err)

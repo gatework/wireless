@@ -13,13 +13,22 @@ import (
 )
 
 func (a *app) renderHealth(ctx context.Context, ix *wireless.Index, r health.Report, s healthStats, v healthView) error {
-	a.printf(msgShift, len(r.Controllers), s.total, s.counts[assess.SeverityCritical], s.counts[assess.SeverityHigh], s.counts[assess.SeverityMedium], s.counts[assess.SeverityLow], s.counts[assess.SeverityInfo])
+	unassessed := s.ran == 0 && s.total == 0
+	if unassessed {
+		a.printf(msgHealthEmpty, len(r.Controllers))
+	} else {
+		a.printf(msgShift, len(r.Controllers), s.total, s.counts[assess.SeverityCritical], s.counts[assess.SeverityHigh], s.counts[assess.SeverityMedium], s.counts[assess.SeverityLow], s.counts[assess.SeverityInfo])
+	}
 	a.printf(msgShiftCoverage, s.ran, s.skipped, s.optional, s.failed, s.disabled)
 	if s.partial > 0 {
 		a.printf(msgShiftIncomplete, s.partial)
 	}
 	a.observationSummary(ix)
-	a.showBaseline(ctx, r.CollectionID)
+	if r.CollectionID != "" && unassessed {
+		a.printf(msgBaselineSkipped, r.CollectionID, a.nextCommand("coverage"))
+	} else {
+		a.showBaseline(ctx, r.CollectionID)
+	}
 	if s.collectionPartial {
 		a.printf(msgBaselinePartial)
 	}
@@ -35,9 +44,21 @@ func (a *app) renderHealth(ctx context.Context, ix *wireless.Index, r health.Rep
 	if v.focus == "evidence" {
 		return a.renderGaps(ix, s, v)
 	}
-	if v.focus == "" || v.focus == "redundancy" {
+	if (v.focus == "" || v.focus == "redundancy") && (!unassessed || ix.Tunnels().Totals().APRows > 0) {
 		a.showRoles(ix, v)
 	}
+	if !unassessed {
+		if err := a.renderHealthFindings(ctx, ix, r, s.total, v); err != nil {
+			return err
+		}
+	}
+	if len(s.gaps) > 0 {
+		a.printf(msgHealthCheck, a.nextCommand("health", "--focus", "evidence"))
+	}
+	return nil
+}
+
+func (a *app) renderHealthFindings(ctx context.Context, ix *wireless.Index, r health.Report, total int, v healthView) error {
 	var history map[*wireless.AccessPoint]health.APHistory
 	if hosts := idleHosts(r); (v.focus == "" || v.focus == "ap") && len(hosts) > 0 {
 		var err error
@@ -48,20 +69,10 @@ func (a *app) renderHealth(ctx context.Context, ix *wireless.Index, r health.Rep
 	}
 	issues := r.Issues(ix, history)
 	a.shiftTotals(issues, v)
-	if s.total == 0 && v.focus == "" && v.severity == assess.SeverityUnset {
-		if s.ran == 0 {
-			a.printf(msgHealthEmpty)
-		} else {
-			a.printf(msgHealthNone)
-		}
+	if total == 0 && v.focus == "" && v.severity == assess.SeverityUnset {
+		a.printf(msgHealthNone)
 	}
-	if err := a.showIssues(ix, issues, v); err != nil {
-		return err
-	}
-	if len(s.gaps) > 0 {
-		a.printf(msgHealthCheck, a.nextCommand("health", "--focus", "evidence"))
-	}
-	return nil
+	return a.showIssues(ix, issues, v)
 }
 
 func idleHosts(r health.Report) map[string]bool {

@@ -24,9 +24,14 @@ v0.27.0 已有控制器、AP、射频、BSS、终端、会话、诊断、巡检�
 
 ### 工单回放补充
 
+- 一台 AC 刚超时，为什么巡检还显示 AP 数量。用 `coverage` 读取授权清单与逐维度回执，主体为 `device_key + dimension`。比较尝试时间、原始观测时间和维度有效期。回退不刷新时效，未采和失败均不得补零。只返回地址、设备键、时间、批次和状态元数据。用 `TestCoverageClock` 与 `TestInspectBatchFailedAttempt` 重放。
+- 两台主备 AC 同时报出相同 AP。用 `redundancy` 只读授权范围同批 AP 实采表，以控制器键和 AP 键定位，再在内部核对硬件身份、隧道角色、对端及时间窗口。示例只返回去标识引用。缺表、过期、单侧可见必须分别说明，不能据此判断失去保护。用 `TestRedundancyUsesOneVerifiedCollection` 与 `TestRedundancyAuthorizesCurrentAndArchived` 重放。
+- AP 连续多次未运行。用 `patrol --focus ap` 检查相同授权范围和硬件的独立 AP 观测。缺采、复用、时间不前进或身份冲突时停止追溯。AI 只取分类、数量、首末时间与原证据引用。用 `TestPatrolAPHistory` 系列核对状态切换、七天边界和共享登记。
+
 - 同一个 AP 编号在多个控制器重复。用 `collection.resolve` 指定 `ap.list`，只要求 AP 表。先对账再按编号匹配，固定批次、控制器键和 AP 键。用 `ap.peers` 核实主备，报告对端时保留双方的观测引用。不得返回设备标签、AP 名和硬件标识。
 - 已知终端 MAC 却查不到关联。若当前页只是越界，不能转为无记录。完整结果为空时仍可查询原批次、原范围的独立认证会话。不能将 IP 传入只接收 MAC 的会话查询。
 - 同一规则多条高危告警。按规则声明的必要维度选批。按同一授权、批次、规则和核实状态核对 `risk.summary` 与 `risk.list`。组内条数不表示不同故障数量。旧记录的关联时间和策略摘要仅用于选择候选，恢复结论由 `risk.compare` 核实。
+- 最新记录是单机补采，值班人员需要确认覆盖并复验。先用 `coverage` 按原观测和有效期核对缺口，用 `assessment.list` 分别统计当前授权设备与每轮有结论的设备。普通补采不能计为已保存巡检。最近两批范围不全、时间重叠或观测无法关联时不自动配对。复验需固定设备、主体、规则、策略与前后证据，保留既有设备权限和去标识边界。用 `TestDutyCoveragePreview`、`TestHealthPreviewAndReusedPair` 和 `TestCollectedHealthInspectionRoundTrip` 重放。
 
 这些路径由 `TestInspectionTickets`、`TestTargetedAPEvidence`、`TestAPPeers*` 和 `TestAssessment*` 在临时合成库重放。运行 `make assurance` 同时比较带终端统计和仅 AP 清单两种查询的页面字节数和分配。工具调用测试不能衡量真实模型的意图识别准确率。
 

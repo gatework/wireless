@@ -22,6 +22,20 @@ type apFilter struct {
 	peers    map[*wireless.AccessPoint]apPeer
 }
 
+func (f *apFilter) flags() []string {
+	var flags []string
+	if f.weak > 0 {
+		flags = append(flags, "--weak", fmt.Sprint(f.weak))
+	}
+	if f.state != "" {
+		flags = append(flags, "--state", string(f.state))
+	}
+	if f.abnormal {
+		flags = append(flags, "--abnormal")
+	}
+	return flags
+}
+
 func (a *app) matchesAP(f *apFilter, ap *wireless.AccessPoint) bool {
 	if f.state != "" && ap.State != f.state {
 		if !ap.State.Known() && a.partialRead == nil {
@@ -75,9 +89,7 @@ func (a *app) apCommand() *cobra.Command {
 					return err
 				}
 			}
-			if !a.json {
-				a.observationSummary(ix)
-			}
+			a.lookupScope(ix)
 			if len(args) == 0 {
 				return a.listAccessPoints(cmd, ix, &filter)
 			}
@@ -102,14 +114,38 @@ func (a *app) showAPDetails(cmd *cobra.Command, ix *wireless.Index, q wireless.Q
 	details := apDetails(ix, q, filter.weak)
 	details = slices.DeleteFunc(details, func(d apDetail) bool { return !a.matchesAP(filter, d.AP) })
 	if len(details) == 0 {
-		return a.noMatches(q.String(), []apDetail{})
+		err := a.noMatches(q.String(), []apDetail{})
+		if !a.json {
+			a.lookupMiss()
+		}
+		return err
 	}
+	matches := details
 	if cmd.Flags().Changed("limit") && a.limit > 0 {
 		details = details[:min(len(details), a.limit)]
 	}
 	if a.json {
 		a.prepareAPDetails(details, filter.weak)
 		return a.emitJSON(details)
+	}
+	if len(matches) > 1 {
+		a.printf(msgLookupAPs, len(matches))
+	}
+	if !a.verbose && len(matches) > 1 {
+		views := make([]wireless.APView, len(matches))
+		for i := range matches {
+			views[i] = matches[i].APView
+		}
+		a.apChoicesForLookup(views, filter.flags()...)
+		// Preserve both AC panels for a named AP. For a broad search,
+		// retain the same checks but avoid pages of unrelated diagnoses.
+		if filter.weak == 0 && slices.ContainsFunc(views, func(v wireless.APView) bool {
+			return !strings.EqualFold(v.AP.Name, views[0].AP.Name)
+		}) {
+			a.prepareAPDetails(details, filter.weak)
+			a.printf(msgLookupExpand)
+			return a.list(apsTable(ix, views))
+		}
 	}
 	hosts := make(map[string]bool)
 	for i := range details {
@@ -186,7 +222,7 @@ func (a *app) listAccessPoints(cmd *cobra.Command, ix *wireless.Index, filter *a
 	if filter.abnormal || filter.state == wireless.APIdle {
 		return a.apProblems(cmd.Context(), ix, views, filter)
 	}
-	return a.list(apsTable(views))
+	return a.list(apsTable(ix, views))
 }
 
 type apDetail = wireless.APDetail

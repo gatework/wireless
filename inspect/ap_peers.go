@@ -88,8 +88,23 @@ func (r *Reader) apPeer(ctx context.Context, p *Page[APPeer], keys []string, loc
 		candidates = append(candidates, s)
 	}
 	view := wireless.ReconcileTunnels(snapshots)
+	for _, s := range candidates {
+		other, ok := s.snapshot.AccessPoint(ap.Name)
+		if !ok || peerRelation(view, ap, other) == "" {
+			continue
+		}
+		p.record(s, dims)
+		return projectAPPeer(view, local, ap, s, other), ctx.Err()
+	}
+	p.gap("peer_unverified")
+	return projectAPPeer(view, local, ap, nil, nil), ctx.Err()
+}
+
+// Reuse the exact same disclosure and proof rules for a drill-down and a
+// sample from an already reconciled sweep. A name match is never sufficient.
+func projectAPPeer(view wireless.TunnelView, local *sweep, ap *wireless.AccessPoint, peer *sweep, other *wireless.AccessPoint) APPeer {
 	row := APPeer{
-		Object: ObjectRef{Kind: "ap", DeviceKey: local.key, APKey: p.Scope.APKey},
+		Object: ObjectRef{Kind: "ap", DeviceKey: local.key, APKey: APKey(local.key, ap.Name)},
 		State:  "unknown", TunnelRole: "unknown", Relation: "unverified",
 		Included: !view.APReplica(ap), EvidenceRefs: local.ids(aps),
 	}
@@ -99,24 +114,13 @@ func (r *Reader) apPeer(ctx context.Context, p *Page[APPeer], keys []string, loc
 	if ap.TunnelRole.Valid() {
 		row.TunnelRole = ap.TunnelRole.String()
 	}
-	for _, s := range candidates {
-		other, ok := s.snapshot.AccessPoint(ap.Name)
-		if !ok {
-			continue
-		}
-		relation := peerRelation(view, ap, other)
-		if relation == "" {
-			continue
-		}
-		p.record(s, dims)
-		row.Relation = relation
-		row.Peer = &ObjectRef{Kind: "ap", DeviceKey: s.key, APKey: APKey(s.key, other.Name)}
+	if other != nil {
+		row.Relation = peerRelation(view, ap, other)
+		row.Peer = &ObjectRef{Kind: "ap", DeviceKey: peer.key, APKey: APKey(peer.key, other.Name)}
 		row.PeerState, row.PeerTunnelRole = string(other.State), other.TunnelRole.String()
-		row.EvidenceRefs = append(row.EvidenceRefs, s.refs[aps].ID)
-		return row, ctx.Err()
+		row.EvidenceRefs = append(row.EvidenceRefs, peer.refs[aps].ID)
 	}
-	p.gap("peer_unverified")
-	return row, ctx.Err()
+	return row
 }
 
 // A name match just locates candidate rows. Only the original row pointers

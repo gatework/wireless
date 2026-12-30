@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## v0.33.0（2026-12-30）
+
+- 直接输入 IP、MAC 或 AP 名称定位。巡检支持按 AP 和主备关系聚焦，复查命令保留环境与批次。
+- 新增只读查询 `wireless coverage` 和 `wireless redundancy`，区分最近采集、实际评估和历史参考。主备重复记录保留来源与原始告警，缺证时单列待核实项。
+- `wireless health --dry-run --all` 可离线预览检查范围，全部跳过时明确提示无法评估。`wireless inspect risk compare` 只在两轮证据可比时确认恢复。
+
 ## v0.32.0（2026-12-29）
 
 - 新增 wireless patrol，按授权范围检查控制器、AP、射频及服务异常，区分持续失败、缺测与不可比观测。保留 v0.31.0 的冗余控制器和设备级巡检能力。

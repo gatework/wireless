@@ -60,6 +60,11 @@ func (s *mobilityScan) flush(yield func(roam.Batch) error) error {
 }
 
 func (s *mobilityScan) add(ctx context.Context, m *stationMember) error {
+	// An overlapping partial command can invalidate an earlier move even
+	// though it cannot provide a station position.
+	if at := m.clientGapAt; !at.IsZero() && !at.Before(s.start) && at.Before(s.end) {
+		s.order.observe(m.base.DeviceKey, at)
+	}
 	for _, gap := range m.gaps {
 		if !gap.ObservedAt.Before(s.start) && gap.ObservedAt.Before(s.end) {
 			s.batch.Gap = true

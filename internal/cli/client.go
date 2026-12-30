@@ -53,19 +53,38 @@ func (a *app) clientCommand() *cobra.Command {
 // The bare shortcut shares the human-readable client panel only for a
 // unique match. Its established JSON format belongs to the lookup command.
 func (a *app) lookupMatches(ctx context.Context, ix *wireless.Index, q wireless.Query, r wireless.Result) error {
-	if a.json || len(r.Clients) == 0 && len(r.APs) > 0 {
-		return a.writeMatches(q, r)
+	if a.json {
+		return a.writeMatches(ix, q, r)
+	}
+	if len(r.APs) > 0 {
+		a.lookupScope(ix)
+		if len(r.Clients) > 0 {
+			a.printf(msgLookupMixed)
+		} else if len(r.APs) == 1 && len(r.Sessions)+len(r.Blocked)+len(r.Conflicts) == 0 {
+			if err := a.lookupAP(ctx, ix, q); err != nil {
+				return err
+			}
+		}
+		return a.writeMatches(ix, q, r)
 	}
 	return a.clientMatches(ctx, ix, q, r, defaultSince, diagnose.SymptomAuto)
 }
 
 func (a *app) clientMatches(ctx context.Context, ix *wireless.Index, q wireless.Query, r wireless.Result, since time.Duration, focus diagnose.Symptom) error {
+	a.lookupScope(ix)
 	if len(r.Clients) == 0 {
-		return a.noClient(q, r, since)
+		return a.noClient(ix, q, r, since)
 	}
 	if len(r.Clients) > 1 && !a.json {
 		a.printf(msgClientMany, len(r.Clients))
-		return a.writeMatches(q, r)
+		var flags []string
+		if focus != diagnose.SymptomAuto {
+			flags = append(flags, "--symptom", string(focus))
+		}
+		if a.trackWindow {
+			flags = append(flags, "--since", since.String())
+		}
+		return a.writeMatches(ix, q, r, flags...)
 	}
 	return a.showClients(ctx, ix, r.Clients, since, focus)
 }
@@ -110,12 +129,12 @@ func (a *app) showClients(ctx context.Context, ix *wireless.Index, views []wirel
 
 // noClient explains a query that matched no associated station: show
 // what did match, such as a stale authentication session.
-func (a *app) noClient(q wireless.Query, r wireless.Result, since time.Duration) error {
+func (a *app) noClient(ix *wireless.Index, q wireless.Query, r wireless.Result, since time.Duration) error {
 	if a.json {
 		if r.Empty() {
 			return a.emitJSON([]clientReport{})
 		}
-		return a.writeMatches(q, r)
+		return a.writeMatches(ix, q, r)
 	}
 	a.printf(msgClientMissing)
 	if len(r.Sessions) > 0 || len(r.Conflicts) > 0 || len(r.Blocked) > 0 {
@@ -126,7 +145,7 @@ func (a *app) noClient(q wireless.Query, r wireless.Result, since time.Duration)
 	} else {
 		a.printf(msgClientNeedIdentity)
 	}
-	return a.writeMatches(q, r)
+	return a.writeMatches(ix, q, r)
 }
 
 func (a *app) renderBrief(rep *clientReport, focus diagnose.Symptom, at time.Time) {

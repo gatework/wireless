@@ -4,13 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io/fs"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/cache"
-	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/store/environment"
@@ -22,9 +22,22 @@ import (
 // Patrol pins authorized controllers and decisions to one database generation.
 // A failed read of an explicitly selected collection never falls back to "current".
 func (r *Reader) Patrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
-	return guarded(ctx, r, func(ctx context.Context) (patrol.Report, error) {
+	p, err := guarded(ctx, r, func(ctx context.Context) (patrol.Report, error) {
 		return r.patrol(ctx, q)
 	})
+	// A new environment can have an authorized inventory but no database yet.
+	// Like controller.list, show that scope without initializing a store.
+	if errors.Is(err, fs.ErrNotExist) && q.After == "" {
+		if n := len(r.current("")); n > 0 {
+			return emptyPatrol(&patrol.Coverage{Unit: "台 AC", Selected: n}), ctx.Err()
+		}
+	}
+	return p, err
+}
+
+func emptyPatrol(c *patrol.Coverage) patrol.Report {
+	c.NextAction = patrolRead("coverage", msgCheckCoverage, Query{})
+	return patrol.Report{ObservationCoverage: c, Gaps: []string{"observation_unavailable"}, NextAction: patrolRead("controller.list", msgControllerRecords, Query{})}
 }
 
 func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
@@ -33,16 +46,14 @@ func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, err
 	if len(current) == 0 {
 		return p, environment.ErrReplayUnavailable
 	}
+	coverage, runs, err := r.patrolContext(ctx, current, q)
+	if err != nil {
+		return p, err
+	}
+	p.ObservationCoverage = coverage
 	if q.After == "" {
-		runs, err := environment.ListScopedBatches(ctx, r.Path, r.ref(""), 2, func(d device.Device) bool {
-			_, ok := current[cache.DeviceKey(d, d.Labels["view"])]
-			return ok && r.permits(d)
-		})
-		if err != nil {
-			return p, err
-		}
 		if len(runs) == 0 {
-			return p, environment.ErrReplayUnavailable
+			return emptyPatrol(coverage), ctx.Err()
 		}
 		if runs[0].Failed > 0 {
 			p.Gaps = append(p.Gaps, "latest_incomplete")
@@ -60,6 +71,7 @@ func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, err
 	if err != nil {
 		return p, err
 	}
+	coverage.Members = len(b.keys)
 	p.After = q.After
 	p.Source = "wireless_assessment"
 	if b.reviewed {
@@ -86,8 +98,31 @@ func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, err
 			b.names[key] = cmp.Or(d.Name, d.Mgmt.String())
 		}
 	}
-	err = projectPatrol(ctx, &p, q, a, b, rules, r.Freshness)
+	if err := projectPatrol(ctx, &p, q, a, b, rules, r.Freshness); err != nil {
+		return p, err
+	}
+	err = r.enrichPatrol(ctx, &p, q, runs)
 	return p, err
+}
+
+func (r *Reader) enrichPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, runs []environment.BatchSummary) error {
+	if q.Focus != "redundancy" {
+		if err := r.classifyPatrolAPs(ctx, p, runs, q.Now); err != nil {
+			return err
+		}
+	}
+	if len(runs) > 0 {
+		if err := r.addPatrolContext(ctx, p, q, runs); err != nil {
+			return err
+		}
+	}
+	if q.Focus == "redundancy" {
+		return r.focusRedundancy(ctx, p, q.Now)
+	}
+	if q.Focus == "ap" && !q.Filtered {
+		p.Breakdown = apHistoryCounts(p.Items)
+	}
+	return ctx.Err()
 }
 
 // Ordinary collection has no saved assessments. Only in that case evaluate
@@ -262,6 +297,9 @@ func projectPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, a, b e
 			}
 		}
 	}
+	if !b.fleet && len(b.keys) > 1 || p.Before != "" && a.fleet != b.fleet {
+		p.Gaps = append(p.Gaps, "risk_evidence_incomplete")
+	}
 	fresh := clocks.coverage(p, b, rules)
 	switch {
 	case p.Before == "":
@@ -281,20 +319,42 @@ func projectPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, a, b e
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if (t.Before == nil || t.Before.Status != "fail") && (t.After == nil || t.After.Status != "fail") {
-			continue
-		}
-		row := cmp.Or(t.After, t.Before)
-		if row.Rule == string(health.RuleDuplicateMAC) && (!b.fleet || p.Before != "" && !a.fleet) {
+		row := patrolFailure(a, b, &t)
+		if row == nil {
 			continue
 		}
 		obj := object(row.DeviceKey, row.Subject)
 		meta := rules[assess.RuleID(row.Rule)]
 		status := clocks.transition(p, a, b, &t, obj, meta)
 		item := patrolItem(q, obj, a, b, t, meta, status)
+		item.HistoryDeviceKey, item.HistoryObjectKey = obj.DeviceKey, obj.APKey
+		item.Topics = patrolTopics(meta.ID)
+		item.NextAction = patrolReview(p, obj, item, a, b)
+		if item.NextAction != nil {
+			item.Next = item.NextAction.Operation
+		}
 		p.Items = append(p.Items, item)
 	}
 	return ctx.Err()
+}
+
+// Each fleet claim needs its own complete sweep. A missing baseline
+// cannot suppress a current failure or provide comparison evidence.
+func patrolFailure(a, b evaluation, t *assess.Transition) *assess.Observation {
+	row := cmp.Or(t.After, t.Before)
+	if row.Rule == string(health.RuleDuplicateMAC) {
+		if !b.fleet {
+			return nil
+		}
+		if !a.fleet {
+			t.Before = nil
+			t.State, t.Reason = "incomparable", "risk_evidence_incomplete"
+		}
+	}
+	if t.After != nil && t.After.Status == "fail" || t.Before != nil && t.Before.Status == "fail" {
+		return row
+	}
+	return nil
 }
 
 func (c patrolClocks) transition(p *patrol.Report, a, b evaluation, t *assess.Transition, obj ObjectRef, m assess.Meta) string {
@@ -312,7 +372,7 @@ func (c patrolClocks) transition(p *patrol.Report, a, b evaluation, t *assess.Tr
 			t.State, t.Reason = "incomparable", code
 		}
 	}
-	if t.State == "incomparable" && p.Comparable && t.Reason != "" {
+	if t.State == "incomparable" && p.Comparable && t.Reason != "" && !slices.Contains(p.Gaps, t.Reason) {
 		p.Gaps = append(p.Gaps, t.Reason)
 	}
 	switch {
@@ -369,13 +429,52 @@ func patrolItem(q patrol.Query, obj ObjectRef, a, b evaluation, t assess.Transit
 func patrolImpact(item *patrol.Item, obj ObjectRef, rule assess.RuleID) {
 	o := health.Occurrence{Finding: &assess.Finding{Rule: rule}}
 	if o.NeedsVerification() {
-		item.Summary += "，影响待核"
+		item.Confirmation = ConfirmationNeedsVerification
+		item.Summary += "，影响待核实"
 		return
 	}
+	item.Confirmation = ConfirmationObserved
 	item.Impact = 1
 	if rule == health.RuleAPEchoLoss {
 		item.Unit = "条 CAPWAP 隧道"
 		return
 	}
 	item.Unit = cmp.Or(map[string]string{"ap": "条 AP 观测", "radio": "射频", "client": "终端", "controller": "控制器"}[obj.Kind], "对象")
+}
+
+func patrolTopics(rule assess.RuleID) []string {
+	switch {
+	case rule == health.RuleDuplicateMAC:
+		return []string{"redundancy"}
+	case health.AppliesToAP(rule):
+		return []string{"ap"}
+	default:
+		return nil
+	}
+}
+
+// The focus uses the assessment itself, never the separate inventory reference.
+func (r *Reader) focusRedundancy(ctx context.Context, p *patrol.Report, now time.Time) error {
+	p.NextAction = patrolRead("redundancy", msgReadRedundancy, Query{CollectionID: p.After})
+	page, err := r.redundancy(ctx, Query{CollectionID: p.After}, now)
+	if err != nil && !errors.Is(err, environment.ErrReplayUnavailable) {
+		return err
+	}
+	if len(page.Rows) == 0 || !page.Rows[0].Complete {
+		if ref := p.ObservationCoverage.Reference; ref != nil && ref.ID != p.After {
+			p.NextAction = patrolRead("redundancy", msgHistoricalRedundancy, Query{CollectionID: ref.ID})
+		}
+		if !slices.Contains(p.Gaps, "partial_inventory") {
+			p.Gaps = append(p.Gaps, "incomplete_collection")
+		}
+		return ctx.Err()
+	}
+	row := page.Rows[0]
+	for _, gap := range page.Gaps {
+		if !slices.Contains(p.Gaps, gap) {
+			p.Gaps = append(p.Gaps, gap)
+		}
+	}
+	p.Breakdown = redundancyCounts(row)
+	return ctx.Err()
 }

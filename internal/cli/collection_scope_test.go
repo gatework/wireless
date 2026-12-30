@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +27,7 @@ func TestManagedCollectionScope(t *testing.T) {
 	}
 	for file, data := range map[string]string{
 		filepath.Join(home, "gatework.yml"):   "layout_version: 4\ncollect: {parallel: 50}\n",
-		filepath.Join(dir, "environment.yml"): "inventory: devices.yml\ncollect: {max_parallel: 50, modules: {wireless: {parallel: 10, device_timeout: 3m}}}\nfreshness: {runtime: 5m, running_config: 2h}\n",
+		filepath.Join(dir, "environment.yml"): "inventory: devices.yml\nssh: {command_timeout: 45s, login_timeout: 13s}\ncollect: {max_parallel: 50, modules: {wireless: {parallel: 10, device_timeout: 3m}}}\nfreshness: {runtime: 5m, running_config: 2h}\n",
 		filepath.Join(dir, "devices.yml"):     "devices: [{id: ac, mgmt: 192.0.2.10, platform: h3c_wireless}]\n",
 	} {
 		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
@@ -40,6 +42,13 @@ func TestManagedCollectionScope(t *testing.T) {
 	}
 	if cfg.Parallel != 10 || cfg.Cache.Timeout != 3*time.Minute {
 		t.Fatalf("incorrect managed worker settings %d/%s", cfg.Parallel, cfg.Cache.Timeout)
+	}
+	var out, diag bytes.Buffer
+	code := Run(ctx, []string{"health", "--dry-run", "--all"}, Env{Home: opts.Home, Environ: opts.Environ, Stdout: &out, Stderr: &diag})
+	for _, want := range []string{"采集维度 8 项", "IP 冲突记录", "登录 13s", "单条命令 45s", "每台 AC 3m0s", "共 1 台 AC"} {
+		if code != ExitOK || !strings.Contains(out.String(), want) {
+			t.Fatalf("managed health preview missing %s: %d %s %s", want, code, &out, &diag)
+		}
 	}
 	a := &app{}
 	for _, tt := range []struct {

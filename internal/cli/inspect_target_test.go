@@ -24,6 +24,11 @@ import (
 
 func inspectFleet(t *testing.T, bodies ...string) string {
 	t.Helper()
+	return inspectFleetWithClients(t, "Total number of clients: 0", bodies...)
+}
+
+func inspectFleetWithClients(t *testing.T, clients string, bodies ...string) string {
+	t.Helper()
 	home := labHome(t, ac1+ac2)
 	at := time.Now().UTC().Add(-time.Hour)
 	col := environment.Collection{ID: "fleet", Module: "wireless", Started: at, Finished: at}
@@ -31,7 +36,7 @@ func inspectFleet(t *testing.T, bodies ...string) string {
 		d := batchController(fmt.Sprintf("ac%d", i+1), fmt.Sprintf("198.51.100.%d", i+1))
 		c := capture.Capture{Host: d.Mgmt, Outputs: []capture.Output{
 			{Command: h3c.CommandAccessPoints, RecordedAt: at, Raw: raw},
-			{Command: h3c.CommandClients, RecordedAt: at, Raw: "Total number of clients: 0"},
+			{Command: h3c.CommandClients, RecordedAt: at, Raw: clients},
 			{Command: h3c.CommandBSS, RecordedAt: at, Raw: "Current BSS number: 0"},
 		}}
 		dims := []evidence.Dimension{wireless.DimensionAccessPoints, wireless.DimensionClients, wireless.DimensionBSS}
@@ -47,6 +52,32 @@ func inspectFleet(t *testing.T, bodies ...string) string {
 
 const floorAP = "AP name: lobby\nAP ID: 10\nState: Run\nIP address: 192.0.2.21\nSerial ID: LAB-1\nRadio 1:\n    State: Up\n    Channel usage(%): 31\n"
 const otherAP = "AP name: hall\nAP ID: 10\nState: Run\nIP address: 192.0.2.22\nSerial ID: LAB-2\n"
+
+func TestInspectInventoryOnlyHint(t *testing.T) {
+	t.Parallel()
+	home := inspectFleetWithClients(t, "-----", floorAP, otherAP)
+	args := []string{"inspect", "ap", "list", "--ap-id", "10", "--limit", "1", "--select", "id=ac1"}
+	code, text, diag := labRun(t, home, args...)
+	if code != cli.ExitIncomplete || !strings.Contains(text, "终端表") {
+		t.Fatalf("lost the client gap: %d %s %s", code, text, diag)
+	}
+	var hint string
+	for line := range strings.Lines(text) {
+		if strings.Contains(line, "--inventory-only") {
+			hint = line
+		}
+	}
+	for _, want := range []string{"inspect ap list", "--collection-id fleet", "--ap-id 10", "--limit 1", "--select id=ac1", "--environment lab"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("missing %s in inventory hint: %s", want, text)
+		}
+	}
+	_, cmd, _ := strings.Cut(hint, "wireless ")
+	code, text, diag = labRun(t, home, strings.Fields(cmd)...)
+	if code != cli.ExitOK || !strings.Contains(text, "192.0.2.21") || strings.Contains(text, "192.0.2.22") {
+		t.Fatalf("could not replay the scoped inventory hint: %d %s %s", code, text, diag)
+	}
+}
 
 func TestInspectTargetShortcuts(t *testing.T) {
 	t.Parallel()

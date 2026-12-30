@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,14 @@ func (a *app) inspectGuidance(cmd *cobra.Command, spec inspection.Spec) {
 		cmd.Example = controllerExamples
 	case "ap.list":
 		cmd.Example = batchAPExamples
+	case "risk.compare":
+		for _, pair := range [][2]string{{"before", "after"}, {"after", "before"}} {
+			flag := cmd.Flags().Lookup(pair[0])
+			delete(flag.Annotations, cobra.BashCompOneRequiredFlag)
+			ncli.SetFlagContract(flag, ncli.FlagContract{Requires: []string{pair[1]}})
+		}
+		cmd.Long = cmd.Short + "\n" + compareHelp
+		cmd.Example = compareExamples
 	}
 	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		if issue, ok := ncli.FlagIssue(err); ok {
@@ -67,6 +76,13 @@ func (a *app) validateInspectionFlags(cmd *cobra.Command, spec inspection.Spec) 
 			return a.inspectionFlagError(cmd, "target")
 		}
 	}
+	if spec.Name == "risk.compare" && !cmd.Flags().Changed("before") && !cmd.Flags().Changed("after") {
+		// An offset must stay bound to the pair from the first page.
+		if offset, _ := cmd.Flags().GetInt("offset"); offset > 0 {
+			return a.inspectionFlagError(cmd, "before")
+		}
+		return nil
+	}
 	for field := range strings.FieldsSeq(spec.Required) {
 		name := strings.ReplaceAll(field, "_", "-")
 		if !cmd.Flags().Changed(name) && (field == "collection_id" || field == "device_key" || field == "ap_key" && cmd.Flags().Changed("ap")) {
@@ -87,7 +103,10 @@ func (a *app) inspectRiskFlags(cmd *cobra.Command, name string) error {
 			return a.inspectionFlagError(cmd, "operation")
 		}
 	}
-	if name != "risk.compare" && flags.Changed("rule") {
+	if flags.Changed("rule") {
+		if name == "risk.compare" {
+			name = "risk.list"
+		}
 		if len(inspect.PrimaryDimensions(name, flags.Lookup("rule").Value.String())) == 0 {
 			return a.inspectionFlagError(cmd, "rule")
 		}
@@ -118,6 +137,7 @@ func (a *app) inspectionFlagError(cmd *cobra.Command, name string) error {
 	case "operation", "ap-id", "ap-ip", "mgmt-ip", "confirmation", "target", "limit", "offset", "radio-id", "severity", "rule", "environment":
 		return fmt.Errorf("%w: --%s %s", ncli.ErrUsage, name, reason)
 	case "before", "after":
+		reason = msgCompareIDs
 		next[1] = "assessment"
 	case "collection-id":
 		reason = msgBatchInvalid
@@ -190,30 +210,79 @@ func (a *app) candidateArgs(v inspectionView, args map[string]any, id string) []
 	return next
 }
 
-func (a *app) inspectionBatch(rows []inspect.Controller, v inspectionView) (string, error) {
-	rule, _ := v.args["rule"].(string)
-	choices := inspect.CollectionChoices(rows, v.spec.Name, rule)
-	if len(choices) == 1 && choices[0].Recommended {
-		return choices[0].CollectionID, nil
+// Resolve coverage before paging, independently of human AC/AP selectors
+// and the result offset. A single visible candidate can still be incomplete.
+func (a *app) inspectionBatch(ctx context.Context, rt inspection.Runtime, v inspectionView) (string, error) {
+	item := inspection.CollectionResolve().Operation(rt)
+	reg, err := op.NewRegistry([]op.Operation{item})
+	if err != nil {
+		return "", err
+	}
+	query := map[string]any{"operation": v.spec.Name, "limit": 100}
+	for _, k := range []string{"environment", "device_key", "rule"} {
+		if value, ok := v.args[k]; ok {
+			query[k] = value
+		}
+	}
+	doc, err := reg.Call(ctx, item.ID, query, nil)
+	if err != nil {
+		return "", err
+	}
+	p, ok := doc["result"].(inspect.Page[inspect.CollectionChoice])
+	if !ok {
+		if !a.json {
+			if err := a.renderInspectionIssues(doc); err != nil {
+				return "", err
+			}
+			a.batchHint("")
+		}
+		return "", errIncomplete
+	}
+	if p.Total == 1 && len(p.Rows) == 1 && p.Rows[0].Recommended {
+		return p.Rows[0].CollectionID, nil
 	}
 	if !a.json {
-		if len(choices) == 0 {
-			a.printf(msgBatchNone)
-		} else {
-			a.printf(msgBatchChoose, len(rows))
-			for _, c := range choices {
-				a.printf(msgBatchCandidate, batchTime(c), c.Devices, batchOrigin(c))
-				next := a.candidateArgs(v, v.args, c.CollectionID)
-				a.printf(msgHistoryNext, a.nextCommand(next...))
-			}
-		}
-		var key string
-		if len(rows) > 0 {
-			key, _ = v.args["device_key"].(string)
-		}
-		a.batchHint(key)
+		a.showBatchChoices(v, p)
 	}
 	return "", errIncomplete
+}
+
+func (a *app) showBatchChoices(v inspectionView, p inspect.Page[inspect.CollectionChoice]) {
+	if slices.Contains(p.Gaps, "roaming_history_required") {
+		a.batchGaps(p.Gaps)
+		a.roamingHint(p.Scope)
+		return
+	}
+	if slices.Contains(p.Gaps, "fleet_scope_required") {
+		a.batchGaps(p.Gaps)
+		return
+	}
+	key := p.Scope.DeviceKey
+	switch {
+	case len(p.Rows) == 0:
+		a.printf(msgBatchNone)
+	case p.Scope.Operation == "ap.peers":
+		key = "" // The peer lookup covers all authorized controllers.
+		a.printf(msgPeerBatch, p.Scope.Devices)
+	default:
+		a.printf(msgBatchChoose, p.Scope.Devices)
+	}
+	for _, c := range p.Rows {
+		a.printf(msgBatchCandidate, batchTime(c), c.Devices, batchOrigin(c))
+		next := a.candidateArgs(v, v.args, c.CollectionID)
+		a.printf(msgHistoryNext, a.nextCommand(next...))
+	}
+	if p.NextOffset > 0 {
+		savedPage(a, collectionArgs(p.Scope), p)
+	}
+	a.batchHint(key)
+}
+
+func (a *app) roamingHint(scope inspect.Scope) {
+	// roam has no device-key selector. Never silently widen a follow-up.
+	if scope.DeviceKey == "" && scope.APKey == "" {
+		a.printf(msgInspectRoaming, a.nextCommand("roam"))
+	}
 }
 
 func (a *app) batchHint(deviceKey string) {

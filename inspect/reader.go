@@ -129,8 +129,10 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 	if len(keys) == 0 {
 		return p, environment.ErrReplayUnavailable
 	}
+	// A newly added controller may have no saved outcomes yet. Keep it in
+	// the denominator so an old subset cannot look like today's full scope.
+	p.Scope.Devices = len(keys)
 	selected, _ := json.Marshal(keys)
-	devices := map[string]bool{}
 	err = environment.Read(environment.WithPrivateEnvironment(ctx, r.Environment), r.Path, func(db *sql.DB) error {
 		var exists bool
 		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='private_outcomes')").Scan(&exists); err != nil {
@@ -160,7 +162,6 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 			if !r.archived(key, raw) {
 				continue
 			}
-			devices[key] = true
 			if previous != id {
 				previous, include = id, p.take()
 				if include {
@@ -177,7 +178,6 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 		}
 		return assessmentMetadata(ctx, db, visible, p.Rows)
 	})
-	p.Scope.Devices = len(devices)
 	return p, err
 }
 

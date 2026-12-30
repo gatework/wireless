@@ -66,9 +66,9 @@ func (rt Runtime) reader(ctx context.Context, env string, policy bool) (*inspect
 	if err != nil {
 		return nil, err
 	}
+	r.Freshness = cfg.Cache.Cache()
 	if policy {
 		r.Inspector, err = cfg.Inspector(ctx)
-		r.Freshness = cfg.Cache.Cache()
 	}
 	return r, err
 }

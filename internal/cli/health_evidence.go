@@ -129,9 +129,7 @@ func measurementGap(id assess.RuleID) string {
 
 func (a *app) renderGaps(ix *wireless.Index, stats healthStats, v healthView) error {
 	if len(stats.gaps) == 0 {
-		if stats.ran == 0 {
-			a.printf(msgHealthEmpty)
-		} else if !stats.collectionPartial {
+		if stats.ran > 0 && !stats.collectionPartial {
 			a.printf(msgEvidenceClean)
 		}
 		return nil
@@ -179,7 +177,7 @@ func (a *app) renderGaps(ix *wireless.Index, stats healthStats, v healthView) er
 func (a *app) showBaseline(ctx context.Context, collection string) {
 	switch {
 	case collection != "":
-		a.printf(msgBaselineSaved, collection)
+		a.printf(msgBaselineSaved, collection, a.nextCommand("inspect", "assessment", "list"))
 		return
 	case a.cfg.Snapshot != "":
 		a.printf(msgBaselineFixed)
@@ -199,14 +197,20 @@ func (a *app) showBaseline(ctx context.Context, collection string) {
 		Devices: targets, Authorize: func(d device.Device) bool {
 			return a.selector.Match(d) && (allow == nil || allow("wireless", d))
 		}}
-	p, err := r.Assessments(ctx, inspect.Query{Limit: 1})
+	p, err := r.Assessments(ctx, inspect.Query{Limit: 2})
 	switch {
 	case err != nil || len(p.Gaps) != 0:
 		a.printf(msgBaselineUnknown)
 	case p.Total == 0:
 		a.printf(msgBaselineNone)
+		a.baselinePreview(p.Scope)
+	case len(p.Rows) > 0 && p.Rows[0].LinkedOutcomes == 0:
+		a.printf(msgCompareUnlinked)
+		a.coverageForAssessment(p.Scope)
+	case pairGap(p) == "":
+		a.printf(msgBaselineCount, p.Total, a.commandIn(p.Scope.Environment, a.controllers, "inspect", "risk", "compare"))
 	default:
-		a.printf(msgBaselineCount, p.Total, a.nextCommand("inspect", "assessment", "list"))
+		a.printf(msgBaselineCount, p.Total, a.commandIn(p.Scope.Environment, a.controllers, "inspect", "assessment", "list"))
 	}
 }
 
@@ -258,7 +262,11 @@ func (a *app) observationSummary(ix *wireless.Index) {
 			}
 		}
 	}
-	a.printf(msgObservationWindow, window.text())
+	if window.first.IsZero() {
+		a.printf(msgObservationUnknown)
+	} else {
+		a.printf(msgObservationWindow, window.text())
+	}
 	if stale+fallback+failed > 0 {
 		a.printf(msgObservationStale, stale, fallback, failed)
 	}

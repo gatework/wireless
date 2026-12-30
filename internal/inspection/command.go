@@ -13,7 +13,7 @@ import (
 // Command supplies the same flags to Cobra and the native argv renderer.
 func (s Spec) Command() *cobra.Command {
 	_, action, _ := strings.Cut(s.Name, ".")
-	cmd := &cobra.Command{Use: action, Short: s.Description, Args: cobra.NoArgs}
+	cmd := &cobra.Command{Use: cmp.Or(action, s.Name), Short: s.Description, Args: cobra.NoArgs}
 	flags := cmd.Flags()
 	// The operator SDK renders wire keys verbatim. Keep the conventional
 	// hyphenated spelling in CLI help and accept the SDK spelling as an alias.
@@ -47,14 +47,20 @@ func (s Spec) Command() *cobra.Command {
 func (s Spec) native(rt Runtime) op.Operation {
 	root := &cobra.Command{Use: "wireless"}
 	root.PersistentFlags().String("environment", "", "")
-	group, _, _ := strings.Cut(s.Name, ".")
-	inspect := &cobra.Command{Use: "inspect"}
-	object := &cobra.Command{Use: group}
-	root.AddCommand(inspect)
-	inspect.AddCommand(object)
+	group, _, nested := strings.Cut(s.Name, ".")
 	cmd := s.Command()
-	object.AddCommand(cmd)
-	route := op.Route{Path: "inspect." + s.Name, Effect: "read", Flags: strings.Join(s.Fields(), " "), Required: s.Required}
+	path := s.Name
+	if nested {
+		path = "inspect." + path
+		inspect := &cobra.Command{Use: "inspect"}
+		object := &cobra.Command{Use: group}
+		root.AddCommand(inspect)
+		inspect.AddCommand(object)
+		object.AddCommand(cmd)
+	} else {
+		root.AddCommand(cmd)
+	}
+	route := op.Route{Path: path, Effect: "read", Flags: strings.Join(s.Fields(), " "), Required: s.Required}
 	if rt.Bound {
 		route.Fixed = []string{"--environment=" + cmp.Or(rt.Environment, "default")}
 	}

@@ -77,3 +77,14 @@ var clientPending = map[diagnose.Symptom]string{
 	diagnose.SymptomRoam:       "报障时的移动路径和候选 AP 覆盖。",
 	diagnose.SymptomAddress:    "对应 VLAN 的 DHCP 租约、网关及冲突时间。",
 }
+
+const (
+	msgLookupScope   = "查询范围  已读取 %d/%d 台控制器\n"
+	msgLookupMiss    = "核对所选控制器的采集时间和缺失项  %s\n"
+	msgLookupClient  = "诊断终端  %s / AP %s  %s\n"
+	msgLookupAPGroup = "对照相同标识的 AP 记录  %s\n"
+	msgLookupAP      = "查看 AP   %s / %s  %s\n"
+	msgLookupMixed   = "同时匹配终端和 AP，请核对对象后再诊断。\n"
+	msgLookupExpand  = "使用 --verbose 展开所有匹配项的详情。\n"
+	msgLookupAPs     = "命中 %d 条 AP 记录，请核对控制器和 AP。\n"
+)

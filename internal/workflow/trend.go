@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -182,11 +183,15 @@ func (scan *trendScan) fold(ctx context.Context, history History, v Vendor, a *t
 			return err
 		}
 		c.Host = d.Mgmt
-		s := trend.Sample{Collection: id, Controller: d.ID, DeviceKey: key, Site: d.Site, Attempt: at}
-		if err := reader.decodeTrend(ctx, &s, d, c, r); err != nil {
+		in := trendInput{Collection: id, Controller: d.ID, DeviceKey: key, Site: d.Site, Attempt: at}
+		if err := reader.decodeTrend(ctx, &in, d, c, r); err != nil {
 			return err
 		}
-		scan.observe(&s, digest)
+		scan.observe(&in, digest)
+		if err := scan.recordAPGap(ctx, a, &in, at); err != nil {
+			return err
+		}
+		s := in.Sample
 		// Client-only watches stay streaming. Once an AP claim arrives,
 		// retain the remainder of this sweep for tunnel reconciliation.
 		if len(batch) == 0 && (s.Snapshot == nil || len(s.Snapshot.AccessPoints.Facts) == 0) {
@@ -204,22 +209,58 @@ func (scan *trendScan) fold(ctx context.Context, history History, v Vendor, a *t
 	return digest.Sum(), nil
 }
 
-func (scan *trendScan) observe(s *trend.Sample, digest *evidence.Hasher) {
+// A verified partial table can date a gap but cannot supply a measurement.
+type tableGap struct {
+	reason string
+	at     time.Time
+}
+
+type trendInput struct {
+	trend.Sample
+	clients, aps tableGap
+}
+
+// Count a skipped member once per period. An AP failure in a different
+// period must never shift a station continuity gap.
+func (scan *trendScan) recordAPGap(ctx context.Context, a *trend.Analyzer, s *trendInput, started time.Time) error {
+	if s.aps.reason == "" {
+		return nil
+	}
+	at := cmp.Or(s.aps.at, started)
+	switch {
+	case !s.ClientGap:
+		s.Attempt, s.Failure = at, s.aps.reason
+	case !scan.samePeriod(at, s.Attempt):
+		return a.Add(ctx, trend.Sample{
+			Collection: s.Collection, Controller: s.Controller, DeviceKey: s.DeviceKey,
+			Site: s.Site, Attempt: at, Failure: s.aps.reason,
+		})
+	case s.Failure == "":
+		s.Failure = s.aps.reason
+	}
+	return nil
+}
+
+func (scan *trendScan) samePeriod(a, b time.Time) bool {
+	return a.Before(scan.start) == b.Before(scan.start) && a.Before(scan.order.split) == b.Before(scan.order.split) &&
+		a.Before(scan.end) == b.Before(scan.end)
+}
+
+func (scan *trendScan) observe(s *trendInput, digest *evidence.Hasher) {
 	// The history source pins members for one walk. Cross-check the
 	// effective inputs of both walks using already decoded table digests.
 	var clients, aps evidence.Digest
-	at := s.ClientsAt
+	at := cmp.Or(s.clients.at, s.ClientsAt)
 	if s.Snapshot != nil {
 		clients, aps = tableDigest(s.Snapshot.Clients), tableDigest(s.Snapshot.AccessPoints)
-		// A partial response cannot supply measurements, but its verified
-		// command time can still disprove the order of adjacent samples.
-		if s.ClientGap && !s.Snapshot.Clients.ObservedAt.IsZero() {
-			at = s.Snapshot.Clients.ObservedAt
-		}
 	}
 	digest.String("collection", s.Collection).String("key", s.DeviceKey).String("controller", s.Controller).String("site", s.Site).
 		Int("attempt", s.Attempt.UnixNano()).Int("client_time", at.UnixNano()).Int("ap_time", s.APsAt.UnixNano()).
-		String("failure", s.Failure).Bool("gap", s.ClientGap).String("clients", string(clients)).String("aps", string(aps))
+		String("client_failure", s.clients.reason).String("ap_failure", s.aps.reason).Int("ap_gap", s.aps.at.UnixNano()).
+		String("failure", s.Failure).String("clients", string(clients)).String("aps", string(aps))
+	if s.clients.reason != "" {
+		s.ClientGap, s.Failure, s.Attempt = true, s.clients.reason, cmp.Or(s.clients.at, s.Attempt)
+	}
 	if at.IsZero() || at.Before(scan.start) || !at.Before(scan.end) {
 		return
 	}
@@ -234,15 +275,14 @@ func (scan *trendScan) observe(s *trend.Sample, digest *evidence.Hasher) {
 
 func (reader observationReader) decodeTrend(
 	ctx context.Context,
-	s *trend.Sample,
+	s *trendInput,
 	d device.Device,
 	c capture.Capture,
 	r cache.Receipt,
 ) error {
 	selected := capture.Capture{Host: c.Host, Prompt: c.Prompt, DeviceKey: s.DeviceKey}
 	if controller.ReceiptFailure(r) != "" {
-		s.Failure = "collection_failed"
-		s.ClientGap = true
+		s.clients.reason = "collection_failed"
 		return nil
 	}
 	for _, name := range [...]evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints} {
@@ -250,23 +290,21 @@ func (reader observationReader) decodeTrend(
 		if dim == nil && !duplicate {
 			continue
 		}
-		reason := "incomplete_dimension"
+		gap := tableGap{reason: "incomplete_dimension"}
 		if !duplicate {
-			reason = reader.includeObservation(s, d, &selected, c, *dim)
+			gap = reader.includeObservation(&s.Sample, d, &selected, c, *dim)
 		}
-		if reason == conflictingPoll {
+		if gap.reason == conflictingPoll {
 			return errors.New("trend: conflicting observations for the same controller, dimension and time")
 		}
-		if reason == "" {
-			continue
-		}
-		s.Failure = reason
 		if name == wireless.DimensionClients {
-			s.ClientGap = true
+			s.clients = gap
+		} else {
+			s.aps = gap
 		}
 	}
 	if len(selected.Outputs) == 0 {
-		if r.Failure != "" {
+		if r.Failure != "" && s.clients.reason == "" && s.aps.reason == "" {
 			s.Failure = "collection_failed"
 		}
 		return nil
@@ -277,38 +315,39 @@ func (reader observationReader) decodeTrend(
 	}
 	s.Snapshot = snap
 	if !s.ClientsAt.IsZero() && !snap.Clients.Status.Complete() {
+		s.clients = tableGap{reason: "incomplete_clients", at: s.ClientsAt}
 		s.ClientsAt = time.Time{}
-		s.Failure = "incomplete_clients"
-		s.ClientGap = true
 	}
 	if !s.APsAt.IsZero() && !snap.AccessPoints.Status.Complete() {
+		s.aps = tableGap{reason: "incomplete_aps", at: s.APsAt}
 		s.APsAt = time.Time{}
-		s.Failure = "incomplete_aps"
 	}
 	return ctx.Err()
 }
 
-func (reader observationReader) includeObservation(s *trend.Sample, d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) string {
+func (reader observationReader) includeObservation(s *trend.Sample, d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) tableGap {
 	n := len(dst.Outputs)
-	if reason := reader.selectObservation(d, dst, c, dim); reason != "" || len(dst.Outputs) == n {
-		return reason
+	if gap := reader.selectObservation(d, dst, c, dim); gap.reason != "" || len(dst.Outputs) == n {
+		return gap
 	}
 	if dim.Dimension == wireless.DimensionClients {
 		s.ClientsAt = dim.ObservedAt.UTC()
 	} else {
 		s.APsAt = dim.ObservedAt.UTC()
 	}
-	return ""
+	return tableGap{}
 }
 
 // selectObservation admits a new sample only when every command agrees
 // with the receipt and the sample has not already been counted.
-func (reader observationReader) selectObservation(d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) string {
+func (reader observationReader) selectObservation(d device.Device, dst *capture.Capture, c capture.Capture, dim cache.DimensionReceipt) tableGap {
 	if dim.Status == evidence.StatusNotRequested || dim.Source == cache.SourceReused {
-		return ""
+		return tableGap{}
 	}
-	if dim.Source != cache.SourceCollected || dim.Identity == cache.IdentityMismatch || !dim.Status.Complete() || dim.ObservedAt.IsZero() || len(dim.Commands) == 0 {
-		return "incomplete_dimension"
+	if dim.Source != cache.SourceCollected || dim.Identity == cache.IdentityMismatch ||
+		dim.ObservedAt.IsZero() || len(dim.Commands) == 0 ||
+		(!dim.Status.Complete() && dim.Status != evidence.StatusPartial) {
+		return tableGap{reason: "incomplete_dimension"}
 	}
 	// The decoder chooses tables by command, not by receipt dimension. Without
 	// this check a valid client reply listed under an unrelated dimension
@@ -317,7 +356,7 @@ func (reader observationReader) selectObservation(d device.Device, dst *capture.
 	if !slices.EqualFunc(expected, dim.Commands, func(want string, got cache.CommandReceipt) bool {
 		return want == got.Command
 	}) {
-		return "missing_command"
+		return tableGap{reason: "missing_command"}
 	}
 	var outputs []capture.Output
 	var digests strings.Builder
@@ -327,7 +366,7 @@ func (reader observationReader) selectObservation(d device.Device, dst *capture.
 		if !ok || cmd.Failure != "" || cmd.Source != cache.SourceCollected || o.RecordedAt.IsZero() ||
 			cmd.Identity == cache.IdentityMismatch || o.Identity != cmd.Identity || o.CollectionID != cmd.CollectionID ||
 			o.Digest() != cmd.Digest || !o.RecordedAt.Equal(cmd.ObservedAt) {
-			return "missing_command"
+			return tableGap{reason: "missing_command"}
 		}
 		if oldest.IsZero() || o.RecordedAt.Before(oldest) {
 			oldest = o.RecordedAt
@@ -336,12 +375,17 @@ func (reader observationReader) selectObservation(d device.Device, dst *capture.
 		digests.WriteString(string(cmd.Digest))
 	}
 	if !oldest.Equal(dim.ObservedAt) {
-		return "incomplete_dimension"
+		return tableGap{reason: "incomplete_dimension"}
+	}
+	if !dim.Status.Complete() {
+		// Only a verified command can move a gap across a window boundary.
+		// Do not decode or admit its partial contents into the poll index.
+		return tableGap{reason: "incomplete_dimension", at: oldest.UTC()}
 	}
 	poll := observationTime{device: dst.DeviceKey, dimension: dim.Dimension, at: dim.ObservedAt.UTC()}
 	if include, reason := reader.admit(poll, evidence.DigestString(digests.String())); !include {
-		return reason
+		return tableGap{reason: reason}
 	}
 	dst.Outputs = append(dst.Outputs, outputs...)
-	return ""
+	return tableGap{}
 }

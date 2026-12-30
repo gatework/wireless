@@ -21,9 +21,7 @@ import (
 // ProcessCommands returns the full command tree for startup flag parsing,
 // including native reads that bypass the linked operation catalog.
 func ProcessCommands() *cobra.Command {
-	root := (&app{}).root()
-	ncli.Configure(root)
-	return root
+	return HelpCommands("", false)
 }
 
 // OperatorCommands returns a fresh command tree for operation discovery.
@@ -32,7 +30,8 @@ func OperatorCommands() *cobra.Command {
 	// Native inspection operations already have typed handlers. Avoid a second,
 	// implicit CLI handoff for every inspect command.
 	for _, c := range root.Commands() {
-		if c.Name() == "inspect" || c.Name() == "patrol" {
+		switch c.Name() {
+		case "inspect", "patrol", "coverage", "redundancy":
 			root.RemoveCommand(c)
 		}
 	}

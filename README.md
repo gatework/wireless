@@ -8,9 +8,23 @@
 
 ## 每日巡检
 
+| 手头的任务 | 第一条命令 |
+| --- | --- |
+| 接班，了解最近采集范围、待核实项和变化 | `wireless patrol` |
+| 已知报障终端地址或 AP 名称 | `wireless 192.0.2.10` 或 `wireless AP-101` |
+| 查授权范围内同一批次的 AP | `wireless inspect ap list` |
+| 查哪些 AC 缺采、过期或仍在回退 | `wireless coverage` |
+| 离线确认保存一轮巡检会读哪些设备和数据 | `wireless health --dry-run --all` |
+| 复验最近两轮已保存的巡检 | `wireless inspect risk compare` |
+| 核对主备配对、同角色冲突和单侧观测 | `wireless redundancy` |
+| 追查 AP 未运行和射频异常 | `wireless patrol --focus ap` |
+| 核对本批主备关系与重复 MAC | `wireless patrol --focus redundancy` |
+
+统一入口可以直接使用 `netops wireless patrol`。查看其他业务时运行 `netops patrol`，跨业务定位用 `netops locate 192.0.2.10`。示例使用当前环境，可加 `--environment lab`。复查时复制结果中的命令，保留环境、批次和对象范围。
+
 `wireless patrol` 离线查看授权控制器、AP 和射频的异常。用 `--changes` 筛选已证变化，`--detail` 核对证据。选择两次采集时执行 `wireless patrol --before "$OLD" --after "$NEW" --json`。MCP 的 `wireless.patrol` 同时验证当前和历史设备权限，返回对象键，隐藏 AP 名称、序列号和终端身份。
 
-`wireless_assessment` 使用冻结判定。`wireless_offline_review` 表示常规采集没有已存判定，仅对原始完整证据在内存中复核。没有可靠的两轮回执时仅展示最近观测。来源或策略不同、范围变化、设备更换、证据过期或时钟未推进时不能确认恢复。巡检不发起采集，不写入评估，不核销风险。
+`wireless_assessment` 使用冻结判定。`wireless_offline_review` 表示常规采集没有已存判定，仅对原始完整证据在内存中复核。没有可靠的两轮回执时，按最近可用观测评估，另列可核验的同范围 AP 清单。历史清单的命中只作参考。来源或策略不同、范围变化、设备更换、证据过期或时钟未推进时不能确认恢复。巡检不发起采集，不写入评估，不核销风险。
 
 单批 Idle 和主备共享登记保留每台控制器的告警与严重度，标记影响待核。CAPWAP Echo 丢失按隧道计，不能将两个控制器的记录直接相加作为物理 AP 故障数。
 
@@ -50,7 +64,7 @@
 
 AI 按目标操作选批次。例如用 `wireless_collection_resolve` 传 `operation=ap.list`，取 `recommended=true` 的批次，再用 `wireless_ap_list` 传 `ap_id` 或 `ap_ip` 和 `inventory_only=true`。仅在 `unique=true` 时按返回的完整对象键继续核实。主备关系查 `wireless_ap_peers`，按规则和核实状态统计告警查 `wireless_risk_summary`。
 
-21 项检查默认显示中文文本，脚本请显式加 `--json`。字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
+23 项检查默认显示中文文本，脚本请显式加 `--json`。字段、单位、缺口和权限见[数据字典与样例](docs/inspect.md)、[JSON Schema](docs/inspect-schema.json)和[三轮审查及验收](docs/inspection-review.md)。
 
 [运行检查与配置发现方法论](docs/assurance-methodology.md)给出从授权范围、证据选择到开发与回归的完整工单。使用 `wireless inspect config aps`、`config services` 发现声明，使用 `ap check` 对账登记与运行清单，再用 `radio check` 和 `service check` 核对实测。先运行 `GOWORK=off make assurance` 即可在合成资料上复核差异和缺证处理。
 

@@ -62,7 +62,9 @@ func allowedFilters(name string, q Query) error {
 	switch name {
 	case "controller.list":
 		accepted.MgmtIP = q.MgmtIP
-	case "assessment.list":
+	case "assessment.list", "coverage":
+	case "redundancy":
+		accepted.DeviceKey, accepted.CollectionID = "", q.CollectionID
 	case "collection.resolve":
 		if len(PrimaryDimensions(q.Operation, q.Rule)) == 0 {
 			return ErrQuery

@@ -13,17 +13,18 @@ const (
 	flagCollectOutput  = "导出本次采集快照的根目录"
 	msgCollectPath     = "快照目录 %s\n"
 	shortRoot          = "多控制器无线运维：终端定位、入网诊断、信号分析、巡检与处置"
-	longRoot           = `按 IP、MAC、账号或 AP 名查询 H3C 无线控制器上的终端位置、认证会话和射频质量。
-终端查询默认读取本地证据。需要当前数据时，添加 --live 刷新本次查询，或先运行 wireless collect --select id=ac1。
-cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapshot ID 回放同一批运行回显。
-变更通过 change --plan 生成计划，用 change --show 查看命令和回读，再用 change --apply 执行。`
-	rootExamples = `  wireless summary --environment lab
-  wireless health --environment lab
-  wireless health --focus ap --detail --environment lab
-  wireless client 192.0.2.10 --symptom slow --environment lab
-  wireless inspect assessment list --environment lab
-  wireless find alice --environment lab
-  wireless find alice --environment lab --live
+	longRoot           = `接班先用 wireless patrol，看采集覆盖、异常和待核实项。用 wireless summary 查看网络规模。
+收到报障时，直接输入 IP、MAC、账号或 AP 名。需要分层诊断时用 wireless client。
+核实 AP 未运行时，用 wireless health --focus ap --detail 查看原因及历史。
+默认只读本地数据。先用 wireless status 核对数据时间和缺口，需要补采时再明确选择设备。`
+	rootExamples = `  wireless patrol
+  wireless health --focus ap --detail
+  wireless 192.0.2.10
+  wireless client 192.0.2.10 --symptom slow
+  wireless ap AP-1
+  wireless inspect ap list --inventory-only
+  wireless inspect risk summary
+  wireless status
   wireless cache import ./captures --environment lab
   wireless snapshot list --environment lab
   wireless snapshot show ID --environment lab
@@ -55,7 +56,7 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	flagSnapshot   = "回放所选环境的运行快照 ID，可用 snapshot list 查看"
 	flagJSON       = "以 JSON 输出"
 	flagLive       = "忽略缓存有效期，实时刷新所需数据"
-	flagVerbose    = "终端诊断显示正常项，射频巡查展开信道分布和功率，inspect 列表显示完整键"
+	flagVerbose    = "巡检展开证据，覆盖查询显示逐项时间，inspect 显示完整键，终端与射频诊断展开详情"
 	flagOffline    = "只用本地缓存，绝不连接设备"
 	flagCache      = "旧版目录选项，使用 netops settings paths --module wireless 查看缓存和轨迹"
 	flagController = "选择控制器，可重复，如 id=ac1、site=hq 或 192.0.2.0/24"
@@ -82,7 +83,8 @@ cache import 返回快照 ID。用 snapshot show ID 查看清单，用 --snapsho
 	msgAmbiguousCollection = "--all 与 --select 不可同时使用。cache refresh 默认强刷，请保留 --select 并移除旧的 --all"
 	msgChooseControllers   = "请用 --select 选择控制器，或用 --all 明确选择所有授权控制器"
 	msgSnapshotCollection  = "采集与 --snapshot 不可同用"
-	msgCollectionPlan      = "采集维度 %s，并发 %d，复用时限 %s\n"
+	msgCollectionPlan      = "采集维度 %d 项  %s\n并发 %d 台 · 复用时限 %s\n"
+	msgCollectionLimits    = "超时设置  登录 %s · 单条命令 %s · 每台 AC %s\n"
 	msgRetryBatch          = "配置补采批次 %s（%d 台）\n"
 	msgPublishedBatch      = "采集批次 %s\n"
 )

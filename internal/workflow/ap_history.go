@@ -132,7 +132,7 @@ func (w *apWindow) add(ctx context.Context, reader observationReader, start time
 		return nil
 	}
 	selected := capture.Capture{Host: d.Mgmt, DeviceKey: r.DeviceKey()}
-	if reader.selectObservation(d, &selected, c, *dim) != "" {
+	if reader.selectObservation(d, &selected, c, *dim).reason != "" {
 		w.reset()
 		return nil
 	}

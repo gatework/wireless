@@ -78,6 +78,10 @@ func configInspection(t *testing.T, skew time.Duration) (map[string]map[string]a
 		}
 		args := map[string]any{"collection_id": batch.ID, "device_key": req.DeviceKey}
 		switch name {
+		case "coverage":
+			delete(args, "collection_id")
+		case "redundancy":
+			delete(args, "device_key")
 		case "collection.resolve":
 			delete(args, "collection_id")
 			args["operation"] = "ap.list"

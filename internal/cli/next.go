@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/gatework/netops/v2/term"
+import (
+	"slices"
+
+	"github.com/gatework/netops/v2/term"
+)
 
 // nextCommand never carries a live read or write into a follow-up. Keep
 // selection flags separate so repeated selectors and exclusions survive.
@@ -8,14 +12,28 @@ func (a *app) nextCommand(args ...string) string {
 	return a.scopedCommand(a.controllers, args...)
 }
 
-func (a *app) scopedCommand(selected []string, args ...string) string {
-	program := "wireless"
-	if a.env.Program != "" {
-		program = a.env.Program
+func (a *app) program() []string {
+	if a.env.Program == "" {
+		if a.env.Suite {
+			return []string{"netops", "wireless"}
+		}
+		return []string{"wireless"}
 	}
-	argv := append([]string{program}, args...)
-	if a.environment != "" {
-		argv = append(argv, "--environment", a.environment)
+	if a.env.Suite {
+		return []string{a.env.Program, "wireless"}
+	}
+	return []string{a.env.Program}
+}
+
+func (a *app) scopedCommand(selected []string, args ...string) string {
+	return a.commandIn(a.environment, selected, args...)
+}
+
+// Pin a resolved environment even when the original command used the default.
+func (a *app) commandIn(environment string, selected []string, args ...string) string {
+	argv := append(a.program(), args...)
+	if environment != "" {
+		argv = append(argv, "--environment", environment)
 	}
 	if a.configPath != "" {
 		argv = append(argv, "--settings", a.configPath)
@@ -28,11 +46,11 @@ func (a *app) scopedCommand(selected []string, args ...string) string {
 	for _, skip := range a.excluded {
 		argv = append(argv, "--exclude", skip)
 	}
-	switch args[0] {
-	case "inspect", "timeline", "trend":
+	switch {
+	case slices.Contains([]string{"coverage", "redundancy", "inspect", "timeline", "trend"}, args[0]):
 		// History has its own explicit batch or interval, never a runtime snapshot.
-	case "collect":
-		// Only used to preview a scoped repair for the current cache.
+	case (args[0] == "collect" || args[0] == "health") && slices.Contains(args, "--dry-run"):
+		// Only preview collection against the current inventory.
 	default:
 		if id := a.fixedSnapshot(); id != "" {
 			argv = append(argv, "--snapshot", id)

@@ -111,9 +111,12 @@ func (a *app) resolveInspection(ctx context.Context, cmd *cobra.Command, rt insp
 	if !v.auto && !needDevice && !hasAC && !hasAP {
 		return nil
 	}
-	rows, err := batchControllers(ctx, rt, v.args)
-	if err != nil && !errors.Is(err, errIncomplete) {
-		return err
+	var rows []inspect.Controller
+	if hasAC || needDevice || hasAP {
+		rows, err = batchControllers(ctx, rt, v.args)
+		if err != nil && !errors.Is(err, errIncomplete) {
+			return err
+		}
 	}
 	if hasAC || needDevice {
 		if hasAC {
@@ -128,7 +131,7 @@ func (a *app) resolveInspection(ctx context.Context, cmd *cobra.Command, rt insp
 		v.args["device_key"] = rows[0].DeviceKey
 	}
 	if v.auto {
-		id, err := a.inspectionBatch(rows, *v)
+		id, err := a.inspectionBatch(ctx, rt, *v)
 		if err != nil {
 			return err
 		}

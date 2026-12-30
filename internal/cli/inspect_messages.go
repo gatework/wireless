@@ -5,8 +5,13 @@ const (
 	msgAPKeyRequired     = "可用 --ap 指定 AP 编号、IP 或 AP 短键"
 	msgInspectDeviceKey  = "设备键，使用 inspect controller list --verbose 查看完整值"
 	msgInspectAPKey      = "AP 键，使用 inspect ap list --verbose 查看完整值"
-	batchFlag            = "采集批次号，省略时自动查找。用 inspect controller list 查看可用批次"
-	batchHelp            = `一次采集保存为一个批次，批次号用于重看当时的数据。
+	compareHelp          = `省略批次号时，只核对最近两轮保存的巡检。每轮都需覆盖所选控制器且观测时间不重叠。
+用 inspect assessment list 查看已保存巡检。固定复查和翻页需同时提供 --before 和 --after。`
+	compareExamples = `  wireless inspect risk compare
+  wireless inspect risk compare --select site=hq
+  wireless inspect risk compare --before W1 --after W2`
+	batchFlag = "采集批次号，省略时自动查找。用 inspect controller list 查看可用批次"
+	batchHelp = `一次采集保存为一个批次，批次号用于重看当时的数据。
 直接运行会在当前授权范围查找所需数据。各控制器有同一可用批次时自动选用。
 批次不一致或有历史回退时会列出选择。只读本地历史，不会连接设备。
 如需固定批次，用 inspect controller list 查到的批次号替换 BATCH。`
@@ -23,6 +28,7 @@ const (
 	msgBatchNone         = "当前范围没有可用的采集批次。请核对环境、设备范围和所需数据是否已采集。\n"
 	msgBatchInvalid      = "需要有效的采集批次号。可省略该参数自动查找"
 	msgBatchChoose       = "所选 %d 台控制器的可用批次不一致、覆盖不全或发生历史回退。请选择一批查看，或用 --select 缩小范围。\n"
+	msgPeerBatch         = "核对主备需要查看授权范围内 %d 台控制器的同批 AP 表。以下批次仅供复查，缺少对端记录时无法确认主备关系。\n"
 	msgBatchCandidate    = "  %s  涉及 %d 台控制器  %s\n"
 	msgMultipleAPMatches = "匹配到多台 AP。用 --ac 指定控制器，或加 --ap-ip 缩小范围。\n"
 	msgBatchFallback     = "最近尝试缺证，使用较早观测"
@@ -48,7 +54,10 @@ const (
 	msgBatchBSS          = "无线广播"
 	msgBatchAuth         = "认证会话"
 	msgBatchRisk         = "按当前策略复核的风险"
+	msgInspectRiskPeer   = "核实本页第 %d 条 AP 的同批主备登记  %s\n"
 	msgBatchNoRows       = "当前页缺少可核实的数据，无法确认对象是否存在。\n"
+	msgInspectRoaming    = "查看本地漫游记录  %s\n"
+	msgAPInventoryOnly   = "仅查看本批 AP 清单，跳过终端计数  %s\n"
 )
 
 var (
@@ -67,6 +76,8 @@ var (
 		"future_observation":           "观测时间晚于当前时间，请核对时钟",
 		"collected_required":           "此查询需要实采证据，复用数据不能作为依据",
 		"peer_unverified":              "当前授权范围内无法确认对端",
+		"fleet_scope_required":         "判断重复 MAC 需要同批所有控制器的终端实采表，且至少有两台控制器",
+		"roaming_history_required":     "判断乒乓漫游需要连续漫游历史，单次采集无法确认",
 		"observation_unavailable":      "没有可用的观测记录",
 		"observation_incomplete":       "部分观测不完整或已回退",
 		"incomplete_access_points":     "AP 表不完整",

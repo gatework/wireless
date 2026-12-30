@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/wireless/health"
 )
 
 func TestCollectionChoices(t *testing.T) {
@@ -78,6 +80,74 @@ func TestResolveCollectionCoverage(t *testing.T) {
 	page, err = r.ResolveCollection(t.Context(), q)
 	if err != nil || len(page.Rows) != 1 || page.Rows[0].Recommended || len(page.Rows[0].Missing) != 2 {
 		t.Fatal(page, err)
+	}
+}
+
+func TestResolvePeerCoverage(t *testing.T) {
+	t.Parallel()
+	r := stationSamples(t, 0, tunnelSample(t, "Master"), stationSample{clients: stationTable()})
+	q := Query{Operation: "ap.peers", DeviceKey: cache.DeviceKey(r.Devices[0], "")}
+	p, err := r.ResolveCollection(t.Context(), q)
+	if err != nil || p.Scope.DeviceKey != q.DeviceKey || p.Scope.Devices != 2 || len(p.Rows) != 1 ||
+		p.Rows[0].Recommended || !slices.Contains(p.Gaps, "incomplete_coverage") {
+		t.Fatalf("anchored peer check lost visible controllers: %+v %v", p, err)
+	}
+	q.Operation = "ap.get"
+	p, err = r.ResolveCollection(t.Context(), q)
+	if err != nil || p.Scope.Devices != 1 || len(p.Rows) != 1 || !p.Rows[0].Recommended {
+		t.Fatalf("single-controller read changed: %+v %v", p, err)
+	}
+	q.Operation = "ap.peers"
+	r.Authorize = func(d device.Device) bool { return d.ID == "ac0" }
+	p, err = r.ResolveCollection(t.Context(), q)
+	if err != nil || p.Scope.Devices != 1 || len(p.Rows) != 1 || !p.Rows[0].Recommended {
+		t.Fatalf("invisible peer influenced coverage: %+v %v", p, err)
+	}
+	q.DeviceKey = cache.DeviceKey(r.Devices[1], "")
+	p, err = r.ResolveCollection(t.Context(), q)
+	if !errors.Is(err, environment.ErrReplayUnavailable) || len(p.Rows) != 0 || p.Scope.Devices != 0 {
+		t.Fatalf("invisible anchor disclosed a batch: %+v %v", p, err)
+	}
+}
+
+func TestResolveDuplicateMACCoverage(t *testing.T) {
+	t.Parallel()
+	const window = 30 * time.Minute
+	for _, tc := range []struct {
+		name              string
+		skew              time.Duration
+		reuse, restricted bool
+		gap               string
+	}{
+		{name: "aligned", skew: window / 2},
+		{name: "skewed", skew: window/2 + time.Second, gap: "observation_time_mismatch"},
+		{name: "reused", reuse: true, gap: "collected_required"},
+		{name: "restricted", restricted: true, gap: "fleet_scope_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			one := stationSample{clients: stationTable()}
+			last := one
+			last.reusedClients = tc.reuse
+			r := stationSamples(t, tc.skew, one, one, last)
+			if tc.restricted {
+				r.Authorize = func(d device.Device) bool { return d.ID != "ac2" }
+			}
+			for _, op := range []string{"risk.list", "risk.summary"} {
+				q := Query{Operation: op, Rule: string(health.RuleDuplicateMAC)}
+				p, err := r.ResolveCollection(t.Context(), q)
+				if err != nil || !slices.Equal(p.Scope.RequiredDimensions, []evidence.Dimension{clients}) ||
+					len(p.Rows) != 1 || p.Rows[0].Recommended != (tc.gap == "") ||
+					tc.gap != "" && !slices.Contains(p.Rows[0].Reasons, tc.gap) {
+					t.Fatalf("%s: %+v %v", op, p, err)
+				}
+				q.DeviceKey = cache.DeviceKey(r.Devices[0], "")
+				p, err = r.ResolveCollection(t.Context(), q)
+				if err != nil || len(p.Rows) != 1 || p.Rows[0].Recommended || !slices.Contains(p.Gaps, "fleet_scope_required") {
+					t.Fatalf("cannot use a single controller: %+v %v", p, err)
+				}
+			}
+		})
 	}
 }
 
