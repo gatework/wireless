@@ -35,7 +35,13 @@ func lab(t *testing.T) (replay.Request, string) {
 	t.Helper()
 	req := radioRequest(t)
 	root := replaytest.Publish(t, req)
-	dir := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "environments")
+	config := os.Getenv("GATEWORK_CONFIG_HOME")
+	// The synthetic controller prints session times without a zone. Pin
+	// its clock in the isolated lab rather than inheriting the host zone.
+	if err := os.WriteFile(filepath.Join(config, "wireless.yml"), []byte("timezone: UTC\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(config, "environments")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

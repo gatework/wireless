@@ -35,6 +35,10 @@ func radioRequest(t *testing.T) replay.Request {
 			t.Fatal(err)
 		}
 		text := strings.Replace(string(raw), "2001:db8::11", "fe80::11%should-not-leak", 1)
+		// Session starts must precede this lab's January 2025 capture.
+		if pair.command == h3c.CommandDot1X || pair.command == h3c.CommandMAC {
+			text = strings.Replace(text, "2026/", "2024/", 1)
+		}
 		c.Outputs = append(c.Outputs, capture.Output{Command: pair.command, Raw: text, RecordedAt: when.Add(time.Duration(i) * time.Second)})
 	}
 	dims := []evidence.Dimension{wireless.DimensionClients, wireless.DimensionAccessPoints, wireless.DimensionDot1X, wireless.DimensionMAC}
