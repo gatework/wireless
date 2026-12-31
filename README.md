@@ -22,6 +22,8 @@
 
 统一入口可以直接使用 `netops wireless patrol`。查看其他业务时运行 `netops patrol`，跨业务定位用 `netops locate 192.0.2.10`。示例使用当前环境，可加 `--environment lab`。复查时复制结果中的命令，保留环境、批次和对象范围。
 
+用 `wireless review --json` 或 MCP `wireless_review` 查看控制器、接入点和终端相关证据。控制器覆盖中断或 AP 硬件身份冲突时，不能跨缺口推断漫游。核对终端访问还需同目标业务结果。
+
 `wireless patrol` 离线查看授权控制器、AP 和射频的异常。用 `--changes` 筛选已证变化，`--detail` 核对证据。选择两次采集时执行 `wireless patrol --before "$OLD" --after "$NEW" --json`。MCP 的 `wireless.patrol` 同时验证当前和历史设备权限，返回对象键，隐藏 AP 名称、序列号和终端身份。
 
 `wireless_assessment` 使用冻结判定。`wireless_offline_review` 表示常规采集没有已存判定，仅对原始完整证据在内存中复核。没有可靠的两轮回执时，按最近可用观测评估，另列可核验的同范围 AP 清单。历史清单的命中只作参考。来源或策略不同、范围变化、设备更换、证据过期或时钟未推进时不能确认恢复。巡检不发起采集，不写入评估，不核销风险。

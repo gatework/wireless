@@ -36,7 +36,15 @@ func TestCatalogCapabilities(t *testing.T) {
 	t.Parallel()
 	bound := OperationsForEnvironment("lab", t.TempDir())
 	open := Operations()
-	replaytest.Catalog(t, open, bound, 74)
+	replaytest.Catalog(t, open, bound, 75)
+	for index, catalog := range [][]op.Operation{open, bound} {
+		if !slices.ContainsFunc(catalog, func(i op.Operation) bool {
+			grant, scope := i.ManagedAccess()
+			return i.ID == "wireless.review" && i.Effect == "read" && (index == 0 || grant == "read" && scope == "device_filter") && op.InputValidator(i.InputSchema)(map[string]any{"live": true}) != nil
+		}) {
+			t.Fatal("wireless review requires a read-only device filter")
+		}
+	}
 	for _, item := range bound {
 		fields, _ := item.InputSchema["properties"].(map[string]any)
 		for _, name := range []string{"environment", "settings", "env-file", "cache-dir", "journal", "live", "output", "offline", "confirm"} {

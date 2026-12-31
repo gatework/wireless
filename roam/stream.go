@@ -74,6 +74,12 @@ func (b *trackBuilder) add(p Params, o Observation) {
 	if o.At.Sub(a.At) > p.Window {
 		b.long++
 	}
+	if hardwareChanged(a, o) {
+		b.missingPoll()
+		b.broken = false
+		b.endSegment()
+		return
+	}
 	if !p.Continuous(a, o) {
 		b.endSegment()
 		return

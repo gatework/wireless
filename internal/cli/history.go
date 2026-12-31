@@ -43,7 +43,11 @@ func (a *app) tracks(ctx context.Context, d time.Duration, keep func(wireless.MA
 	}
 	now := a.env.Now()
 	history := observations.History{Path: path, Targets: targets}
-	tracks, found, err := workflow.Mobility(ctx, history, cfg.Vendor(), now.Add(-d), now.Add(time.Nanosecond), cfg.Models.Roaming, keep)
+	expected := make([]string, 0, len(keys))
+	for _, key := range keys {
+		expected = append(expected, key)
+	}
+	tracks, found, err := workflow.MobilityInScope(ctx, history, cfg.Vendor(), now.Add(-d), now.Add(time.Nanosecond), cfg.Models.Roaming, keep, expected)
 	if found || err != nil {
 		return tracks, err
 	}

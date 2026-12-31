@@ -234,8 +234,11 @@ func (a *app) root() *cobra.Command {
 	f.StringArrayVar(&a.controllers, "select", nil, flagController)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	duty := patrol.ModuleCommand("wireless", inspection.Patrol, layoutFor(a.env), a.program()...)
-	ncli.ExcludeInheritedFlags(duty, "live", "settings", "no-settings", "env-file", "snapshot", "select", "exclude", "cache-dir", "journal")
-	root.AddCommand(a.settingsCommand(), duty, a.inspectCommand())
+	review := patrol.ReviewCommand("wireless", inspection.Patrol, layoutFor(a.env))
+	for _, cmd := range []*cobra.Command{duty, review} {
+		ncli.ExcludeInheritedFlags(cmd, "live", "settings", "no-settings", "env-file", "snapshot", "select", "exclude", "cache-dir", "journal")
+	}
+	root.AddCommand(a.settingsCommand(), duty, review, a.inspectCommand())
 	a.addDutyReads(root)
 	root.AddCommand(
 		a.collectCommand(), a.findCommand(), a.clientCommand(), a.apCommand(), a.authCommand(),
@@ -244,7 +247,7 @@ func (a *app) root() *cobra.Command {
 	)
 	(ncli.Workflows{
 		Query:    []string{"find", "client", "ap", "auth", "conflicts", "timeline"},
-		Inspect:  []string{"patrol", "coverage", "redundancy", "summary", "health", "rf", "roam", "trend", "status", "inspect"},
+		Inspect:  []string{"patrol", "review", "coverage", "redundancy", "summary", "health", "rf", "roam", "trend", "status", "inspect"},
 		Collect:  []string{"collect", "watch"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "block"},

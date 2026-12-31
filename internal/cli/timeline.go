@@ -14,7 +14,7 @@ import (
 
 func (a *app) timelineCommand() *cobra.Command {
 	var since time.Duration
-	var opts workflow.TimelineOptions
+	opts := workflow.TimelineOptions{RequireCompleteSweeps: true}
 	cmd := &cobra.Command{Use: "timeline MAC", Short: shortTimeline, Example: exampleTimeline, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if a.live || a.snapshot != "" {
@@ -76,7 +76,7 @@ func (a *app) renderTimeline(r workflow.StationTimeline) error {
 			detail = msgTimelineAmbiguous
 		} else if e.Replica {
 			detail = msgTimelineReplica
-		} else if e.Kind == "absent" {
+		} else if e.Kind == "absent" && e.Gap == "" {
 			detail = msgTimelineAbsent
 		}
 		t.add(timeCell(e.ObservedAt), e.Controller, timelineWords[e.Kind], string(e.Dimension),

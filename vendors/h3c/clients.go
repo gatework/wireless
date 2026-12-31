@@ -147,6 +147,12 @@ func client(r *record, sc *parse.Scanner) (wireless.Client, bool) {
 		SleepCount: r.count("sleep"),
 		Extra:      r.extras(),
 	}
+	switch r.lower("forwarding") {
+	case "ap":
+		c.Forwarding = wireless.ForwardAtAP
+	case "ac":
+		c.Forwarding = wireless.ForwardAtController
+	}
 	c.IPv4, c.IPv4State = r.ipv4.parse(sc, r, "ipv4", 32)
 	c.IPv6, c.IPv6State = r.ipv6.parse(sc, r, "ipv6", 128)
 	if rate := r.str("rate"); rate != "" {

@@ -61,12 +61,15 @@ type StationEvent struct {
 // Timeline never refreshes the cache. Only complete receipts for this exact
 // MAC in [start,end) can supply a fact. Missing samples break movement inference.
 func Timeline(ctx context.Context, h History, v Vendor, mac wireless.MAC, start, end time.Time, p roam.Params, expected map[string]bool) (StationTimeline, error) {
-	return TimelineOptions{}.Replay(ctx, h, v, mac, start, end, p, expected)
+	return TimelineOptions{RequireCompleteSweeps: true}.Replay(ctx, h, v, mac, start, end, p, expected)
 }
 
-// TimelineOptions changes the projection, never the movement inference.
+// TimelineOptions controls local absence display and controller coverage.
 type TimelineOptions struct {
 	IncludeAbsent bool // expose complete, per-controller client tables without a match
+	// RequireCompleteSweeps checks the authorized scope independently in
+	// each sweep. A standby inventory alone cannot prove station absence.
+	RequireCompleteSweeps bool
 }
 
 // Replay reads verified history only. An absence on one controller says nothing
@@ -109,7 +112,11 @@ func (o TimelineOptions) Replay(ctx context.Context, h History, v Vendor, mac wi
 		return StationTimeline{}, ctx.Err()
 	}
 	out.coverage(observed, expected)
-	out.movements(p, reader.polls)
+	canInfer := len(out.MissingControllers) == 0
+	if o.RequireCompleteSweeps && canInfer {
+		out.sweepCoverage(expected)
+	}
+	out.movements(p, reader.polls, canInfer)
 	if !o.IncludeAbsent {
 		out.Events = slices.DeleteFunc(out.Events, func(e StationEvent) bool { return e.Kind == "absent" })
 	}
@@ -282,7 +289,7 @@ func (e *StationEvent) claimsPosition() bool {
 	return e.Kind == "association" && !e.Replica
 }
 
-func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
+func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int, canInfer bool) {
 	slices.SortStableFunc(t.Events, func(a, b StationEvent) int {
 		return cmp.Or(a.ObservedAt.Compare(b.ObservedAt), cmp.Compare(a.Collection, b.Collection), cmp.Compare(a.DeviceKey, b.DeviceKey))
 	})
@@ -290,7 +297,7 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 	instants := map[time.Time]int{}
 	gaps := map[string]bool{}
 	for _, e := range t.Events {
-		if e.Kind == "gap" && e.Dimension == wireless.DimensionClients {
+		if e.Gap != "" && e.Dimension == wireless.DimensionClients {
 			gaps[e.Collection] = true
 		}
 		if e.claimsPosition() {
@@ -298,9 +305,8 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 			instants[e.ObservedAt.UTC()]++
 		}
 	}
-	// An unseen controller can contain a competing association anywhere in
-	// the window. Keep observed events but omit inferred transitions.
-	canInfer := len(t.MissingControllers) == 0
+	// An AC missing for the entire period may hide competing associations.
+	// Otherwise only partial sweeps break the chain.
 	var last *StationEvent
 	for i := range t.Events {
 		e := &t.Events[i]
@@ -331,11 +337,21 @@ func (t *StationTimeline) movements(p roam.Params, polls map[clientPoll]int) {
 			continue
 		}
 		if last != nil {
-			if move, ok := p.Transition(last.observation(t.MAC), e.observation(t.MAC)); ok {
-				e.Transition = move.Kind
-			}
+			t.markTransition(p, last, e)
 		}
 		last = e
+	}
+}
+
+func (t *StationTimeline) markTransition(p roam.Params, last, e *StationEvent) {
+	prev, next := last.observation(t.MAC), e.observation(t.MAC)
+	if move, ok := p.Transition(prev, next); ok {
+		e.Transition = move.Kind
+	} else if reason := p.ContinuityGap(prev, next); reason != "" {
+		e.Gap = reason
+		if reason != "possible_controller_takeover" {
+			t.Incomplete = true
+		}
 	}
 }
 
@@ -366,4 +382,42 @@ func (t *StationTimeline) coverage(observed, expected map[string]bool) {
 	}
 	slices.Sort(t.MissingControllers)
 	t.Incomplete = t.Incomplete || t.ClientSamples == 0 || len(t.MissingControllers) != 0
+}
+
+// Evaluate coverage before projecting absent rows away. The authorized
+// selection may be narrowed while replaying the history, so use its final
+// value. Keep each proven association, but fence both sides of a partial poll.
+func (t *StationTimeline) sweepCoverage(expected map[string]bool) {
+	covered := make(map[string]map[string]bool)
+	for _, e := range t.Events {
+		if e.Dimension != wireless.DimensionClients {
+			continue
+		}
+		if covered[e.Collection] == nil {
+			covered[e.Collection] = map[string]bool{}
+		}
+		if e.Kind == "association" || e.Kind == "absent" {
+			covered[e.Collection][e.Controller] = true
+		}
+	}
+	good := make(map[string]bool, len(expected))
+	for id := range expected {
+		good[id] = len(covered) > 0
+	}
+	incomplete := make(map[string]bool)
+	for batch, seen := range covered {
+		for id := range expected {
+			if !seen[id] {
+				good[id] = false
+				incomplete[batch] = true
+			}
+		}
+	}
+	for i := range t.Events {
+		e := &t.Events[i]
+		if incomplete[e.Collection] && e.Dimension == wireless.DimensionClients && e.Gap == "" {
+			e.Gap = "incomplete_controller_sweep"
+		}
+	}
+	t.coverage(good, expected)
 }

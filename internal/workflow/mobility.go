@@ -13,6 +13,12 @@ import (
 // Mobility prefers the same verified, batch-scoped client tables as Timeline.
 // The boolean distinguishes a complete empty or failed sample from no history.
 func Mobility(ctx context.Context, h History, v Vendor, start, end time.Time, p roam.Params, keep func(wireless.MAC) bool) ([]roam.Track, bool, error) {
+	return MobilityInScope(ctx, h, v, start, end, p, keep, nil)
+}
+
+// MobilityInScope requires a complete client poll from every selected
+// device in each active sweep. Pass nil only when no scope was declared.
+func MobilityInScope(ctx context.Context, h History, v Vendor, start, end time.Time, p roam.Params, keep func(wireless.MAC) bool, expected []string) ([]roam.Track, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -26,6 +32,14 @@ func Mobility(ctx context.Context, h History, v Vendor, start, end time.Time, p 
 			for i := range batch {
 				if err := scan.add(ctx, &batch[i]); err != nil {
 					return err
+				}
+			}
+			if len(scan.batch.Complete) > 0 {
+				for _, key := range expected {
+					if !scan.batch.Complete[key] {
+						scan.batch.Gap = true
+						break
+					}
 				}
 			}
 			return scan.flush(yield)
