@@ -1,12 +1,15 @@
 package inspect
 
 import (
+	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/patrol"
@@ -45,6 +48,16 @@ func TestPatrolClocks(t *testing.T) {
 			err := projectPatrol(t.Context(), &p, patrol.Query{Now: now}, a, b, rules, policy)
 			if err != nil || len(p.Items) != 1 || p.Items[0].Change != tc.change || tc.code != "" && !slices.Contains(p.Gaps, tc.code) {
 				t.Fatalf("%+v: %v", p, err)
+			}
+			if p.Items[0].Identity == "" || len(p.Items[0].Dimensions) == 0 {
+				t.Fatal("patrol lost the review selector or required dimensions")
+			}
+			item := p.Items[0]
+			if tc.code == "stale_evidence" && (item.Status != "fail" || item.Confirmation != ConfirmationNeedsVerification || item.Impact != 0 || !slices.Contains(item.Gaps, tc.code)) {
+				t.Fatal("stale failure ranked as confirmed impact", item)
+			}
+			if tc.code == "" && (item.Confirmation != ConfirmationObserved || item.Impact != 1) {
+				t.Fatal("fresh failure lost confirmed impact", item)
 			}
 			if tc.code == "future_evidence" && p.Items[0].Status != "unknown" {
 				t.Fatal(p.Items)
@@ -249,4 +262,43 @@ func patrolStations(t *testing.T, r *Reader, before string) patrol.Report {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// With equal severity and no baseline, the stale object would otherwise win
+// the lexical tie on a one-line duty page.
+func TestPatrolCLIConfirmedImpactFirst(t *testing.T) {
+	t.Parallel()
+	read := func(ctx context.Context, q patrol.Query) (patrol.Report, error) {
+		id := health.RuleCoverageHole
+		rules := map[assess.RuleID]assess.Meta{id: {ID: id, Requires: []evidence.Dimension{aps, clients}}}
+		b := evaluation{keys: []string{"a-stale", "z-current"}, samples: map[string]map[evidence.Dimension]time.Time{}}
+		for i, key := range b.keys {
+			at := q.Now.Add(time.Duration(i-1) * time.Hour)
+			b.samples[key] = map[evidence.Dimension]time.Time{aps: at, clients: at}
+			b.rows = append(b.rows, assess.Observation{DeviceKey: key, Rule: string(id), Subject: "controller", Status: "fail", Policy: "one", ObservationID: key, ObservedAt: at})
+		}
+		p := patrol.Report{After: "current"}
+		err := projectPatrol(ctx, &p, q, evaluation{}, b, rules, cache.Policy{DefaultTTL: 30 * time.Minute})
+		return p, err
+	}
+	cmd := patrol.Command("wireless", read, bootstrap.Env{Home: t.TempDir(), Environ: map[string]string{}})
+	cmd.Flags().Bool("json", false, "")
+	cmd.SetArgs([]string{"--json", "--limit", "1"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var output strings.Builder
+	cmd.SetOut(&output)
+	err := cmd.ExecuteContext(t.Context())
+	if _, ok := patrol.ExitCode(err); !ok {
+		t.Fatal("missing findings outcome", err)
+	}
+	var doc struct {
+		Result patrol.Page `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	p := doc.Result
+	if p.Failures != 2 || p.NeedsVerification != 1 || len(p.Items) != 1 || p.Items[0].Subject != "z-current" || p.Items[0].Confirmation != ConfirmationObserved {
+		t.Fatal("stale failure outranked current evidence", p)
+	}
 }

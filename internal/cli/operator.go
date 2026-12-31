@@ -31,7 +31,7 @@ func OperatorCommands() *cobra.Command {
 	// implicit CLI handoff for every inspect command.
 	for _, c := range root.Commands() {
 		switch c.Name() {
-		case "inspect", "patrol", "coverage", "redundancy":
+		case "inspect", "patrol", "review", "coverage", "redundancy":
 			root.RemoveCommand(c)
 		}
 	}

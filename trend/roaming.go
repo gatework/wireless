@@ -91,6 +91,15 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if len(p.sampled) > 0 {
+		for _, id := range p.expected {
+			if !p.sampled[id] {
+				p.note("incomplete_controller_sweep")
+				p.gap = true
+				break
+			}
+		}
+	}
 	// A failed client poll can hide a competing association anywhere in
 	// this batch. Preserve measured values, but do not infer transitions
 	// into or out of the incomplete batch.
@@ -128,6 +137,9 @@ func (p *period) flush(ctx context.Context, params roam.Params) error {
 		prev := p.tracks[mac]
 		gap := to.obs.At.Sub(prev.last.obs.At)
 		if !params.Continuous(prev.last.obs, to.obs) {
+			if !prev.last.obs.At.IsZero() && params.ContinuityGap(prev.last.obs, to.obs) == "ap_hardware_changed" {
+				p.note("ap_hardware_changed")
+			}
 			prev = station{}
 		} else {
 			p.transition(&prev, to, params, gap)

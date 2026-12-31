@@ -189,6 +189,21 @@ func bounces(t Track) int {
 	return t.PingPong.Bounces
 }
 
+// ContinuityGap explains why adjacent samples of the same station cannot
+// prove a move. A takeover is a possibility, never a confirmed disconnect.
+func (p Params) ContinuityGap(a, b Observation) string {
+	switch {
+	case hardwareChanged(a, b):
+		return "ap_hardware_changed"
+	case !a.Start && !b.Start && b.At.Sub(a.At) > p.Window:
+		return "sampling_window_exceeded"
+	case possibleTakeover(a, b):
+		return "possible_controller_takeover"
+	default:
+		return ""
+	}
+}
+
 // Continuous reports whether two sightings can describe one uninterrupted
 // association chain. Controller-reported starts have their own timeline.
 func (p Params) Continuous(a, b Observation) bool {
@@ -198,10 +213,10 @@ func (p Params) Continuous(a, b Observation) bool {
 	if a.Start != b.Start || a.Incomplete || b.Incomplete || a.Host == "" || b.Host == "" || a.AP == "" || b.AP == "" {
 		return false
 	}
-	if !b.Start && (b.At.Sub(a.At) > p.Window || a.SSID != b.SSID) {
+	if !b.Start && a.SSID != b.SSID {
 		return false
 	}
-	if possibleTakeover(a, b) {
+	if p.ContinuityGap(a, b) != "" {
 		return false
 	}
 	if a.DeviceKey != "" || b.DeviceKey != "" {
@@ -210,6 +225,18 @@ func (p Params) Continuous(a, b Observation) bool {
 		}
 	}
 	return compatibleAPIDs(a, b)
+}
+
+// A controller can reassign both a name and a local AP ID. A conflict
+// between two known hardware identifiers breaks the association chain.
+// Across controllers a reused name alone does not identify the same AP.
+func hardwareChanged(a, b Observation) bool {
+	if a.Host != b.Host || a.AP != b.AP {
+		return false
+	}
+	x, y := a.Tunnel, b.Tunnel
+	return !x.MAC.IsZero() && !y.MAC.IsZero() && x.MAC != y.MAC ||
+		x.Serial != "" && y.Serial != "" && x.Serial != y.Serial
 }
 
 // Either sweep may be missing the standby's inventory. One verified peer
@@ -309,13 +336,13 @@ func sameStop(arrival, departure Observation) bool {
 		return sameSighting(arrival, departure)
 	}
 	sameAP := arrival.Host == departure.Host && arrival.DeviceKey == departure.DeviceKey &&
-		arrival.AP == departure.AP && compatibleAPIDs(arrival, departure)
+		arrival.AP == departure.AP && compatibleAPIDs(arrival, departure) && !hardwareChanged(arrival, departure)
 	return sameAP && departure.At.After(arrival.At) && arrival.MAC == departure.MAC &&
 		arrival.Start == departure.Start && arrival.SSID == departure.SSID
 }
 
 func (p Params) returnTrip(prev, cur *Event) time.Duration {
-	if cur.To.position() != prev.From.position() {
+	if cur.To.position() != prev.From.position() || hardwareChanged(cur.To, prev.From) {
 		return 0
 	}
 	trip := cur.At.Sub(prev.At)
@@ -378,9 +405,46 @@ func (p Params) burst(moves []Event) []Event {
 	if p.Burst < 2 || len(moves) < p.Burst {
 		return nil
 	}
+	// Count distinct hardware claims per named stop independently. Missing
+	// identifiers are neutral, but conflicting claims cannot prove a burst.
 	stations := map[position]int{}
+	type claim struct {
+		at     position
+		mac    wireless.MAC
+		serial string
+	}
+	counts := map[claim]int{}
+	claims := map[position][2]int{}
+	conflicts := 0
+	adjust := func(c claim, field, delta int) {
+		counts[c] += delta
+		ids := claims[c.at]
+		if counts[c] == 0 {
+			delete(counts, c)
+			if ids[field] == 2 {
+				conflicts--
+			}
+			ids[field]--
+		} else if counts[c] == 1 && delta > 0 {
+			ids[field]++
+			if ids[field] == 2 {
+				conflicts++
+			}
+		}
+		if ids == [2]int{} {
+			delete(claims, c.at)
+		} else {
+			claims[c.at] = ids
+		}
+	}
 	add := func(o Observation, delta int) {
 		k := o.position()
+		if !o.Tunnel.MAC.IsZero() {
+			adjust(claim{at: k, mac: o.Tunnel.MAC}, 0, delta)
+		}
+		if o.Tunnel.Serial != "" {
+			adjust(claim{at: k, serial: o.Tunnel.Serial}, 1, delta)
+		}
 		stations[k] += delta
 		if stations[k] == 0 {
 			delete(stations, k)
@@ -394,7 +458,7 @@ func (p Params) burst(moves []Event) []Event {
 			add(moves[i-p.Burst].To, -1)
 		}
 		start := i + 1 - p.Burst
-		if start >= 0 && len(stations) <= p.BurstAPs && m.At.Sub(moves[start].At) <= time.Hour {
+		if start >= 0 && conflicts == 0 && len(stations) <= p.BurstAPs && m.At.Sub(moves[start].At) <= time.Hour {
 			return moves[start : i+1]
 		}
 	}

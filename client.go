@@ -24,6 +24,9 @@ type Client struct {
 	BSSID   MAC    `json:"bssid,omitzero"`
 	VLAN    int    `json:"vlan,omitempty"`
 
+	// Forwarding is private to the access join. Unknown never means local.
+	Forwarding ForwardingLocation `json:"-"`
+
 	// Mode is the negotiated PHY, for example "802.11ax".
 	Mode string `json:"mode,omitempty"`
 	// Bandwidth is the negotiated channel width, for example "80MHz".

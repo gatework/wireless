@@ -120,7 +120,7 @@ func catalog(s scope) []op.Operation {
 	if s.bound {
 		bound = cmp.Or(s.environment, "default")
 	}
-	items = patrol.Bind(items, "wireless", read, bound)
+	items = patrol.BindWithReview(items, "wireless", read, bound)
 	if s.bound {
 		return managedAccess(items)
 	}

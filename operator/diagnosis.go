@@ -113,6 +113,7 @@ func diagnoseStation(ctx context.Context, req AssociationRequest, name string) (
 	if err != nil {
 		return StationDiagnosis{}, err
 	}
+	candidate.Attachment = stationAttachment(m, a.CollectionID, snap, match.Clients[0].Client)
 	out.finish(snap, candidate, d.Client(ix, &match.Clients[0], nil))
 	return out, nil
 }
@@ -121,7 +122,7 @@ func (out *StationDiagnosis) finish(snap *wireless.Snapshot, candidate wireless.
 	// A single local match can still be diagnosed when a peer is missing.
 	// Only a confirmed association may be joined to a switch observation.
 	out.AssociationVerified = out.Associations.ClientScopeComplete() && len(snap.Clients.Issues) == 0
-	if out.AssociationVerified && len(out.TunnelEvidence) != 0 {
+	if out.AssociationVerified {
 		out.Associations.Candidates = []wireless.AssociationCandidate{candidate}
 	}
 	if gap := candidate.Stations[0].SessionGap; gap != "" {

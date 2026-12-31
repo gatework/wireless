@@ -49,11 +49,32 @@ func (r *AssociationReport) ClientScopeComplete() bool {
 // AssociationCandidate is one recorded association. Public exports carry the AP claim.
 // Stations carry the additional evidence available from a private capture.
 type AssociationCandidate struct {
-	DeviceKey     string              `json:"device_key"`
-	ObservationID string              `json:"observation_id,omitempty"`
-	AP            string              `json:"ap"`
-	ObservedAt    time.Time           `json:"observed_at"`
-	Stations      []AssociatedStation `json:"stations,omitempty"`
+	// Attachment is separately witnessed, never inferred from an AP name.
+	Attachment    AssociationAttachment `json:"-"`
+	DeviceKey     string                `json:"device_key"`
+	ObservationID string                `json:"observation_id,omitempty"`
+	AP            string                `json:"ap"`
+	ObservedAt    time.Time             `json:"observed_at"`
+	Stations      []AssociatedStation   `json:"stations,omitempty"`
+}
+
+// ForwardingLocation is the controller's explicit per-client traffic disposition.
+type ForwardingLocation string
+
+// Explicit station forwarding locations. The zero value is unknown.
+const (
+	ForwardAtAP         ForwardingLocation = "ap"
+	ForwardAtController ForwardingLocation = "controller"
+)
+
+// AssociationAttachment holds private AP identity and client forwarding evidence.
+// The AP and client observation clocks are independent.
+type AssociationAttachment struct {
+	MAC           MAC
+	ObservedAt    time.Time
+	ObservationID string
+	Forwarding    ForwardingLocation
+	Gap           string
 }
 
 // AssociatedStation links client and authentication evidence by exact MAC on the same AC.

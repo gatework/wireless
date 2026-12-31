@@ -103,6 +103,10 @@ const (
 )
 
 var historyReasons = map[string]string{
-	"incomplete_decode": "解析不完整", "ambiguous_ap": "AP 身份有歧义", "ambiguous_radio": "射频标识有歧义",
+	"incomplete_controller_sweep":  "本轮 AC 采样不全，无法推断移动或掉线",
+	"ap_hardware_changed":          "同名 AP 硬件标识变化，关联连续性待核",
+	"possible_controller_takeover": "可能发生控制器接管，未计为跨 AC 漫游",
+	"sampling_window_exceeded":     "超出漫游连续性窗口，需核对更密集的观测",
+	"incomplete_decode":            "解析不完整", "ambiguous_ap": "AP 身份有歧义", "ambiguous_radio": "射频标识有歧义",
 	"complete": "完整", "unavailable": "不可用", "time_unknown": "记录时间不明", "missing": "缺少记录", "out_of_scope": "超出授权范围",
 }

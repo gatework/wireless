@@ -106,7 +106,8 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 	if err := ctx.Err(); err != nil {
 		return trend.Report{}, err
 	}
-	a, err := trend.New(opts)
+	scope := slices.Sorted(maps.Keys(expected))
+	a, err := trend.NewScoped(opts, scope)
 	if err != nil {
 		return trend.Report{}, err
 	}
@@ -120,7 +121,7 @@ func Trend(ctx context.Context, history History, v Vendor, opts trend.Options, e
 		// Exposure and movement counters may already include an earlier
 		// transition through a late absence. Rebuild only in this case,
 		// without retaining raw replies or counting either pass twice.
-		a, err = trend.New(opts)
+		a, err = trend.NewScoped(opts, scope)
 		if err != nil {
 			return trend.Report{}, err
 		}

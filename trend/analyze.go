@@ -40,6 +40,7 @@ type period struct {
 	arrivals []sighting
 	batch    string
 	sampled  map[string]bool
+	expected []string
 	gap      bool
 }
 
@@ -83,6 +84,18 @@ func New(opts Options) (*Analyzer, error) {
 	end := opts.End.UTC()
 	return &Analyzer{opts: opts, current: newPeriod(end, opts.Window), previous: newPeriod(end.Add(-opts.Window), opts.Window),
 		identities: make(map[string]string)}, nil
+}
+
+// NewScoped checks station movement against the caller's selected ACs
+// in each sweep. It never infers absent clients from AP-only observations.
+func NewScoped(opts Options, controllers []string) (*Analyzer, error) {
+	a, err := New(opts)
+	if err != nil {
+		return nil, err
+	}
+	a.current.expected = slices.Clone(controllers)
+	a.previous.expected = a.current.expected
+	return a, nil
 }
 
 // Add consumes a verified member without cross-controller reconciliation.

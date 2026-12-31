@@ -77,6 +77,7 @@ func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, err
 	if b.reviewed {
 		p.Source = "wireless_offline_review"
 	}
+	p.Coverage = map[string]int{"controllers_expected": len(current), "controllers_present": len(b.keys)}
 	if len(current) != len(b.keys) {
 		p.Gaps = append(p.Gaps, "partial_inventory")
 	}
@@ -279,6 +280,9 @@ func (c patrolClocks) coverage(p *patrol.Report, b evaluation, rules map[assess.
 		}
 	}
 	p.Checked = len(valid)
+	if p.Coverage != nil {
+		p.Coverage["controllers_assessed"] = p.Checked
+	}
 	if p.Checked < len(b.keys) {
 		p.Gaps = append(p.Gaps, "assessment_unavailable")
 	}
@@ -333,6 +337,7 @@ func projectPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, a, b e
 		if item.NextAction != nil {
 			item.Next = item.NextAction.Operation
 		}
+		reviewWireless(&item, b, t, meta)
 		p.Items = append(p.Items, item)
 	}
 	return ctx.Err()
@@ -411,7 +416,7 @@ func patrolItem(q patrol.Query, obj ObjectRef, a, b evaluation, t assess.Transit
 	case "unknown":
 		item.Summary = "证据不足，需复核" + meta.Title
 	case "fail":
-		patrolImpact(&item, obj, meta.ID)
+		patrolImpact(&item, obj, meta.ID, t.Reason == "stale_evidence")
 		if severity, err := assess.ParseSeverity(row.Severity); err == nil {
 			item.Severity = severity.String()
 		}
@@ -426,7 +431,13 @@ func patrolItem(q patrol.Query, obj ObjectRef, a, b evaluation, t assess.Transit
 
 // A pinned observation cannot establish AP history. As in risk.summary, keep
 // the finding, but do not promote an idle registration to a physical outage.
-func patrolImpact(item *patrol.Item, obj ObjectRef, rule assess.RuleID) {
+func patrolImpact(item *patrol.Item, obj ObjectRef, rule assess.RuleID, stale bool) {
+	// Expiration preserves the historical failure, not its current impact.
+	if stale {
+		item.Confirmation = ConfirmationNeedsVerification
+		item.Summary += "，观测已过期，影响待核实"
+		return
+	}
 	o := health.Occurrence{Finding: &assess.Finding{Rule: rule}}
 	if o.NeedsVerification() {
 		item.Confirmation = ConfirmationNeedsVerification
@@ -477,4 +488,36 @@ func (r *Reader) focusRedundancy(ctx context.Context, p *patrol.Report, now time
 	}
 	p.Breakdown = redundancyCounts(row)
 	return ctx.Err()
+}
+
+// Fleet completeness is derived by the evaluator, never requested as a
+// command. Only the actual collection dimensions belong in round matching.
+func reviewWireless(it *patrol.Item, b evaluation, t assess.Transition, m assess.Meta) {
+	row := cmp.Or(t.After, t.Before)
+	it.Identity = row.DeviceKey + "\x00" + row.Subject
+	it.ObservedAt = row.ObservedAt
+	it.Unobserved = row.ObservationID == "" || row.ObservedAt.IsZero()
+	it.Layer = "runtime"
+	if len(m.Requires) == 1 && m.Requires[0] == wireless.DimensionConfiguration {
+		it.Layer = "configuration"
+	}
+	for _, d := range m.Requires {
+		if d != health.DimensionFleetClients {
+			it.Dimensions = append(it.Dimensions, string(d))
+		}
+	}
+	if d := health.Supplemental(m.ID); d != "" && !b.samples[row.DeviceKey][d].IsZero() {
+		it.Dimensions = append(it.Dimensions, string(d))
+	}
+	if it.Status == "unknown" || t.Reason == "stale_evidence" {
+		it.Gaps = []string{cmp.Or(t.Reason, "incomplete_assessment")}
+	}
+	switch m.ID {
+	case health.RuleAPNotRunning, health.RuleAPEchoLoss, health.RuleRadioDown:
+		it.Verify = []string{"核对同一 AP 的序列号、MAC、主备隧道和控制器接管记录。", "按已核实的 AP 接入绑定复核交换机端口、PoE 与上联，缺少绑定时保留待核。", "核对变更后同一受影响终端的认证及业务访问回执。"}
+	case health.RuleDuplicateMAC, health.RuleClientNoSession, health.RuleClientNoIPv4:
+		it.Verify = []string{"核对同一终端、SSID 和时段的完整 AC 关联表，排除主备副本和采样缺口。", "核对接入认证、授权 VLAN 和地址分配记录，以受影响终端的访问回执确认业务。"}
+	default:
+		it.Verify = []string{"核对同一控制器、AP 和业务范围内的运行记录及采样时间。", "核对整改后同一受影响终端的认证与端到端访问结果。"}
+	}
 }
