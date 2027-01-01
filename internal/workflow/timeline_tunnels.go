@@ -109,6 +109,7 @@ func inventoryInScope(s *wireless.Snapshot, start, end time.Time) bool {
 }
 
 type stationAP struct {
+	row    *wireless.AccessPoint
 	id     int
 	tunnel roam.TunnelEvidence
 }
@@ -131,7 +132,7 @@ func (m *stationMember) bindTunnels(view wireless.TunnelView, start, end time.Ti
 		if !ap.Running() {
 			continue
 		}
-		m.aps[ap.Name] = stationAP{id: ap.ID, tunnel: roam.TunnelEvidence{
+		m.aps[ap.Name] = stationAP{row: ap, id: ap.ID, tunnel: roam.TunnelEvidence{
 			PeerHost: view.PeerHost(ap), MAC: ap.MAC, Serial: strings.Clone(ap.HardwareSerial()),
 		}}
 	}

@@ -10,6 +10,7 @@ const (
 	msgAssessmentCollect     = "预览巡检范围（含配置，不连接设备）  %s\n"
 	msgAssessmentCoverage    = "核对最近的采集失败原因与数据缺口  %s\n"
 	msgCompareAuto           = "已选择最近两轮保存的巡检，按对象和策略逐项复验。\n"
+	msgCompareRound          = "  巡检批次 %s  有关联观测的控制器 %d / %d 台  观测时间 %s\n"
 	msgCompareIDs            = "固定复验或翻页需同时指定 --before 和 --after。首次复验可同时省略这两个参数"
 	msgCompareNeedTwo        = "缺少基线。至少需要两轮同范围的已保存巡检，普通采集不会保存巡检结论。\n"
 	msgCompareUnlinked       = "缺少基线。本轮没有可关联到观测的通过或异常结论，不能作为独立证据。复验需要两轮有效巡检。\n"
@@ -37,7 +38,15 @@ const (
 )
 
 var (
-	headAssessments = []string{"批次 ID", "涉及的 AC 数", "观测时间", "已关联观测 / 总记录数"}
+	pairReasons = map[string]string{
+		"assessment_pair_page_required": "请从第一页查看最近两轮巡检，再检查能否复验。\n",
+		"assessment_pair_required":      msgCompareNeedTwo,
+		"after_assessment_unlinked":     msgCompareUnlinked,
+		"before_assessment_unlinked":    msgCompareBeforeUnlinked,
+		"assessment_scope_incomplete":   msgComparePartial,
+		"assessment_time_overlap":       msgCompareOverlap,
+	}
+	headAssessments = []string{"批次 ID", "涉及的 AC 数", "有关联观测 / 所选 AC", "观测时间", "已关联观测 / 总记录数"}
 	headComparison  = []string{"变化", "规则", "设备键", "对象", "前批", "后批", "说明"}
 	compareStates   = map[string]string{
 		"new": "新增", "persistent": "持续", "resolved": "已恢复", "incomparable": "不可比较",

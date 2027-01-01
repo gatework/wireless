@@ -228,6 +228,15 @@ func TestInspectBatchFailedAttempt(t *testing.T) {
 		!strings.Contains(text, "--collection-id usable") || !strings.Contains(text, "回退") {
 		t.Fatalf("failed attempt: %d %s %s", code, text, diag)
 	}
+	for range 2 {
+		doc := evidenceFailure(t, home, "ap.list", "collection_id", "observation_incomplete", "inspect", "ap", "list")
+		var page inspect.Page[inspect.CollectionChoice]
+		if len(doc.Evidence) != 1 || json.Unmarshal(doc.Evidence[0], &page) != nil || len(page.Rows) != 1 ||
+			!page.Rows[0].Fallback || page.Rows[0].Recommended || page.Rows[0].CollectionID != "usable" ||
+			len(doc.Actions) != 2 || !strings.Contains(doc.Actions[0].Command, "--collection-id usable") {
+			t.Fatalf("repeating discovery must not accept a fallback: %+v %+v", page, doc.Actions)
+		}
+	}
 	code, text, diag = labRun(t, home, "inspect", "controller", "list")
 	if code != cli.ExitIncomplete || !strings.Contains(text, "*") || !strings.Contains(text, "--collection-id usable") {
 		t.Fatalf("fallback reference: %d %s %s", code, text, diag)

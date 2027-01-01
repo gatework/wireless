@@ -28,13 +28,14 @@ var ErrQuery = errors.New("inspect: invalid query")
 // inventory. Authorize, when set, must allow both current and archived identities.
 // An empty inventory always selects zero devices.
 type Reader struct {
-	Path, Environment string
-	Location          *time.Location
-	Devices           []device.Device
-	Authorize         func(device.Device) bool
-	Models            diagnose.Options
-	Inspector         *health.Inspector
-	Freshness         cache.Policy // Per-dimension reuse limits for a current patrol.
+	Path, Environment      string
+	Location               *time.Location
+	Devices                []device.Device
+	Authorize              func(device.Device) bool
+	Models                 diagnose.Options
+	Inspector              *health.Inspector
+	Freshness              cache.Policy // Per-dimension reuse limits for a current patrol.
+	RedundancyExpectations RedundancyExpectations
 }
 
 // Controllers discovers attempts and usable answers independently. It does not
@@ -176,7 +177,7 @@ func (r *Reader) assessments(ctx context.Context, q Query) (Page[Assessment], er
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		return assessmentMetadata(ctx, db, visible, p.Rows)
+		return assessmentMetadata(ctx, db, keys, visible, p.Rows)
 	})
 	return p, err
 }
@@ -249,19 +250,24 @@ func (p *Page[T]) gap(code string) {
 
 // Only inventory keys are sent to the store. Historical labels can revoke
 // access to an old run, even if a controller still has the same device key.
-func (r *Reader) members(ctx context.Context, id, key string) ([]string, error) {
+func (r *Reader) authorizedMembers(ctx context.Context, id, key string, expected []string) ([]string, error) {
 	if id == "" {
 		return nil, ErrQuery
 	}
-	current := r.current(key)
-	if len(current) == 0 {
+	keys := slices.Sorted(maps.Keys(r.current(key)))
+	if expected != nil && !slices.Equal(keys, expected) {
+		return nil, errSelectionChanged
+	}
+	if len(keys) == 0 {
 		return nil, environment.ErrReplayUnavailable
 	}
-	keys := slices.Sorted(maps.Keys(current))
 	var out []string
 	err := r.identities(ctx, keys, []string{id}, func(_, k string) { out = append(out, k) })
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil && !slices.Equal(out, expected) {
+		return nil, errSelectionChanged
 	}
 	if len(out) == 0 {
 		return nil, environment.ErrReplayUnavailable

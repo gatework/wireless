@@ -17,6 +17,7 @@ import (
 type sweep struct {
 	recoveredConfiguration bool
 	key                    string
+	site                   string
 	snapshot               *wireless.Snapshot
 	byAP                   map[string]*wireless.AccessPoint
 	refs                   map[evidence.Dimension]ObservationRef
@@ -112,7 +113,7 @@ func (r *Reader) load(ctx context.Context, id, key string, dims []evidence.Dimen
 	if !ok || !r.permits(m.Device) || m.Receipt.DeviceKey() != key {
 		return nil, environment.ErrReplayUnavailable
 	}
-	s := &sweep{key: key, refs: map[evidence.Dimension]ObservationRef{}}
+	s := &sweep{key: key, site: m.Device.Site, refs: map[evidence.Dimension]ObservationRef{}}
 	c := capture.Capture{Host: m.Device.Mgmt, DeviceKey: key}
 	for _, d := range dims {
 		ref := ObservationRef{CollectionID: id, DeviceKey: key, Dimension: d, Status: evidence.StatusNotRequested}

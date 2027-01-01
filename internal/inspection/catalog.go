@@ -87,7 +87,7 @@ func Specs() []Spec {
 	const byAP = "device_key ap_key radio_id"
 	return []Spec{
 		declare("coverage", "按授权控制器核对各维度的最近尝试、观测、回退和有效期。只读本地记录。", "", "device_key", (*inspect.Reader).Coverage),
-		declare("redundancy", "核对同批 AP 主备配对、同角色冲突与单侧观测。未指定批次时优先选择授权范围内完整清单，单侧可见不能证明失去保护。", "", batch, (*inspect.Reader).Redundancy),
+		declare("redundancy", "核对同批 AP 主备、同角色冲突与单侧观测，按已声明的单 AC、堆叠或双 AC 对照实际对端。默认优先选择授权范围内完整清单，单侧可见不能证明失去保护。", "", batch, (*inspect.Reader).Redundancy),
 		ControllerList(),
 		CollectionResolve(),
 		declare("controller.get", "核对指定批次的一台控制器、容量、许可证和各维度覆盖。", "collection_id device_key", "", (*inspect.Reader).Controller),
@@ -180,7 +180,18 @@ func (s Spec) Operation(runtime Runtime) op.Operation {
 		}
 		return s.invoke(ctx, runtime, args)
 	}
-	return item.WithResultVersions(1)
+	return item.WithResultVersions(ResultVersion(s.Name))
+}
+
+// ResultVersion pins the same payload shape for registry calls and standalone
+// CLI failures, including failures before any read can run.
+func ResultVersion(name string) int {
+	switch name {
+	case "assessment.list", "redundancy":
+		return 2
+	default:
+		return 1
+	}
 }
 
 func (s Spec) inputSchema(bound bool) object {

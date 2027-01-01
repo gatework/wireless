@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/term"
 	"github.com/gatework/wireless/internal/bootstrap"
+	"github.com/gatework/wireless/internal/inspection"
 )
 
 // ResultVersion is shared by the command tree and linked operation catalog.
@@ -22,7 +23,7 @@ func ResultVersion(id string) int {
 	case "lookup", "find", "client", "ap", "auth", "conflicts", "rf", "roam", "trend", "summary", "timeline", "health", "health.collect", "block.list", "status", "cache.refresh", "watch", "cache.status", "change.plan", "change.verify", "change.show", "change.apply":
 		return 2
 	default:
-		return 1
+		return inspection.ResultVersion(id)
 	}
 }
 

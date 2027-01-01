@@ -40,7 +40,7 @@ func issueFor[T any](code string) EvidenceIssue {
 	switch any(row).(type) {
 	case Redundancy:
 		i.Dimension = aps
-		i.AffectedFields = []string{"complete", "paired", "role_conflicts", "shared_idle", "master_only", "backup_only", "unknown"}
+		i.AffectedFields = []string{"complete", "paired", "role_conflicts", "shared_idle", "master_only", "backup_only", "unknown", "expectations"}
 	case APPeer:
 		i.Dimension = aps
 		i.AffectedFields = []string{"relation", "peer"}

@@ -16,6 +16,8 @@
 以下命令仅读取已保存的证据。将 `lab`、`ac2` 和 `BATCH` 换成已授权的环境、设备和批次。
 
 ```sh
+wireless redundancy --environment lab
+wireless redundancy --environment lab --collection-id "$BATCH" --json
 wireless summary --environment lab --offline --json
 wireless ap --environment lab --offline --select id=ac2
 wireless ap --environment lab --offline --weak 20
@@ -23,6 +25,34 @@ wireless ap AP-1F-01 --environment lab --offline --weak 20
 wireless inspect ap list --environment lab --collection-id "$BATCH" --json
 wireless inspect client associations --environment lab --collection-id "$BATCH" --target 192.0.2.10 --json
 ```
+
+### 核对预期接入方式
+
+现场工单可能是“这台 AC 只报主隧道，另一端是否应该存在”。可以在 Wireless 设置文件中按清单设备 ID 声明预期。每组填写一次，设备 ID 不得重复，顺序不规定主备。不配置时沿用原有的全局统计和抽样。
+
+```yaml
+redundancy:
+  - mode: single
+    devices: [ac1]
+  - mode: stack
+    devices: [ac2]
+  - mode: dual
+    devices: [ac3, ac4]
+```
+
+`single` 表示单台 AC，`stack` 填堆叠唯一的逻辑管理入口，`dual` 填各自使用独立管理地址的两台 AC。只核对同批 AP 实采表，沿用全授权范围的身份、角色和两分钟配对窗口。此声明不触发采集，不改变 AP 或终端的归并、原始告警、处置对象和权限。
+
+| 声明和观测 | `verdict` | 值班核实方法 |
+| --- | --- | --- |
+| 单入口且没有跨 AC 配对或备隧道疑点，`single_entry` | `not_applicable` | 无需寻找第二个管理入口。堆叠内部状态需另行核实 |
+| 双 AC 至少有一组运行配对，且运行记录均在声明的两端配对，`paired` | `match` | 只确认该批次的 AP 隧道关系，不推断整机角色或切换能力 |
+| 已核实两端同角色 `role_conflict`，或运行 AP 实际对端位于声明组外 `unexpected_peer` | `mismatch` | 用样本的 `device_key`、`ap_key` 和本批 `collection_id` 下钻 `ap.peers`，核对角色与分组 |
+| 可见范围不完整、缺表、时间不可比、回退或过期 | `unknown` | 按 `reason` 核对授权与 `coverage`。证据不足不能推断失去保护或恢复 |
+| 双 AC 未见运行 AP `no_running_ap`，或有未证实的运行配对 `peer_unverified` | `unknown` | 核对双方同批 AP 登记情况和隧道角色，单入口出现孤立的备隧道时也需核实 |
+
+在 `wireless.redundancy` v2 结果中，`expectations[]` 仅包含可见组。每组用 `mode` 和 `device_keys` 关联当前声明，`evidence_refs` 只引用允许读取的 AP 观测。可复查复用记录，但复用不能确认配对。只看见一端时保留本端键并给出 `scope_incomplete`，不返回不可见对端的 ID、键、地址或证据。固定批次按当前声明回看当时的观测，不能还原当时的规划。回退和过期批次仅保留原有观测汇总。
+
+组内 `paired`、`role_conflicts`、`unexpected_peers` 按运行 AP 对计数，`unverified` 按待核的运行记录计数。共同 Idle 登记不证明运行配对。跨组的一对可能同时影响两组，不能将各组数量相加当成全网总数。缺证时先看 `verdict` 和 `reason`，未参与核对的零值不表示没有偏差。
 
 ## 二、分项审查与实现
 

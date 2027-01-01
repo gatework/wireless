@@ -266,12 +266,41 @@ func TestInspectionTransitions(t *testing.T) {
 		if name == "risk.compare" {
 			args["before"], args["after"] = req.Ref.ID, "newer"
 		}
-		recordExchange(pairs, name, args, callRead(ctx, t, managed, name, args))
+		doc := callRead(ctx, t, managed, name, args)
+		if name == "assessment.list" {
+			links := doc["next_actions"].([]inspect.NextAction)
+			if doc["result_version"] != 2 || len(links) != 1 || links[0].Operation != "wireless.risk.compare" ||
+				links[0].Arguments.DeviceKey != req.DeviceKey || links[0].Arguments.Environment != "" ||
+				links[0].Arguments.Before != req.Ref.ID || links[0].Arguments.After != "newer" {
+				t.Fatalf("unscoped comparison suggestion: %+v", doc)
+			}
+			replay := callRead(ctx, t, managed, "risk.compare", actionInput(t, links[0]))
+			if replay["result"].(inspect.Page[inspect.Transition]).Scope.DeviceKey != req.DeviceKey {
+				t.Fatalf("comparison lost the selected controller: %+v", replay)
+			}
+		}
+		recordExchange(pairs, name, args, doc)
 	}
 	checkConfigExamples(t, pairs)
 	list := callRead(t.Context(), t, reg, "assessment.list", map[string]any{"environment": "lab"})
 	if page := list["result"].(inspect.Page[inspect.Assessment]); page.Total != 2 || page.Rows[0].CollectionID != "newer" {
 		t.Fatal(page)
+	}
+	pinned := callRead(t.Context(), t, reg, "assessment.list", map[string]any{"environment": "lab", "device_key": req.DeviceKey})
+	if links := pinned["next_actions"].([]inspect.NextAction); len(links) != 1 || links[0].Arguments.Environment != "lab" || links[0].Arguments.DeviceKey != req.DeviceKey {
+		t.Fatalf("unbound action lost its environment: %+v", links)
+	}
+	for _, offset := range []int{0, 1} {
+		page := callRead(ctx, t, managed, "assessment.list", map[string]any{"device_key": req.DeviceKey, "offset": offset, "limit": 1})
+		reasons := page["issues"].([]map[string]any)
+		if len(reasons) != 1 || reasons[0]["code"] != "assessment_pair_page_required" {
+			t.Fatalf("mistook one page for a single saved round: %+v", page)
+		}
+		for _, link := range page["next_actions"].([]inspect.NextAction) {
+			if link.Operation != "wireless.assessment.list" || link.Arguments.Offset != 1 || link.Arguments.DeviceKey != req.DeviceKey {
+				t.Fatalf("suggested a pair across pages: %+v", link)
+			}
+		}
 	}
 	doc := callRead(t.Context(), t, reg, "risk.compare", map[string]any{"environment": "lab", "before": req.Ref.ID, "after": "newer"})
 	p := doc["result"].(inspect.Page[inspect.Transition])

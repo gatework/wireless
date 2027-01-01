@@ -45,8 +45,28 @@ func TestInspectionTickets(t *testing.T) {
 	})
 	t.Run("no saved assessments", func(t *testing.T) {
 		doc := read(t, "assessment.list", map[string]any{})
-		if doc["result"].(inspect.Page[inspect.Assessment]).Total != 0 || len(doc["next_actions"].([]inspect.NextAction)) != 0 {
+		issues := doc["issues"].([]map[string]any)
+		if doc["status"] != "ok" || doc["result_version"] != 2 || len(issues) != 1 || issues[0]["code"] != "assessment_pair_required" ||
+			doc["result"].(inspect.Page[inspect.Assessment]).Total != 0 || len(doc["next_actions"].([]inspect.NextAction)) != 0 {
 			t.Fatal(doc)
+		}
+	})
+	t.Run("discover missing evidence without changing scope", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, next string
+			args       map[string]any
+		}{
+			{"risk.compare", "assessment.list", map[string]any{"before": "unavailable", "after": req.Ref.ID}},
+			{"collection.resolve", "controller.list", map[string]any{"operation": "config.aps"}},
+		} {
+			tc.args["device_key"] = req.DeviceKey
+			doc := read(t, tc.name, tc.args)
+			links := doc["next_actions"].([]inspect.NextAction)
+			if doc["status"] != "partial" || len(links) != 1 || links[0].Operation != "wireless."+tc.next ||
+				links[0].Arguments.DeviceKey != req.DeviceKey || links[0].Arguments.Environment != "" {
+				t.Fatalf("missing evidence lost selected scope: %+v", doc)
+			}
+			read(t, tc.next, actionInput(t, links[0]))
 		}
 	})
 	t.Run("risk group to exact findings", func(t *testing.T) {

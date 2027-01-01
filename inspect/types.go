@@ -219,15 +219,18 @@ type Finding struct {
 
 // Assessment summarizes saved evaluation metadata within the authorized
 // scope. LinkedOutcomes counts pass/fail rows with an observation witness.
+// LinkedScopeComplete requires the exact set of currently authorized keys.
 // Only Compare verifies subjects and whether two decisions are comparable.
 type Assessment struct {
-	CollectionID    string    `json:"collection_id"`
-	Devices         int       `json:"devices"`
-	Outcomes        int       `json:"outcomes"`
-	LinkedOutcomes  int       `json:"linked_outcomes"`
-	FirstObservedAt time.Time `json:"first_observed_at,omitzero"`
-	LastObservedAt  time.Time `json:"last_observed_at,omitzero"`
-	PolicyIDs       []string  `json:"policy_ids"`
+	CollectionID        string    `json:"collection_id"`
+	Devices             int       `json:"devices"`
+	LinkedDevices       int       `json:"linked_devices"`
+	LinkedScopeComplete bool      `json:"linked_scope_complete"`
+	Outcomes            int       `json:"outcomes"`
+	LinkedOutcomes      int       `json:"linked_outcomes"`
+	FirstObservedAt     time.Time `json:"first_observed_at,omitzero"`
+	LastObservedAt      time.Time `json:"last_observed_at,omitzero"`
+	PolicyIDs           []string  `json:"policy_ids"`
 }
 
 // Outcome is the public subset of a recorded decision. No raw subject is copied.

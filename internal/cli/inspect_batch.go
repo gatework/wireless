@@ -16,8 +16,8 @@ import (
 	"github.com/gatework/wireless/internal/inspection"
 )
 
-// Only the standalone CLI may discover a batch. The operation schema and
-// linked command continue to require an explicit, immutable collection.
+// The standalone CLI can discover a batch. The native operation schema
+// and linked command still require an explicit, immutable collection.
 func (a *app) inspectGuidance(cmd *cobra.Command, spec inspection.Spec) {
 	if f := cmd.Flags().Lookup("collection-id"); f != nil {
 		delete(f.Annotations, cobra.BashCompOneRequiredFlag)
@@ -183,6 +183,11 @@ func batchControllers(ctx context.Context, rt inspection.Runtime, args map[strin
 		if !ok || total >= 0 && page.Total != total || page.Offset != len(rows) {
 			return nil, errIncomplete
 		}
+		// Keep subsequent discovery and replay reads on this environment,
+		// even if a caller changes the active environment between pages.
+		if total < 0 {
+			query["environment"], args["environment"] = page.Scope.Environment, page.Scope.Environment
+		}
 		total = page.Total
 		if len(rows) > 0 && len(page.Rows) > 0 && rows[len(rows)-1].DeviceKey >= page.Rows[0].DeviceKey {
 			return nil, errIncomplete
@@ -230,52 +235,53 @@ func (a *app) inspectionBatch(ctx context.Context, rt inspection.Runtime, v insp
 	}
 	p, ok := doc["result"].(inspect.Page[inspect.CollectionChoice])
 	if !ok {
-		if !a.json {
-			if err := a.renderInspectionIssues(doc); err != nil {
-				return "", err
-			}
-			a.batchHint("")
-		}
-		return "", errIncomplete
+		return "", a.discoveryUnavailable(ctx, v, doc, "collection_id")
 	}
 	if p.Total == 1 && len(p.Rows) == 1 && p.Rows[0].Recommended {
+		v.args["environment"] = p.Scope.Environment
 		return p.Rows[0].CollectionID, nil
 	}
-	if !a.json {
-		a.showBatchChoices(v, p)
-	}
-	return "", errIncomplete
+	return "", a.inspectionStopped(ctx, v.spec.Name, a.batchChoices(v, p))
 }
 
-func (a *app) showBatchChoices(v inspectionView, p inspect.Page[inspect.CollectionChoice]) {
+func (a *app) batchChoices(v inspectionView, p inspect.Page[inspect.CollectionChoice]) inspectionAdvice {
+	g := inspectionAdvice{environment: p.Scope.Environment, field: "collection_id", reason: "observation_unavailable", page: p}
+	if len(p.Gaps) > 0 {
+		g.reason = p.Gaps[0]
+		g.explain(msgBatchPartial)
+		for _, gap := range p.Gaps {
+			g.explain(msgSavedGaps, inspectionReason(gap))
+		}
+	}
 	if slices.Contains(p.Gaps, "roaming_history_required") {
-		a.batchGaps(p.Gaps)
-		a.roamingHint(p.Scope)
-		return
+		if p.Scope.DeviceKey == "" && v.args["ap_key"] == nil && v.ap == "" {
+			g.read(msgInspectRoaming, "roam")
+		}
+		return g
 	}
 	if slices.Contains(p.Gaps, "fleet_scope_required") {
-		a.batchGaps(p.Gaps)
-		return
+		g.read(msgAssessmentCoverage, savedDevice([]string{"coverage"}, p.Scope)...)
+		return g
 	}
 	key := p.Scope.DeviceKey
 	switch {
 	case len(p.Rows) == 0:
-		a.printf(msgBatchNone)
+		g.explain(msgBatchNone)
 	case p.Scope.Operation == "ap.peers":
 		key = "" // The peer lookup covers all authorized controllers.
-		a.printf(msgPeerBatch, p.Scope.Devices)
+		g.explain(msgPeerBatch, p.Scope.Devices)
 	default:
-		a.printf(msgBatchChoose, p.Scope.Devices)
+		g.explain(msgBatchChoose, p.Scope.Devices)
 	}
 	for _, c := range p.Rows {
-		a.printf(msgBatchCandidate, batchTime(c), c.Devices, batchOrigin(c))
-		next := a.candidateArgs(v, v.args, c.CollectionID)
-		a.printf(msgHistoryNext, a.nextCommand(next...))
+		g.explain(msgBatchCandidate, batchTime(c), c.Devices, batchOrigin(c))
+		g.read(msgHistoryNext, a.candidateArgs(v, v.args, c.CollectionID)...)
 	}
 	if p.NextOffset > 0 {
-		savedPage(a, collectionArgs(p.Scope), p)
+		g.read(msgHistoryMore, append(collectionArgs(p.Scope), "--offset", strconv.Itoa(p.NextOffset), "--limit", strconv.Itoa(p.Limit))...)
 	}
-	a.batchHint(key)
+	g.read(msgBatchGuide, savedDevice([]string{"inspect", "controller", "list"}, inspect.Scope{DeviceKey: key})...)
+	return g
 }
 
 func (a *app) roamingHint(scope inspect.Scope) {

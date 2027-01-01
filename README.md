@@ -11,6 +11,8 @@
 | 手头的任务 | 第一条命令 |
 | --- | --- |
 | 接班，了解最近采集范围、待核实项和变化 | `wireless patrol` |
+| 复核同一告警或关联组 | `wireless patrol --detail` 查看引用，再用 `wireless patrol --event "$REF"` |
+| 用户报慢，联查无线、交换机等现有证据 | 配套套件中运行 `netops diagnose 192.0.2.10 --symptom slow` |
 | 已知报障终端地址或 AP 名称 | `wireless 192.0.2.10` 或 `wireless AP-101` |
 | 查授权范围内同一批次的 AP | `wireless inspect ap list` |
 | 查哪些 AC 缺采、过期或仍在回退 | `wireless coverage` |

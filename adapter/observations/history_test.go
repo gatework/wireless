@@ -203,3 +203,25 @@ func TestHistoryCancellationDuringSelection(t *testing.T) {
 		t.Fatalf("cancellation: %v", err)
 	}
 }
+
+func TestHistoryPinnedRunOrderAndLimit(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "ac", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: h3c.Platform}
+	root := t.TempDir()
+	path := publish(t, root, "old", epoch, member(d, epoch, wireless.DimensionClients))
+	later := epoch.Add(time.Minute)
+	publish(t, root, "new", later, member(d, later, wireless.DimensionClients))
+	h := observations.History{Path: path, Targets: []device.Device{d}, Runs: []string{"new", "old"}, MaxMembers: 1}
+	var ids []string
+	visit := func(id string, _ time.Time, _ device.Device, _ capture.Capture, _ cache.Receipt) error {
+		ids = append(ids, id)
+		return nil
+	}
+	if err := h.Walk(t.Context(), later, later.Add(time.Hour), visit); !errors.Is(err, observations.ErrHistoryLimit) || len(ids) != 0 {
+		t.Fatalf("exceeded member budget = %v, err = %v", ids, err)
+	}
+	h.MaxMembers = 2
+	if err := h.Walk(t.Context(), later, later.Add(time.Hour), visit); err != nil || !slices.Equal(ids, h.Runs) {
+		t.Fatalf("ordered pins = %v, err = %v", ids, err)
+	}
+}

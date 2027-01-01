@@ -16,15 +16,17 @@ import (
 )
 
 type evaluation struct {
-	names      map[string]string
-	reviewed   bool
-	incomplete bool
-	samples    map[string]map[evidence.Dimension]time.Time
-	hardware   map[string]hardware
-	keys       []string
-	rows       []assess.Observation
-	fleet      bool
-	refs       map[string]ObservationRef
+	sites             map[string]string
+	registrationsByAP map[string]bool
+	names             map[string]string
+	reviewed          bool
+	incomplete        bool
+	samples           map[string]map[evidence.Dimension]time.Time
+	hardware          map[string]hardware
+	keys              []string
+	rows              []assess.Observation
+	fleet             bool
+	refs              map[string]ObservationRef
 }
 
 func (r *Reader) evaluation(ctx context.Context, id string, q Query, rules map[assess.RuleID]assess.Meta) (evaluation, error) {
@@ -46,16 +48,9 @@ func (r *Reader) readEvaluation(ctx context.Context, id string, q Query, rules m
 	if err != nil && !e.reviewed {
 		return e, err
 	}
-	e.refs = map[string]ObservationRef{}
-	e.samples = make(map[string]map[evidence.Dimension]time.Time, len(keys))
-	e.hardware = map[string]hardware{}
+	e.initEvidence(review)
 	claims := map[wireless.MAC]int{}
-	byDevice := map[string][]assess.Observation{}
-	for _, row := range rows {
-		if _, ok := rules[assess.RuleID(row.Rule)]; ok && (q.Rule == "" || row.Rule == q.Rule) {
-			byDevice[row.DeviceKey] = append(byDevice[row.DeviceKey], row)
-		}
-	}
+	byDevice := ruleOutcomesByDevice(rows, q.Rule, rules)
 	if q.Rule == "" || q.Rule == string(health.RuleDuplicateMAC) {
 		e.fleet, err = r.fleetScope(ctx, id, len(keys))
 		if err != nil {
@@ -64,10 +59,8 @@ func (r *Reader) readEvaluation(ctx context.Context, id string, q Query, rules m
 	}
 	dims := ruleDimensions(q.Rule, rules)
 	var window sampleWindow
-	var sweeps []*sweep
-	if review {
-		e.names = map[string]string{}
-	}
+	var sweeps, inventories []*sweep
+
 	for _, key := range keys {
 		s, err := r.load(ctx, id, key, dims, collected)
 		if err != nil {
@@ -79,6 +72,12 @@ func (r *Reader) readEvaluation(ctx context.Context, id string, q Query, rules m
 			e.fleet = false
 		}
 		e.record(s, claims)
+		if review {
+			e.sites[key] = s.site
+			if len(keys) > 1 {
+				inventories = append(inventories, s.identityInventory())
+			}
+		}
 		if len(s.gaps) > 0 {
 			e.incomplete = true
 		}
@@ -88,6 +87,9 @@ func (r *Reader) readEvaluation(ctx context.Context, id string, q Query, rules m
 			continue
 		}
 		e.restore(s, byDevice[key], rules)
+	}
+	if len(inventories) > 1 {
+		e.indexRegistrations(inventories)
 	}
 	e.fleet = e.fleet && window.aligned()
 	if e.reviewed {
@@ -315,4 +317,24 @@ func transitions(ctx context.Context, p Page[Transition], q Query, a, b evaluati
 			Before: outcome(t.Before, a.refs, seen, &p), After: outcome(t.After, b.refs, seen, &p)})
 	}
 	return p, ctx.Err()
+}
+
+func ruleOutcomesByDevice(rows []assess.Observation, rule string, rules map[assess.RuleID]assess.Meta) map[string][]assess.Observation {
+	byDevice := map[string][]assess.Observation{}
+	for _, row := range rows {
+		if _, ok := rules[assess.RuleID(row.Rule)]; ok && (rule == "" || row.Rule == rule) {
+			byDevice[row.DeviceKey] = append(byDevice[row.DeviceKey], row)
+		}
+	}
+	return byDevice
+}
+
+func (e *evaluation) initEvidence(review bool) {
+	e.refs = map[string]ObservationRef{}
+	e.samples = make(map[string]map[evidence.Dimension]time.Time, len(e.keys))
+	e.hardware = map[string]hardware{}
+	if review {
+		e.names = map[string]string{}
+		e.sites = map[string]string{}
+	}
 }

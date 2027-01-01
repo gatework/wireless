@@ -15,7 +15,7 @@ import (
 // Only the interactive shortcut discovers IDs. Never skip a newer partial
 // assessment to find a more convenient pair. The actual comparison still
 // verifies each rule, object, policy and observation under its own scope.
-func (a *app) resolveComparison(ctx context.Context, rt inspection.Runtime, args map[string]any) error {
+func (a *app) resolveComparison(ctx context.Context, rt inspection.Runtime, v inspectionView) error {
 	item := inspection.AssessmentList().Operation(rt)
 	reg, err := op.NewRegistry([]op.Operation{item})
 	if err != nil {
@@ -23,7 +23,7 @@ func (a *app) resolveComparison(ctx context.Context, rt inspection.Runtime, args
 	}
 	query := map[string]any{"limit": 2}
 	for _, k := range []string{"environment", "device_key"} {
-		if value, ok := args[k]; ok {
+		if value, ok := v.args[k]; ok {
 			query[k] = value
 		}
 	}
@@ -33,45 +33,30 @@ func (a *app) resolveComparison(ctx context.Context, rt inspection.Runtime, args
 	}
 	p, ok := doc["result"].(inspect.Page[inspect.Assessment])
 	if !ok {
-		if !a.json {
-			if err := a.renderInspectionIssues(doc); err != nil {
-				return err
-			}
-			key, _ := args["device_key"].(string)
-			a.printf(msgHistoryNext, a.nextCommand(savedDevice([]string{"inspect", "assessment", "list"}, inspect.Scope{DeviceKey: key})...))
-		}
-		return errIncomplete
+		return a.discoveryUnavailable(ctx, v, doc, "before")
 	}
-	if reason := pairGap(p); reason != "" {
-		if !a.json {
-			a.printf("%s", reason)
-			a.printf(msgHistoryNext, a.commandIn(p.Scope.Environment, a.controllers, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope)...))
+	pair, reason := inspection.AssessmentPair(p)
+	if reason != "" {
+		g := inspectionAdvice{environment: p.Scope.Environment, field: "before", reason: reason, page: p}
+		if reason == "after_assessment_unlinked" {
+			g.field = "after"
 		}
-		return errIncomplete
+		g.explain("%s", pairReasons[reason])
+		for _, row := range p.Rows {
+			g.explain(msgCompareRound, row.CollectionID, row.LinkedDevices, p.Scope.Devices,
+				(&observationRange{first: row.FirstObservedAt, last: row.LastObservedAt}).text())
+		}
+		g.read(msgHistoryNext, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope)...)
+		return a.inspectionStopped(ctx, v.spec.Name, g)
 	}
-	args["before"], args["after"] = p.Rows[1].CollectionID, p.Rows[0].CollectionID
-	args["environment"] = p.Scope.Environment
+	v.args["before"], v.args["after"] = pair.Before, pair.After
+	v.args["environment"] = p.Scope.Environment
 	return nil
 }
 
 func pairGap(p inspect.Page[inspect.Assessment]) string {
-	if len(p.Rows) > 0 && p.Rows[0].LinkedOutcomes == 0 {
-		return msgCompareUnlinked
-	}
-	if len(p.Rows) < 2 {
-		return msgCompareNeedTwo
-	}
-	before, after := p.Rows[1], p.Rows[0]
-	if len(p.Gaps) != 0 || p.Scope.Devices < 1 || before.Devices != p.Scope.Devices || after.Devices != p.Scope.Devices {
-		return msgComparePartial
-	}
-	if before.LinkedOutcomes == 0 {
-		return msgCompareBeforeUnlinked
-	}
-	if before.LastObservedAt.IsZero() || !after.FirstObservedAt.After(before.LastObservedAt) {
-		return msgCompareOverlap
-	}
-	return ""
+	_, reason := inspection.AssessmentPair(p)
+	return pairReasons[reason]
 }
 
 // The registry has already validated and authorized this page. Do not
@@ -107,13 +92,19 @@ func (a *app) renderAssessments(p inspect.Page[inspect.Assessment]) error {
 	}
 	t := newTable(headAssessments...)
 	for _, row := range p.Rows {
-		t.add(row.CollectionID, strconv.Itoa(row.Devices), (&observationRange{first: row.FirstObservedAt, last: row.LastObservedAt}).text(), fmt.Sprintf("%d / %d", row.LinkedOutcomes, row.Outcomes))
+		t.add(row.CollectionID, strconv.Itoa(row.Devices), fmt.Sprintf("%d / %d", row.LinkedDevices, p.Scope.Devices),
+			(&observationRange{first: row.FirstObservedAt, last: row.LastObservedAt}).text(), fmt.Sprintf("%d / %d", row.LinkedOutcomes, row.Outcomes))
 	}
 	if err := t.render(a.env.Stdout); err != nil {
 		return err
 	}
 	if p.NextOffset > 0 {
 		savedPage(a, savedDevice([]string{"inspect", "assessment", "list"}, p.Scope), p)
+	}
+	if p.Offset != 0 {
+		a.printf("%s", pairReasons["assessment_pair_page_required"])
+		a.printf(msgHistoryNext, a.commandIn(p.Scope.Environment, a.controllers, savedDevice([]string{"inspect", "assessment", "list", "--limit", "2"}, p.Scope)...))
+		return nil
 	}
 	switch {
 	case p.Rows[0].LinkedOutcomes == 0:

@@ -26,6 +26,7 @@ import (
 
 	"github.com/gatework/wireless"
 	"github.com/gatework/wireless/diagnose"
+	"github.com/gatework/wireless/inspect"
 	"github.com/gatework/wireless/internal/workflow"
 	"github.com/gatework/wireless/trend"
 	"github.com/gatework/wireless/vendors/h3c"
@@ -76,6 +77,7 @@ type file struct {
 	Parallel    int                       `yaml:"parallel"`
 	Timezone    string                    `yaml:"timezone"`
 	Controllers []controllerEntry         `yaml:"controllers"`
+	Redundancy  []inspect.RedundancyGroup `yaml:"redundancy"`
 	SSH         yaml.Node                 `yaml:"ssh"`
 	Thresholds  yaml.Node                 `yaml:"thresholds"`
 	Quality     yaml.Node                 `yaml:"quality"`
@@ -146,12 +148,13 @@ type Config struct {
 	// CacheDir is the mutable cache used for standalone or managed captures.
 	CacheDir string
 	// Cache is the freshness policy of the cache.
-	Cache       workflow.Policy
-	Parallel    int
-	Location    *time.Location
-	Controllers []device.Device
-	Sites       trend.Sites
-	SSH         nbootstrap.SSHSettings
+	Cache                  workflow.Policy
+	Parallel               int
+	Location               *time.Location
+	Controllers            []device.Device
+	RedundancyExpectations inspect.RedundancyExpectations
+	Sites                  trend.Sites
+	SSH                    nbootstrap.SSHSettings
 	// Models holds the diagnosis thresholds, quality profile and roaming
 	// parameters, each the defaults overlaid by wireless.yml.
 	Models diagnose.Options
@@ -264,17 +267,8 @@ func (c *Config) apply(f file, settings nbootstrap.Env, name string) error {
 	if err := f.validateLimits(); err != nil {
 		return err
 	}
-	controllers, err := staticControllers(f.Controllers)
-	if err != nil {
+	if err := c.applyControllers(f); err != nil {
 		return err
-	}
-	c.Controllers = controllers.Select(device.Selector{})
-	if c.Environment == nil && len(c.Controllers) > 0 && f.Netdisco == nil {
-		c.members = controllers
-	}
-	c.Sites, err = trend.NewSites(f.Trend.Sites)
-	if err != nil {
-		return fmt.Errorf("%w: trend.sites: %w", ErrConfig, err)
 	}
 	policy, err := cachePolicy(f.Cache)
 	if err != nil {
@@ -322,6 +316,26 @@ func (c *Config) apply(f file, settings nbootstrap.Env, name string) error {
 	}
 	c.Watch = w
 	return c.checkManagedPaths(settings)
+}
+
+func (c *Config) applyControllers(f file) error {
+	controllers, err := staticControllers(f.Controllers)
+	if err != nil {
+		return err
+	}
+	c.Controllers = controllers.Select(device.Selector{})
+	if c.Environment == nil && len(c.Controllers) > 0 && f.Netdisco == nil {
+		c.members = controllers
+	}
+	c.RedundancyExpectations, err = inspect.NewRedundancyExpectations(f.Redundancy)
+	if err != nil {
+		return fmt.Errorf("%w: redundancy: %w", ErrConfig, err)
+	}
+	c.Sites, err = trend.NewSites(f.Trend.Sites)
+	if err != nil {
+		return fmt.Errorf("%w: trend.sites: %w", ErrConfig, err)
+	}
+	return nil
 }
 
 // Collection and query workers must share the managed device policy.

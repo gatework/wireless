@@ -1,11 +1,18 @@
 package inspection
 
-import "github.com/gatework/wireless/inspect"
+import (
+	"slices"
+
+	"github.com/gatework/wireless/inspect"
+)
 
 // Each page can suggest another page of the same query and at most one
 // related read. The same transitions constrain both the wire schema and links.
 var relatedRead = map[string]string{
 	"redundancy":          "ap.peers",
+	"collection.resolve":  "controller.list",
+	"assessment.list":     "risk.compare",
+	"risk.compare":        "assessment.list",
 	"controller.list":     "controller.get",
 	"controller.get":      "ap.list",
 	"ap.list":             "radio.list",
@@ -49,7 +56,7 @@ func (s Spec) actionSchema(bound bool) object {
 
 func (s Spec) links(rt Runtime, q inspect.Query, out result) []inspect.NextAction {
 	next := []inspect.NextAction{}
-	if rt.LocalScope || !out.hasRows && !out.empty {
+	if rt.LocalScope || !rt.Bound && out.scope.Environment == "" {
 		return next
 	}
 	add := func(name string, query inspect.Query) {
@@ -59,18 +66,17 @@ func (s Spec) links(rt Runtime, q inspect.Query, out result) []inspect.NextActio
 		}
 		next = append(next, inspect.NextAction{Operation: "wireless." + name, Arguments: args})
 	}
-	q.Target = out.scope.Target
-	if out.empty {
-		if s.Name == "client.associations" || s.Name == "client.diagnose" {
-			if _, err := inspect.ExactTarget(q.Target, true); err == nil && q.Target != "" {
-				add("auth.sessions", inspect.Query{CollectionID: q.CollectionID, DeviceKey: q.DeviceKey, Target: q.Target})
-			}
+	if out.next > 0 {
+		page := q
+		page.Target, page.Offset = out.scope.Target, out.next
+		add(s.Name, page)
+	}
+	if out.empty && (s.Name == "client.associations" || s.Name == "client.diagnose") {
+		target := out.scope.Target
+		if _, err := inspect.ExactTarget(target, true); err == nil && target != "" {
+			add("auth.sessions", inspect.Query{CollectionID: q.CollectionID, DeviceKey: q.DeviceKey, Target: target})
 		}
 		return next
-	}
-	if out.next > 0 {
-		q.Offset = out.next
-		add(s.Name, q)
 	}
 	if name := relatedRead[s.Name]; name != "" {
 		if query, ok := s.relatedQuery(out); ok {
@@ -81,6 +87,27 @@ func (s Spec) links(rt Runtime, q inspect.Query, out result) []inspect.NextActio
 }
 
 func (s Spec) relatedQuery(out result) (inspect.Query, bool) {
+	scope := out.scope
+	// Discovery never accepts a different batch or changes the device filter.
+	switch s.Name {
+	case "collection.resolve":
+		return inspect.Query{DeviceKey: scope.DeviceKey}, len(out.gaps) > 0 && !slices.Contains(out.gaps, "roaming_history_required")
+	case "risk.compare":
+		missing := slices.Contains(out.gaps, "before_assessment_unavailable") ||
+			slices.Contains(out.gaps, "after_assessment_unavailable") || slices.Contains(out.gaps, "collection_unavailable")
+		return inspect.Query{DeviceKey: scope.DeviceKey}, missing
+	case "assessment.list":
+		p, ok := out.value.(inspect.Page[inspect.Assessment])
+		pair, reason := AssessmentPair(p)
+		return pair, ok && reason == ""
+	}
+	if !out.hasRows {
+		return inspect.Query{}, false
+	}
+	return s.rowQuery(out)
+}
+
+func (s Spec) rowQuery(out result) (inspect.Query, bool) {
 	scope := out.scope
 	q := inspect.Query{CollectionID: scope.CollectionID, DeviceKey: scope.DeviceKey}
 	// An explicit IP can implicate multiple MACs, including off-page claims.

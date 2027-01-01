@@ -35,6 +35,10 @@ func guarded[T any](ctx context.Context, r *Reader, read func(context.Context) (
 			page, err = read(context.WithValue(ctx, guardKey{}, r))
 			return err
 		})
+		if errors.Is(err, errSelectionChanged) {
+			// Retrying only the second read cannot repair a stale selection.
+			return zero, environment.ErrGenerationChanged
+		}
 		if errors.Is(err, environment.ErrGenerationChanged) {
 			continue
 		}

@@ -4282,348 +4282,26 @@
                   "arguments"
                 ],
                 "type": "object"
-              }
-            ]
-          },
-          "maxItems": 2,
-          "type": "array"
-        },
-        "operation": {
-          "const": "wireless.assessment.list",
-          "type": "string"
-        },
-        "request_id": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "result": {
-          "anyOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "evidence_issues": {
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "affected_fields": {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": [
-                          "null",
-                          "array"
-                        ]
-                      },
-                      "code": {
-                        "type": "string"
-                      },
-                      "dimension": {
-                        "type": "string"
-                      },
-                      "effect": {
-                        "type": "string"
-                      },
-                      "retryable": {
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "code",
-                      "affected_fields",
-                      "effect",
-                      "retryable"
-                    ],
-                    "type": "object"
-                  },
-                  "type": [
-                    "null",
-                    "array"
-                  ]
-                },
-                "gaps": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": [
-                    "null",
-                    "array"
-                  ]
-                },
-                "limit": {
-                  "type": "integer"
-                },
-                "next_offset": {
-                  "type": "integer"
-                },
-                "observations": {
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "collection_id": {
-                        "type": "string"
-                      },
-                      "device_key": {
-                        "type": "string"
-                      },
-                      "dimension": {
-                        "type": "string"
-                      },
-                      "identity": {
-                        "type": "string"
-                      },
-                      "observation_id": {
-                        "type": "string"
-                      },
-                      "observed_at": {
-                        "type": "string"
-                      },
-                      "source": {
-                        "type": "string"
-                      },
-                      "status": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "collection_id",
-                      "device_key",
-                      "dimension",
-                      "status"
-                    ],
-                    "type": "object"
-                  },
-                  "type": [
-                    "null",
-                    "array"
-                  ]
-                },
-                "offset": {
-                  "type": "integer"
-                },
-                "rows": {
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "collection_id": {
-                        "type": "string"
-                      },
-                      "devices": {
-                        "type": "integer"
-                      },
-                      "first_observed_at": {
-                        "type": "string"
-                      },
-                      "last_observed_at": {
-                        "type": "string"
-                      },
-                      "linked_outcomes": {
-                        "type": "integer"
-                      },
-                      "outcomes": {
-                        "type": "integer"
-                      },
-                      "policy_ids": {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": [
-                          "null",
-                          "array"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "collection_id",
-                      "devices",
-                      "outcomes",
-                      "linked_outcomes",
-                      "policy_ids"
-                    ],
-                    "type": "object"
-                  },
-                  "type": [
-                    "null",
-                    "array"
-                  ]
-                },
-                "scope": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "after": {
-                      "type": "string"
-                    },
-                    "ap_id": {
-                      "type": "integer"
-                    },
-                    "ap_ip": {
-                      "type": "string"
-                    },
-                    "ap_key": {
-                      "type": "string"
-                    },
-                    "authorized_only": {
-                      "type": "boolean"
-                    },
-                    "before": {
-                      "type": "string"
-                    },
-                    "collection_id": {
-                      "type": "string"
-                    },
-                    "confirmation": {
-                      "type": "string"
-                    },
-                    "device_key": {
-                      "type": "string"
-                    },
-                    "devices": {
-                      "type": "integer"
-                    },
-                    "environment": {
-                      "type": "string"
-                    },
-                    "inventory_only": {
-                      "type": "boolean"
-                    },
-                    "mgmt_ip": {
-                      "type": "string"
-                    },
-                    "operation": {
-                      "type": "string"
-                    },
-                    "radio_id": {
-                      "type": "integer"
-                    },
-                    "required_dimensions": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": [
-                        "null",
-                        "array"
-                      ]
-                    },
-                    "rule": {
-                      "type": "string"
-                    },
-                    "severity": {
-                      "type": "string"
-                    },
-                    "target": {
-                      "type": "string"
-                    },
-                    "weak_below_db": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "environment",
-                    "devices",
-                    "authorized_only"
-                  ],
-                  "type": "object"
-                },
-                "total": {
-                  "type": "integer"
-                },
-                "unique": {
-                  "type": [
-                    "null",
-                    "boolean"
-                  ]
-                }
               },
-              "required": [
-                "scope",
-                "rows",
-                "total",
-                "offset",
-                "limit",
-                "observations",
-                "gaps"
-              ],
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "result_version": {
-          "const": 1,
-          "type": "integer"
-        },
-        "schema": {
-          "const": "gatework.operation.v2",
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "ok",
-            "partial",
-            "failed",
-            "invalid",
-            "denied",
-            "findings",
-            "needs_review",
-            "requires_operator",
-            "interrupted"
-          ],
-          "type": "string"
-        }
-      },
-      "required": [
-        "schema",
-        "operation",
-        "request_id",
-        "result_version",
-        "status",
-        "result",
-        "evidence",
-        "issues",
-        "next_actions"
-      ],
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "evidence": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "issues": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "code": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "next_actions": {
-          "items": {
-            "anyOf": [
               {
                 "additionalProperties": false,
                 "properties": {
                   "arguments": {
                     "additionalProperties": false,
                     "properties": {
-                      "device_key": {
-                        "description": "controller.list 返回的设备键",
+                      "after": {
+                        "description": "后次巡检批次 ID",
                         "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
                         "type": "string"
                       },
-                      "environment": {
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                      "before": {
+                        "description": "前次巡检批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
                         "type": "string"
                       },
                       "limit": {
@@ -4636,18 +4314,23 @@
                       "offset": {
                         "description": "使用上一页 next_offset",
                         "maximum": 2147483647,
-                        "minimum": 1,
+                        "minimum": 0,
                         "type": "integer"
+                      },
+                      "rule": {
+                        "description": "完整规则 ID，如 wireless.radio_busy",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
                       }
                     },
                     "required": [
-                      "environment",
-                      "offset"
+                      "before",
+                      "after"
                     ],
                     "type": "object"
                   },
                   "operation": {
-                    "const": "wireless.assessment.list",
+                    "const": "wireless.risk.compare",
                     "type": "string"
                   }
                 },
@@ -4790,8 +4473,14 @@
                       "last_observed_at": {
                         "type": "string"
                       },
+                      "linked_devices": {
+                        "type": "integer"
+                      },
                       "linked_outcomes": {
                         "type": "integer"
+                      },
+                      "linked_scope_complete": {
+                        "type": "boolean"
                       },
                       "outcomes": {
                         "type": "integer"
@@ -4809,6 +4498,8 @@
                     "required": [
                       "collection_id",
                       "devices",
+                      "linked_devices",
+                      "linked_scope_complete",
                       "outcomes",
                       "linked_outcomes",
                       "policy_ids"
@@ -4924,7 +4615,451 @@
           ]
         },
         "result_version": {
-          "const": 1,
+          "const": 2,
+          "type": "integer"
+        },
+        "schema": {
+          "const": "gatework.operation.v2",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "invalid",
+            "denied",
+            "findings",
+            "needs_review",
+            "requires_operator",
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "operation",
+        "request_id",
+        "result_version",
+        "status",
+        "result",
+        "evidence",
+        "issues",
+        "next_actions"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_actions": {
+          "items": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "environment",
+                      "offset"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.assessment.list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "description": "后次巡检批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "before": {
+                        "description": "前次巡检批次 ID",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "rule": {
+                        "description": "完整规则 ID，如 wireless.radio_busy",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "before",
+                      "after",
+                      "environment"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.risk.compare",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "operation": {
+          "const": "wireless.assessment.list",
+          "type": "string"
+        },
+        "request_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "evidence_issues": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "affected_fields": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
+                      "code": {
+                        "type": "string"
+                      },
+                      "dimension": {
+                        "type": "string"
+                      },
+                      "effect": {
+                        "type": "string"
+                      },
+                      "retryable": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "affected_fields",
+                      "effect",
+                      "retryable"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "gaps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "next_offset": {
+                  "type": "integer"
+                },
+                "observations": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "collection_id": {
+                        "type": "string"
+                      },
+                      "device_key": {
+                        "type": "string"
+                      },
+                      "dimension": {
+                        "type": "string"
+                      },
+                      "identity": {
+                        "type": "string"
+                      },
+                      "observation_id": {
+                        "type": "string"
+                      },
+                      "observed_at": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "device_key",
+                      "dimension",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "offset": {
+                  "type": "integer"
+                },
+                "rows": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "collection_id": {
+                        "type": "string"
+                      },
+                      "devices": {
+                        "type": "integer"
+                      },
+                      "first_observed_at": {
+                        "type": "string"
+                      },
+                      "last_observed_at": {
+                        "type": "string"
+                      },
+                      "linked_devices": {
+                        "type": "integer"
+                      },
+                      "linked_outcomes": {
+                        "type": "integer"
+                      },
+                      "linked_scope_complete": {
+                        "type": "boolean"
+                      },
+                      "outcomes": {
+                        "type": "integer"
+                      },
+                      "policy_ids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "collection_id",
+                      "devices",
+                      "linked_devices",
+                      "linked_scope_complete",
+                      "outcomes",
+                      "linked_outcomes",
+                      "policy_ids"
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "null",
+                    "array"
+                  ]
+                },
+                "scope": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "after": {
+                      "type": "string"
+                    },
+                    "ap_id": {
+                      "type": "integer"
+                    },
+                    "ap_ip": {
+                      "type": "string"
+                    },
+                    "ap_key": {
+                      "type": "string"
+                    },
+                    "authorized_only": {
+                      "type": "boolean"
+                    },
+                    "before": {
+                      "type": "string"
+                    },
+                    "collection_id": {
+                      "type": "string"
+                    },
+                    "confirmation": {
+                      "type": "string"
+                    },
+                    "device_key": {
+                      "type": "string"
+                    },
+                    "devices": {
+                      "type": "integer"
+                    },
+                    "environment": {
+                      "type": "string"
+                    },
+                    "inventory_only": {
+                      "type": "boolean"
+                    },
+                    "mgmt_ip": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string"
+                    },
+                    "radio_id": {
+                      "type": "integer"
+                    },
+                    "required_dimensions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": [
+                        "null",
+                        "array"
+                      ]
+                    },
+                    "rule": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": "string"
+                    },
+                    "weak_below_db": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "environment",
+                    "devices",
+                    "authorized_only"
+                  ],
+                  "type": "object"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "unique": {
+                  "type": [
+                    "null",
+                    "boolean"
+                  ]
+                }
+              },
+              "required": [
+                "scope",
+                "rows",
+                "total",
+                "offset",
+                "limit",
+                "observations",
+                "gaps"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_version": {
+          "const": 2,
           "type": "integer"
         },
         "schema": {
@@ -10547,6 +10682,51 @@
                         "minimum": 1,
                         "type": "integer"
                       },
+                      "mgmt_ip": {
+                        "description": "完整单播 IP 地址，不接受网段或范围",
+                        "maxLength": 45,
+                        "minLength": 2,
+                        "type": "string"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": null,
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.controller.list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
                       "offset": {
                         "description": "使用上一页 next_offset",
                         "maximum": 2147483647,
@@ -10943,6 +11123,57 @@
         "next_actions": {
           "items": {
             "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "mgmt_ip": {
+                        "description": "完整单播 IP 地址，不接受网段或范围",
+                        "maxLength": 45,
+                        "minLength": 2,
+                        "type": "string"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "environment"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.controller.list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
               {
                 "additionalProperties": false,
                 "properties": {
@@ -18600,7 +18831,7 @@
     }
   },
   "wireless.redundancy": {
-    "description": "核对同批 AP 主备配对、同角色冲突与单侧观测。未指定批次时优先选择授权范围内完整清单，单侧可见不能证明失去保护。",
+    "description": "核对同批 AP 主备、同角色冲突与单侧观测，按已声明的单 AC、堆叠或双 AC 对照实际对端。默认优先选择授权范围内完整清单，单侧可见不能证明失去保护。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -18900,6 +19131,68 @@
                       "complete": {
                         "type": "boolean"
                       },
+                      "expectations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "device_keys": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "evidence_refs": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "mode": {
+                              "type": "string"
+                            },
+                            "paired": {
+                              "type": "integer"
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "role_conflicts": {
+                              "type": "integer"
+                            },
+                            "unexpected_peers": {
+                              "type": "integer"
+                            },
+                            "unverified": {
+                              "type": "integer"
+                            },
+                            "verdict": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "device_keys",
+                            "verdict",
+                            "reason",
+                            "paired",
+                            "role_conflicts",
+                            "unexpected_peers",
+                            "unverified",
+                            "evidence_refs"
+                          ],
+                          "type": "object"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
                       "first_observed_at": {
                         "type": "string"
                       },
@@ -19200,7 +19493,7 @@
           ]
         },
         "result_version": {
-          "const": 1,
+          "const": 2,
           "type": "integer"
         },
         "schema": {
@@ -19492,6 +19785,68 @@
                       "complete": {
                         "type": "boolean"
                       },
+                      "expectations": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "device_keys": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "evidence_refs": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "mode": {
+                              "type": "string"
+                            },
+                            "paired": {
+                              "type": "integer"
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "role_conflicts": {
+                              "type": "integer"
+                            },
+                            "unexpected_peers": {
+                              "type": "integer"
+                            },
+                            "unverified": {
+                              "type": "integer"
+                            },
+                            "verdict": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "device_keys",
+                            "verdict",
+                            "reason",
+                            "paired",
+                            "role_conflicts",
+                            "unexpected_peers",
+                            "unverified",
+                            "evidence_refs"
+                          ],
+                          "type": "object"
+                        },
+                        "type": [
+                          "null",
+                          "array"
+                        ]
+                      },
                       "first_observed_at": {
                         "type": "string"
                       },
@@ -19792,7 +20147,7 @@
           ]
         },
         "result_version": {
-          "const": 1,
+          "const": 2,
           "type": "integer"
         },
         "schema": {
@@ -19946,6 +20301,45 @@
         "next_actions": {
           "items": {
             "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": null,
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.assessment.list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
               {
                 "additionalProperties": false,
                 "properties": {
@@ -20392,6 +20786,51 @@
         "next_actions": {
           "items": {
             "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "device_key": {
+                        "description": "controller.list 返回的设备键",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+                        "type": "string"
+                      },
+                      "environment": {
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                        "type": "string"
+                      },
+                      "limit": {
+                        "default": 50,
+                        "description": "每页 1 至 100 条",
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "description": "使用上一页 next_offset",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "environment"
+                    ],
+                    "type": "object"
+                  },
+                  "operation": {
+                    "const": "wireless.assessment.list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "arguments"
+                ],
+                "type": "object"
+              },
               {
                 "additionalProperties": false,
                 "properties": {

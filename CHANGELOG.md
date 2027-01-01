@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## v0.35.0（2027-01-01）
+
+- 按账号、症状和报障时段核对无线观测，区分目标匹配、控制器覆盖与证据缺口。
+- 巡检支持按事件复核交接。证据不完整时保留待核结论，避免将局部观测当成业务恢复。
+- `wireless.patrol`、`wireless.assessment.list` 和 `wireless.redundancy` 使用 v2 结果。脚本请按 `operation` 和 `result_version` 分流。
+
 ## v0.34.0（2026-12-31）
 
 - 新增 `wireless review`，按原始对象复查两批无线观测。保留缺测、过期与未来时钟提示。

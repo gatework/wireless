@@ -81,6 +81,7 @@ func (a *app) renderRedundancy(v inspectionView, p inspect.Page[inspect.Redundan
 	}
 	a.printf(msgDutyBatch, p.Scope.CollectionID, r.Members, r.Selected)
 	if !r.Complete {
+		a.renderExpectations(r.Expectations)
 		a.printf(msgDutyUnknown, a.nextCommand("coverage"))
 		return nil
 	}
@@ -92,6 +93,11 @@ func (a *app) renderRedundancy(v inspectionView, p inspect.Page[inspect.Redundan
 	}
 	a.printf(msgDutySummary, dutyTime(r.First), dutyTime(r.Last), r.Observations, r.Objects, r.Observations-r.Objects)
 	a.printf(msgDutyPairs, r.Paired, r.RoleConflicts, r.SharedIdle, r.MasterOnly, r.BackupOnly, r.Unknown)
+	if len(r.Expectations) == 0 {
+		a.printf(msgDutyOneSide)
+	} else {
+		a.renderExpectations(r.Expectations)
+	}
 	for _, sample := range r.Samples {
 		a.printf(msgDutySample, peerRelations[sample.Relation], a.inspectionKey(sample.Object.DeviceKey), a.inspectionKey(sample.Object.APKey), dash(sample.TunnelRole), dash(sample.State))
 	}
@@ -100,6 +106,24 @@ func (a *app) renderRedundancy(v inspectionView, p inspect.Page[inspect.Redundan
 		a.printf(msgHistoryNext, a.nextCommand("inspect", "ap", "peers", "--collection-id", p.Scope.CollectionID, "--device-key", obj.DeviceKey, "--ap-key", obj.APKey))
 	}
 	return nil
+}
+
+func (a *app) renderExpectations(checks []inspect.RedundancyCheck) {
+	if len(checks) == 0 {
+		return
+	}
+	a.printf(msgDutyExpectations)
+	for _, check := range checks {
+		keys := make([]string, len(check.DeviceKeys))
+		for i, key := range check.DeviceKeys {
+			keys[i] = a.inspectionKey(key)
+		}
+		reason := firstNonEmpty(dutyExpectedReason[check.Reason], inspectionReason(check.Reason))
+		a.printf(msgDutyExpected, dutyMode[check.Mode], strings.Join(keys, " / "), inspectVerdicts[check.Verdict], reason)
+		if check.RoleConflicts+check.UnexpectedPeers+check.Unverified > 0 {
+			a.printf(msgDutyDifferences, check.Paired, check.RoleConflicts, check.UnexpectedPeers, check.Unverified)
+		}
+	}
 }
 
 func (a *app) coverageDetails(rows []inspect.Coverage) error {
