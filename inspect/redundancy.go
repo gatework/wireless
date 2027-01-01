@@ -15,23 +15,24 @@ import (
 // role conflict remain visible. RoleConflicts counts pairs, not rows.
 // One-sided roles never imply an intended peer, protection loss or failover.
 type Redundancy struct {
-	Selected      int             `json:"selected"`
-	Members       int             `json:"members"`
-	Latest        *patrol.Attempt `json:"latest,omitempty"`
-	First         time.Time       `json:"first_observed_at,omitzero"`
-	Last          time.Time       `json:"last_observed_at,omitzero"`
-	Complete      bool            `json:"complete"`
-	Historical    bool            `json:"historical"`
-	Stale         bool            `json:"stale"`
-	Observations  int             `json:"observations"`
-	Objects       int             `json:"objects"`
-	Paired        int             `json:"paired"`
-	RoleConflicts int             `json:"role_conflicts"`
-	SharedIdle    int             `json:"shared_idle"`
-	MasterOnly    int             `json:"master_only"`
-	BackupOnly    int             `json:"backup_only"`
-	Unknown       int             `json:"unknown"`
-	Samples       []APPeer        `json:"samples"`
+	Selected      int               `json:"selected"`
+	Members       int               `json:"members"`
+	Latest        *patrol.Attempt   `json:"latest,omitempty"`
+	First         time.Time         `json:"first_observed_at,omitzero"`
+	Last          time.Time         `json:"last_observed_at,omitzero"`
+	Complete      bool              `json:"complete"`
+	Historical    bool              `json:"historical"`
+	Stale         bool              `json:"stale"`
+	Observations  int               `json:"observations"`
+	Objects       int               `json:"objects"`
+	Paired        int               `json:"paired"`
+	RoleConflicts int               `json:"role_conflicts"`
+	SharedIdle    int               `json:"shared_idle"`
+	MasterOnly    int               `json:"master_only"`
+	BackupOnly    int               `json:"backup_only"`
+	Unknown       int               `json:"unknown"`
+	Samples       []APPeer          `json:"samples"`
+	Expectations  []RedundancyCheck `json:"expectations,omitempty"`
 }
 
 // Redundancy uses only saved AP commands. A pinned replay never discovers
@@ -108,6 +109,9 @@ func (r *Reader) redundancy(ctx context.Context, q Query, now time.Time) (Page[R
 	}
 	p.Scope.Devices = row.Members
 	if p.take() {
+		if err := r.compareExpectations(ctx, &row, sample, current, p.Gaps); err != nil {
+			return p, err
+		}
 		p.Rows = append(p.Rows, row)
 	}
 	return p, ctx.Err()

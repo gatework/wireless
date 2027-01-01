@@ -274,3 +274,32 @@ func TestToolOverridesOnlyExplicitProfileSSHFields(t *testing.T) {
 		}
 	}
 }
+
+func TestRedundancySettings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"absent", "{}", true},
+		{"mixed", "redundancy: [{mode: single, devices: [ac1]}, {mode: stack, devices: [ac2]}, {mode: dual, devices: [ac3, ac4]}]", true},
+		{"address defaults", "redundancy: [{mode: dual, devices: ['::1', '192.0.2.2']}]", true},
+		{"unknown mode", "redundancy: [{mode: auto, devices: [ac1]}]", false},
+		{"one endpoint", "redundancy: [{mode: dual, devices: [ac1]}]", false},
+		{"physical stack members", "redundancy: [{mode: stack, devices: [ac1, ac2]}]", false},
+		{"self", "redundancy: [{mode: dual, devices: [ac1, ac1]}]", false},
+		{"overlap", "redundancy: [{mode: single, devices: [ac1]}, {mode: dual, devices: [ac2, ac1]}]", false},
+		{"selector", "redundancy: [{mode: single, devices: ['site=lab']}]", false},
+		{"no ID", "redundancy: [{mode: single, devices: ['']}]", false},
+		{"whitespace", "redundancy: [{mode: single, devices: [' ac1'] }]", false},
+		{"typo", "redundancy: [{mode: single, devices: [ac1], device: ac2}]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := bootstrap.ValidateSettings([]byte(tc.body))
+			if (err == nil) != tc.valid {
+				t.Fatalf("unexpected settings result %v", err)
+			}
+		})
+	}
+}

@@ -104,7 +104,7 @@ const (
 	msgInspectConflicting = "--%s 与 --%s 只能选一个"
 	msgInspectNoAC        = "当前授权范围内未找到该控制器，请核对管理 IP 或设备短键。\n"
 	msgInspectChooseAC    = "范围内有 %d 台控制器，列出前 %d 台。用 --ac 指定管理 IP，或复制对应的命令。\n"
-	msgInspectACPick      = "  %s  %s\n"
+	msgInspectACPick      = "  控制器 %s\n"
 	msgInspectControllers = "。可用 inspect controller list 查看控制器"
 	msgInspectAPUnknown   = "AP 表存在缺口，无法确认唯一目标。请先核对清单或用 --ac 限定控制器。\n"
 	msgInspectNoAP        = "该批次在当前范围内未找到匹配的 AP，请核对 AP 编号、IP 或短键。\n"

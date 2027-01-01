@@ -83,8 +83,8 @@ func TestHistoryAssessmentSourceAndPagination(t *testing.T) {
 func TestSavedPairNeedsFullIndependentRounds(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	first := inspect.Assessment{CollectionID: "first", Devices: 2, LinkedOutcomes: 1, FirstObservedAt: at, LastObservedAt: at.Add(time.Minute)}
-	latest := inspect.Assessment{CollectionID: "latest", Devices: 2, LinkedOutcomes: 2, FirstObservedAt: at.Add(2 * time.Minute), LastObservedAt: at.Add(3 * time.Minute)}
+	first := inspect.Assessment{CollectionID: "first", Devices: 2, LinkedDevices: 2, LinkedScopeComplete: true, LinkedOutcomes: 2, FirstObservedAt: at, LastObservedAt: at.Add(time.Minute)}
+	latest := inspect.Assessment{CollectionID: "latest", Devices: 2, LinkedDevices: 2, LinkedScopeComplete: true, LinkedOutcomes: 2, FirstObservedAt: at.Add(2 * time.Minute), LastObservedAt: at.Add(3 * time.Minute)}
 	for _, tc := range []struct {
 		name string
 		edit func(*inspect.Assessment)
@@ -92,6 +92,7 @@ func TestSavedPairNeedsFullIndependentRounds(t *testing.T) {
 	}{
 		{"ready", func(*inspect.Assessment) {}, ""},
 		{"partial", func(v *inspect.Assessment) { v.Devices = 1 }, msgComparePartial},
+		{"same count, different keys", func(v *inspect.Assessment) { v.LinkedScopeComplete = false }, msgComparePartial},
 		{"reuse", func(v *inspect.Assessment) { v.LinkedOutcomes = 0 }, msgCompareUnlinked},
 		{"overlap", func(v *inspect.Assessment) { v.FirstObservedAt = first.LastObservedAt }, msgCompareOverlap},
 		{"backwards", func(v *inspect.Assessment) { v.FirstObservedAt = at.Add(-time.Minute) }, msgCompareOverlap},

@@ -123,10 +123,7 @@ func (a *app) resolveInspection(ctx context.Context, cmd *cobra.Command, rt insp
 			rows = slices.DeleteFunc(rows, func(d inspect.Controller) bool { return !ac.matches(d.DeviceKey, d.Address) })
 		}
 		if len(rows) != 1 {
-			if !a.json {
-				a.controllerChoices(rows, *v)
-			}
-			return errIncomplete
+			return a.inspectionStopped(ctx, v.spec.Name, a.controllerChoices(rows, *v, ac))
 		}
 		v.args["device_key"] = rows[0].DeviceKey
 	}
@@ -145,19 +142,40 @@ func (a *app) resolveInspection(ctx context.Context, cmd *cobra.Command, rt insp
 
 const maxTargetChoices = 10
 
-func (a *app) controllerChoices(rows []inspect.Controller, v inspectionView) {
+// Candidate evidence contains only stable keys. Addresses, AP states and
+// other device text are for the interactive display, never the error payload.
+type targetCandidates struct {
+	Scope inspect.Scope       `json:"scope"`
+	Rows  []inspect.ObjectRef `json:"rows"`
+	Total int                 `json:"total"`
+}
+
+func (a *app) controllerChoices(rows []inspect.Controller, v inspectionView, ac inventoryRef) inspectionAdvice {
+	env, _ := v.args["environment"].(string)
+	id, _ := v.args["collection_id"].(string)
+	g := inspectionAdvice{environment: env, field: "device_key", reason: "ambiguous_controller"}
+	page := targetCandidates{Scope: inspect.Scope{Environment: env, CollectionID: id, Devices: len(rows), AuthorizedOnly: true},
+		Total: len(rows), Rows: []inspect.ObjectRef{}}
 	if len(rows) == 0 {
-		a.printf(msgInspectNoAC)
+		g.reason = "controller_unavailable"
+		g.explain(msgInspectNoAC)
 	} else {
-		a.printf(msgInspectChooseAC, len(rows), min(len(rows), maxTargetChoices))
-		id, _ := v.args["collection_id"].(string)
+		g.explain(msgInspectChooseAC, len(rows), min(len(rows), maxTargetChoices))
 		for _, row := range rows[:min(len(rows), maxTargetChoices)] {
 			args := maps.Clone(v.args)
 			args["device_key"] = row.DeviceKey
-			a.printf(msgInspectACPick, addrCell(row.Address), a.nextCommand(a.candidateArgs(v, args, id)...))
+			page.Rows = append(page.Rows, inspect.ObjectRef{Kind: "controller", DeviceKey: row.DeviceKey})
+			g.explain(msgInspectACPick, addrCell(row.Address))
+			g.read(msgHistoryNext, a.candidateArgs(v, args, id)...)
 		}
 	}
-	a.batchHint("")
+	g.page = page
+	if ac.addr.IsValid() {
+		g.read(msgBatchGuide, "inspect", "controller", "list", "--mgmt-ip", ac.addr.String())
+	} else if ac.key == "" {
+		g.read(msgBatchGuide, "inspect", "controller", "list")
+	}
+	return g
 }
 
 // Match within the selected collection. A result page of size one is not
@@ -186,29 +204,27 @@ func (a *app) resolveAP(ctx context.Context, rt inspection.Runtime, v inspection
 			return nil
 		}
 	}
-	if !a.json {
-		if !ok {
-			if err := a.renderInspectionIssues(doc); err != nil {
-				return err
-			}
-			key, _ := v.args["device_key"].(string)
-			a.batchHint(key)
-		} else {
-			a.apChoices(p, controllers, v)
-		}
+	if !ok {
+		return a.discoveryUnavailable(ctx, v, doc, "ap_key")
 	}
-	return errIncomplete
+	return a.inspectionStopped(ctx, v.spec.Name, a.apChoices(p, controllers, v))
 }
 
-func (a *app) apChoices(p inspect.Page[inspect.AccessPoint], controllers []inspect.Controller, v inspectionView) {
-	a.batchGaps(p.Gaps)
+func (a *app) apChoices(p inspect.Page[inspect.AccessPoint], controllers []inspect.Controller, v inspectionView) inspectionAdvice {
+	g := inspectionAdvice{environment: p.Scope.Environment, field: "ap_key", reason: "ambiguous_ap"}
+	page := targetCandidates{Scope: p.Scope, Total: p.Total, Rows: []inspect.ObjectRef{}}
 	switch {
 	case len(p.Gaps) > 0:
-		a.printf(msgInspectAPUnknown)
+		g.reason = p.Gaps[0]
+		for _, gap := range p.Gaps {
+			g.explain(msgSavedGaps, inspectionReason(gap))
+		}
+		g.explain(msgInspectAPUnknown)
 	case p.Total == 0:
-		a.printf(msgInspectNoAP)
+		g.reason = "ap_unobserved"
+		g.explain(msgInspectNoAP)
 	default:
-		a.printf(msgInspectChooseAP, p.Total, len(p.Rows))
+		g.explain(msgInspectChooseAP, p.Total, len(p.Rows))
 		addresses := make(map[string]netip.Addr, len(controllers))
 		for _, d := range controllers {
 			addresses[d.DeviceKey] = d.Address
@@ -218,10 +234,13 @@ func (a *app) apChoices(p inspect.Page[inspect.AccessPoint], controllers []inspe
 			args := maps.Clone(v.args)
 			args["device_key"], args["ap_key"] = row.Object.DeviceKey, row.Object.APKey
 			next := a.candidateArgs(v, args, p.Scope.CollectionID)
-			a.printf(msgInspectAPPick, addrCell(addresses[row.Object.DeviceKey]), intCell(row.APID), addrCell(row.Address), row.State)
-			a.printf(msgHistoryNext, a.nextCommand(next...))
+			page.Rows = append(page.Rows, row.Object)
+			g.explain(msgInspectAPPick, addrCell(addresses[row.Object.DeviceKey]), intCell(row.APID), addrCell(row.Address), row.State)
+			g.read(msgHistoryNext, next...)
 		}
 	}
 	list := savedDevice([]string{"inspect", "ap", "list", "--collection-id", p.Scope.CollectionID}, p.Scope)
-	a.printf(msgInspectAPList, a.nextCommand(list...))
+	g.read(msgInspectAPList, list...)
+	g.page = page
+	return g
 }

@@ -94,8 +94,11 @@ func (r *Reader) patrol(ctx context.Context, q patrol.Query) (patrol.Report, err
 			p.Before = q.Before
 		}
 	}
-	if !q.Assistant {
-		for key, d := range current {
+	for key, d := range current {
+		if b.sites[key] != d.Site {
+			delete(b.sites, key)
+		}
+		if !q.Assistant {
 			b.names[key] = cmp.Or(d.Name, d.Mgmt.String())
 		}
 	}
@@ -117,8 +120,10 @@ func (r *Reader) enrichPatrol(ctx context.Context, p *patrol.Report, q patrol.Qu
 			return err
 		}
 	}
-	if q.Focus == "redundancy" {
-		return r.focusRedundancy(ctx, p, q.Now)
+	if q.Focus == "redundancy" || len(r.RedundancyExpectations.groups) > 0 {
+		if err := r.focusRedundancy(ctx, p, q); err != nil {
+			return err
+		}
 	}
 	if q.Focus == "ap" && !q.Filtered {
 		p.Breakdown = apHistoryCounts(p.Items)
@@ -332,6 +337,7 @@ func projectPatrol(ctx context.Context, p *patrol.Report, q patrol.Query, a, b e
 		status := clocks.transition(p, a, b, &t, obj, meta)
 		item := patrolItem(q, obj, a, b, t, meta, status)
 		item.HistoryDeviceKey, item.HistoryObjectKey = obj.DeviceKey, obj.APKey
+		b.bindPatrolEvent(&item, q, obj, t, clocks.gap(b, *row, meta))
 		item.Topics = patrolTopics(meta.ID)
 		item.NextAction = patrolReview(p, obj, item, a, b)
 		if item.NextAction != nil {
@@ -465,14 +471,21 @@ func patrolTopics(rule assess.RuleID) []string {
 }
 
 // The focus uses the assessment itself, never the separate inventory reference.
-func (r *Reader) focusRedundancy(ctx context.Context, p *patrol.Report, now time.Time) error {
-	p.NextAction = patrolRead("redundancy", msgReadRedundancy, Query{CollectionID: p.After})
+func (r *Reader) focusRedundancy(ctx context.Context, p *patrol.Report, q patrol.Query) error {
+	now := q.Now
+	action := patrolRead("redundancy", msgReadRedundancy, Query{CollectionID: p.After})
+	if q.Focus == "redundancy" {
+		p.NextAction = action
+	}
 	page, err := r.redundancy(ctx, Query{CollectionID: p.After}, now)
 	if err != nil && !errors.Is(err, environment.ErrReplayUnavailable) {
 		return err
 	}
+	if len(page.Rows) != 0 {
+		r.addExpectationFindings(p, page.Rows[0], action, q)
+	}
 	if len(page.Rows) == 0 || !page.Rows[0].Complete {
-		if ref := p.ObservationCoverage.Reference; ref != nil && ref.ID != p.After {
+		if ref := p.ObservationCoverage.Reference; q.Focus == "redundancy" && ref != nil && ref.ID != p.After {
 			p.NextAction = patrolRead("redundancy", msgHistoricalRedundancy, Query{CollectionID: ref.ID})
 		}
 		if !slices.Contains(p.Gaps, "partial_inventory") {
@@ -486,7 +499,9 @@ func (r *Reader) focusRedundancy(ctx context.Context, p *patrol.Report, now time
 			p.Gaps = append(p.Gaps, gap)
 		}
 	}
-	p.Breakdown = redundancyCounts(row)
+	if q.Focus == "redundancy" {
+		p.Breakdown = redundancyCounts(row)
+	}
 	return ctx.Err()
 }
 

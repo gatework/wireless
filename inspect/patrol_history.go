@@ -131,9 +131,6 @@ func patrolAPRegistrations(sweeps []*sweep) map[*wireless.AccessPoint]bool {
 	for _, snap := range snaps {
 		for i := range snap.AccessPoints.Facts {
 			ap := &snap.AccessPoints.Facts[i]
-			if ap.State != wireless.APIdle {
-				continue
-			}
 			if primary := view.APPrimary(ap); primary != nil {
 				shared[ap], shared[primary] = true, true
 			} else if !shared[ap] && (serials[ap.HardwareSerial()] > 1 || macs[ap.MAC] > 1) {

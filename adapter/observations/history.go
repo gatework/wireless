@@ -3,6 +3,7 @@ package observations
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,12 +16,19 @@ import (
 	"github.com/gatework/netops/v2/store/environment"
 )
 
+// ErrHistoryLimit means no replay could fit the requested member budget.
+var ErrHistoryLimit = errors.New("observations: too many historical members")
+
 // History limits private member replay to the selected immutable device keys.
 // A non-nil empty Targets list deliberately permits no controllers.
 type History struct {
 	Path    string
 	Targets []device.Device
 	Accept  func(d device.Device, prompt string) bool
+	// Runs, when non-nil, selects exact batches in caller order instead of
+	// filtering by publication time. Replay still checks each command clock.
+	Runs       []string
+	MaxMembers int // zero means no limit
 }
 
 type batchMember struct {
@@ -42,10 +50,18 @@ AND started_at<?
 AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))
 ORDER BY started_at,collection_id,device_key`
 
+const historyRunsSQL = `
+SELECT collection_id,device_key,started_at,coalesce(digest,'')
+FROM json_each(?) r JOIN v1_collections c ON c.collection_id=r.value
+JOIN v1_members USING(collection_id) LEFT JOIN collection_hash USING(collection_id)
+WHERE c.module='wireless'
+AND (? IS NULL OR device_key IN (SELECT value FROM json_each(?)))
+ORDER BY r.key,device_key`
+
 // Walk pins the list and batch digests once and verifies one member at a time.
 // On failure callers must discard any accumulated results.
 func (h History) Walk(ctx context.Context, start, end time.Time, visit func(id string, at time.Time, d device.Device, c capture.Capture, r cache.Receipt) error) error {
-	if h.Path == "" || h.Targets != nil && len(h.Targets) == 0 {
+	if h.Path == "" || h.Targets != nil && len(h.Targets) == 0 || h.Runs != nil && len(h.Runs) == 0 {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("history: %w", err)
 		}
@@ -111,20 +127,44 @@ func (ref batchMember) load(ctx context.Context, path, name string) (environment
 	return member, nil
 }
 
+func (h History) selection(keys map[string]bool, start, end time.Time) (string, []any, error) {
+	encoded, err := selectionJSON(keys)
+	if err != nil {
+		return "", nil, err
+	}
+	query := historySQL
+	args := []any{start.UTC().Format(historyTime), end.UTC().Format(historyTime), encoded, encoded}
+	if h.Runs != nil {
+		runs, err := json.Marshal(h.Runs)
+		if err != nil {
+			return "", nil, fmt.Errorf("history: encode runs: %w", err)
+		}
+		query, args = historyRunsSQL, []any{string(runs), encoded, encoded}
+	}
+	if h.MaxMembers > 0 {
+		query += " LIMIT ?"
+		args = append(args, h.MaxMembers+1)
+	}
+	return query, args, nil
+}
+
 func (h History) references(ctx context.Context, start, end time.Time) ([]batchMember, error) {
 	keys := deviceKeys(h.Targets)
+	query, args, err := h.selection(keys, start, end)
+	if err != nil {
+		return nil, err
+	}
 	var members []batchMember
-	err := environment.Read(ctx, h.Path, func(db *sql.DB) error {
-		encoded, err := selectionJSON(keys)
-		if err != nil {
-			return err
-		}
-		rows, err := db.QueryContext(ctx, historySQL, start.UTC().Format(historyTime), end.UTC().Format(historyTime), encoded, encoded)
+	err = environment.Read(ctx, h.Path, func(db *sql.DB) error {
+		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("history: query: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
+			if h.MaxMembers > 0 && len(members) == h.MaxMembers {
+				return ErrHistoryLimit
+			}
 			var m batchMember
 			var ts string
 			if err := rows.Scan(&m.id, &m.key, &ts, &m.digest); err != nil {

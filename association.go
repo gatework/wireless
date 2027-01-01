@@ -10,6 +10,7 @@ import (
 
 // AssociationReport includes all selected controllers, even those that failed to observe clients.
 type AssociationReport struct {
+	Scope        ClientScope             `json:"-"`
 	CollectionID string                  `json:"collection_id"`
 	Subject      string                  `json:"subject"`
 	Controllers  []AssociationController `json:"controllers"`
@@ -25,25 +26,6 @@ type AssociationController struct {
 	InventoryBasis string          `json:"inventory_basis"`
 	ObservedAt     time.Time       `json:"observed_at,omitzero"`
 	ClientGap      string          `json:"client_gap,omitempty"`
-}
-
-// ClientScopeComplete reports whether every selected controller supplied
-// fresh client evidence within one comparison window. A public claim alone
-// cannot establish the absence of competing associations.
-func (r *AssociationReport) ClientScopeComplete() bool {
-	var first, last time.Time
-	for _, c := range r.Controllers {
-		if !c.Status.Complete() || c.ClientGap != "" || c.ObservedAt.IsZero() {
-			return false
-		}
-		if first.IsZero() || c.ObservedAt.Before(first) {
-			first = c.ObservedAt
-		}
-		if c.ObservedAt.After(last) {
-			last = c.ObservedAt
-		}
-	}
-	return SessionTimeVerified(first, last)
 }
 
 // AssociationCandidate is one recorded association. Public exports carry the AP claim.

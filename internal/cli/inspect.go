@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"maps"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -71,7 +72,17 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 	}
 	view := inspectionView{spec: spec, args: args}
 	if !a.env.linked && !runtime.Bound && strings.Contains(spec.Name, ".") {
+		// Validate provided values before projecting them into a local
+		// follow-up. Only the missing identifiers can be filled by discovery.
+		supplied := maps.Clone(item.InputSchema)
+		delete(supplied, "required")
+		if err := op.InputValidator(supplied)(args); err != nil {
+			return a.inspectionArgumentError(cmd, err)
+		}
 		view.auto = cmd.Flags().Lookup("collection-id") != nil && !cmd.Flags().Changed("collection-id")
+		if view.auto {
+			ctx = inspect.WithCollectionGuard(ctx)
+		}
 		if err := a.resolveInspection(ctx, cmd, runtime, &view); err != nil {
 			if errors.Is(err, op.ErrArguments) {
 				return a.inspectionArgumentError(cmd, err)
@@ -79,7 +90,7 @@ func (a *app) inspect(cmd *cobra.Command, spec inspection.Spec) error {
 			return err
 		}
 		if spec.Name == "risk.compare" && args["before"] == nil && args["after"] == nil {
-			if err := a.resolveComparison(ctx, runtime, args); err != nil {
+			if err := a.resolveComparison(ctx, runtime, view); err != nil {
 				return err
 			}
 			view.auto = true

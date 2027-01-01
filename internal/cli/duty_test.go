@@ -146,3 +146,43 @@ func TestDutyReadScopeAndLink(t *testing.T) {
 		t.Fatal(code, text, diag)
 	}
 }
+
+func TestDutyRedundancySettings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, group, want, verdict string
+	}{
+		{"single", "{mode: single, devices: [ac1]}", "单 AC", "not_applicable"},
+		{"stack", "{mode: stack, devices: [ac1]}", "堆叠逻辑入口", "not_applicable"},
+		{"dual", "{mode: dual, devices: [ac1, ac2]}", "当前可见范围不足", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := labHome(t, ac1+ac2)
+			d := batchController("ac1", "198.51.100.1")
+			publishAP(t, home, "saved", d, time.Now().UTC().Add(-time.Minute), cache.SourceCollected, batchAPs)
+			settings := filepath.Join(home, "wireless.yml")
+			if err := os.WriteFile(settings, []byte("redundancy: ["+tc.group+"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"redundancy", "--settings", settings, "--select", "id=ac1"}
+			code, text, diag := labRun(t, home, args...)
+			if code != cli.ExitOK || !strings.Contains(text, tc.want) || !strings.Contains(text, "按当前声明") ||
+				strings.Contains(text, "ac2") || strings.Contains(text, "198.51.100.2") || strings.Contains(text, "不一致") {
+				t.Fatalf("bad scoped output: %d %s %s", code, text, diag)
+			}
+			code, body, diag := labRun(t, home, append(args, "--json")...)
+			var doc struct {
+				Result inspect.Page[inspect.Redundancy]
+			}
+			if code != cli.ExitOK || json.Unmarshal([]byte(body), &doc) != nil || len(doc.Result.Rows) != 1 ||
+				len(doc.Result.Rows[0].Expectations) != 1 || strings.Contains(body, `"ac2"`) {
+				t.Fatalf("bad scoped JSON: %d %s %s", code, body, diag)
+			}
+			c := doc.Result.Rows[0].Expectations[0]
+			if c.Verdict != tc.verdict || !slices.Equal(c.DeviceKeys, []string{cache.DeviceKey(d, "")}) {
+				t.Fatalf("bad expectation: %+v", c)
+			}
+		})
+	}
+}

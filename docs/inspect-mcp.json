@@ -410,7 +410,16 @@
     "structuredContent": {
       "evidence": [],
       "issues": [],
-      "next_actions": [],
+      "next_actions": [
+        {
+          "operation": "wireless.risk.compare",
+          "arguments": {
+            "device_key": "8ac93860533c21ffea5109bbc49a91bc1b536cb891810a0f470ebf1d3f0766b3",
+            "before": "wireless-lab",
+            "after": "newer"
+          }
+        }
+      ],
       "operation": "wireless.assessment.list",
       "request_id": "7CGWCYXDDLUWMOZZJG2LQNKV46",
       "result": {
@@ -424,6 +433,8 @@
           {
             "collection_id": "newer",
             "devices": 1,
+            "linked_devices": 1,
+            "linked_scope_complete": true,
             "outcomes": 7,
             "linked_outcomes": 7,
             "first_observed_at": "2025-01-01T01:00:00Z",
@@ -436,6 +447,8 @@
           {
             "collection_id": "wireless-lab",
             "devices": 1,
+            "linked_devices": 1,
+            "linked_scope_complete": true,
             "outcomes": 7,
             "linked_outcomes": 7,
             "first_observed_at": "2025-01-01T00:00:00Z",
@@ -451,7 +464,7 @@
         "observations": [],
         "gaps": []
       },
-      "result_version": 1,
+      "result_version": 2,
       "schema": "gatework.operation.v2",
       "status": "ok"
     }
@@ -2099,7 +2112,8 @@
               "shared_idle",
               "master_only",
               "backup_only",
-              "unknown"
+              "unknown",
+              "expectations"
             ],
             "code": "stale_evidence",
             "dimension": "access_points",
@@ -2168,7 +2182,7 @@
         },
         "total": 1
       },
-      "result_version": 1,
+      "result_version": 2,
       "schema": "gatework.operation.v2",
       "status": "partial"
     }

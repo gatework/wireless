@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 
@@ -67,6 +68,7 @@ func (rt Runtime) reader(ctx context.Context, env string, policy bool) (*inspect
 		return nil, err
 	}
 	r.Freshness = cfg.Cache.Cache()
+	r.RedundancyExpectations = cfg.RedundancyExpectations
 	if policy {
 		r.Inspector, err = cfg.Inspector(ctx)
 	}
@@ -92,6 +94,10 @@ func (s Spec) invoke(ctx context.Context, rt Runtime, args object) (object, erro
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		out.scope.DeviceKey = q.DeviceKey
+		if reader != nil {
+			out.scope.Environment = reader.Environment
+		}
 		switch {
 		case errors.Is(err, op.ErrDenied):
 			return nil, op.ErrDenied
@@ -114,9 +120,16 @@ func (s Spec) invoke(ctx context.Context, rt Runtime, args object) (object, erro
 		issues = append(issues, object{"code": code})
 		status = "partial"
 	}
+	// Listing saved rounds is successful even when the caller cannot yet
+	// compare them. Report the reason without turning an empty list into an error.
+	if p, ok := out.value.(inspect.Page[inspect.Assessment]); ok {
+		if _, reason := AssessmentPair(p); reason != "" {
+			issues = append(issues, object{"code": reason})
+		}
+	}
 	if out.refs == nil {
 		out.refs = []string{}
 	}
-	return object{"schema": "wireless." + s.Name + ".v1", "status": status, "result": out.value, "issues": issues,
+	return object{"schema": fmt.Sprintf("wireless.%s.v%d", s.Name, ResultVersion(s.Name)), "status": status, "result": out.value, "issues": issues,
 		"evidence": out.refs, "next_actions": s.links(rt, q, out)}, nil
 }

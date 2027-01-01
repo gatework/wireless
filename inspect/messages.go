@@ -47,3 +47,8 @@ func apHistoryCounts(items []patrol.Item) []patrol.Count {
 	}
 	return out
 }
+
+const (
+	msgExpectationMismatch   = "控制器登记关系与冗余预期不符，业务影响待核实"
+	msgExpectationUnverified = "主备关系证据不足，无法核实冗余预期"
+)

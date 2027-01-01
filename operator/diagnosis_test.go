@@ -163,14 +163,22 @@ func TestStationDiagnosisRetainsVerifiedTunnelSources(t *testing.T) {
 	t.Parallel()
 	const mac = "02:00:5e:10:00:01"
 	const ip = "192.0.2.10"
-	for _, role := range []string{"Backup", "Master"} {
-		t.Run(role, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		missing             bool
+	}{
+		{"AC2 primary", "Backup", "Master", false},
+		{"AC1 primary", "Master", "Backup", false},
+		{"both primary", "Master", "Master", false},
+		{"unobserved controller", "Backup", "Master", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			req := fullRequest(t)
 			a, b := req.Member, fullRequest(t).Member
 			b.Device.ID, b.Device.Mgmt = "ac2", netip.MustParseAddr("192.0.2.2")
 			b.Capture.Host = b.Device.Mgmt
-			for m, label := range map[*environment.Member]string{&a: role, &b: "Master"} {
+			for m, label := range map[*environment.Member]string{&a: tc.first, &b: tc.second} {
 				const run = "State                         : Run"
 				ap := &m.Capture.Outputs[1]
 				ap.Raw = strings.Replace(ap.Raw, run, run+"\nBackup type: "+label, 1)
@@ -189,18 +197,35 @@ func TestStationDiagnosisRetainsVerifiedTunnelSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			expected := map[string]bool{a.Receipt.DeviceKey(): true, b.Receipt.DeviceKey(): true}
+			if tc.missing {
+				expected["third"] = true
+			}
+			primary := a.Receipt.DeviceKey()
+			if tc.first == "Backup" {
+				primary = b.Receipt.DeviceKey()
+			}
+			paired := !tc.missing && tc.first != tc.second
 			for _, subject := range []string{mac, ip} {
-				doc, err := DiagnoseStation(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: subject})
+				doc, err := DiagnoseStation(t.Context(), AssociationRequest{
+					DBPath: path, CollectionID: req.Ref.ID, Subject: subject, Scope: wireless.ClientScope{Expected: expected},
+				})
 				raw, readErr := ReadAssociations(t.Context(), AssociationRequest{DBPath: path, CollectionID: req.Ref.ID, Subject: subject})
 				if readErr != nil || len(raw.Candidates) != 2 {
 					t.Fatal("raw location evidence", raw, readErr)
 				}
 				wantClaims, wantRefs := 2, 0
-				if role == "Backup" {
+				if paired {
 					wantClaims, wantRefs = 1, 4
 				}
-				if err != nil || len(doc.Associations.Candidates) != wantClaims || len(doc.TunnelEvidence) != wantRefs || doc.AssociationVerified != (role == "Backup") || (len(doc.Reports) == 1) != doc.AssociationVerified {
+				if err != nil || len(doc.Associations.Candidates) != wantClaims || len(doc.TunnelEvidence) != wantRefs || doc.AssociationVerified != paired || (len(doc.Reports) == 1) != doc.AssociationVerified {
 					t.Fatalf("claims=%d verified=%t reasons=%v err=%v", len(doc.Associations.Candidates), doc.AssociationVerified, doc.Reasons, err)
+				}
+				if paired && doc.Associations.Candidates[0].DeviceKey != primary {
+					t.Fatal("selected the backup AC")
+				}
+				if tc.missing && !slices.Contains(doc.Reasons, "incomplete_controller_scope") {
+					t.Fatalf("missing controller ignored: %v", doc.Reasons)
 				}
 			}
 		})

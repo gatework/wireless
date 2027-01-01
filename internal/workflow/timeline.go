@@ -45,6 +45,7 @@ type StationEvent struct {
 	online         time.Duration
 	onlineKnown    bool
 	tunnel         roam.TunnelEvidence
+	echo           *stationEcho
 	APID           int            `json:"ap_id,omitempty"`
 	AP             string         `json:"ap,omitempty"`
 	SSID           string         `json:"ssid,omitempty"`
@@ -70,6 +71,9 @@ type TimelineOptions struct {
 	// RequireCompleteSweeps checks the authorized scope independently in
 	// each sweep. A standby inventory alone cannot prove station absence.
 	RequireCompleteSweeps bool
+	// RequireExactAbsence prevents tolerated row-count drift from becoming
+	// a negative sample when callers compare complete controller sweeps.
+	RequireExactAbsence bool
 }
 
 // Replay reads verified history only. An absence on one controller says nothing
@@ -101,7 +105,7 @@ func (o TimelineOptions) Replay(ctx context.Context, h History, v Vendor, mac wi
 				observed[m.base.Controller] = true
 				out.ClientSamples++
 			}
-			out.addSnapshot(m)
+			out.addSnapshot(m, o.RequireExactAbsence)
 		}
 		return ctx.Err()
 	})
@@ -233,7 +237,7 @@ func (t *StationTimeline) append(e StationEvent) {
 	t.Events = append(t.Events, e)
 }
 
-func (t *StationTimeline) addSnapshot(m *stationMember) {
+func (t *StationTimeline) addSnapshot(m *stationMember, exactAbsence bool) {
 	s, base := m.snapshot, m.base
 	if e, ok := t.tableEvent(base, wireless.DimensionClients, s.Clients.ObservedAt, s.Clients.Status, "association"); ok {
 		e.SourceDigest = tableDigest(s.Clients)
@@ -243,6 +247,7 @@ func (t *StationTimeline) addSnapshot(m *stationMember) {
 			if c.MAC == t.MAC {
 				e.Replica = m.tunnels.ClientReplica(c)
 				e.tunnel = m.tunnelFor(c)
+				e.echo = m.echoFor(c)
 				e.APID, e.online, e.onlineKnown = c.APID, c.Online, c.OnlineKnown
 				e.AP, e.SSID, e.Address, e.IPv6, e.VLAN = strings.Clone(c.APName), strings.Clone(c.SSID), c.IPv4, c.IPv6, c.VLAN
 				t.append(e)
@@ -250,6 +255,11 @@ func (t *StationTimeline) addSnapshot(m *stationMember) {
 		}
 		if len(t.Events) == start {
 			e.Kind = "absent"
+			// Count drift can be tolerable for positive observations, but
+			// a missing row cannot disprove an association in this poll.
+			if exactAbsence && slices.ContainsFunc(s.Clients.Issues, func(i evidence.Issue) bool { return i.Code == "count_drift" }) {
+				e.Kind, e.Gap = "gap", "incomplete_decode"
+			}
 			t.append(e)
 		}
 	}

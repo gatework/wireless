@@ -173,12 +173,13 @@ func (r *Reader) ResolveCollection(ctx context.Context, q Query) (Page[Collectio
 	if err := ValidateQuery("collection.resolve", q); err != nil {
 		return Page[CollectionChoice]{}, err
 	}
-	return guarded(ctx, r, func(ctx context.Context) (Page[CollectionChoice], error) {
+	var keys []string
+	page, err := guarded(ctx, r, func(ctx context.Context) (Page[CollectionChoice], error) {
 		p, err := newPage[CollectionChoice](r, q)
 		if err != nil {
 			return p, err
 		}
-		keys, err := r.collectionKeys(q)
+		keys, err = r.collectionKeys(q)
 		if err != nil {
 			return p, err
 		}
@@ -205,16 +206,25 @@ func (r *Reader) ResolveCollection(ctx context.Context, q Query) (Page[Collectio
 		}
 		return p, ctx.Err()
 	})
+	if err == nil {
+		if err := r.bindSelection(ctx, q, keys, page); err != nil {
+			return Page[CollectionChoice]{}, err
+		}
+	}
+	return page, err
 }
 
 // For ap.peers the device identifies one end of the tunnel. Both the
 // anchor and any corroborating controllers must be visible to the caller.
-func (r *Reader) collectionKeys(q Query) ([]string, error) {
-	filter := q.DeviceKey
+func collectionFilter(q Query) string {
 	if q.Operation == "ap.peers" {
-		filter = ""
+		return ""
 	}
-	current := r.current(filter)
+	return q.DeviceKey
+}
+
+func (r *Reader) collectionKeys(q Query) ([]string, error) {
+	current := r.current(collectionFilter(q))
 	if _, ok := current[q.DeviceKey]; len(current) == 0 || q.DeviceKey != "" && !ok {
 		return nil, environment.ErrReplayUnavailable
 	}

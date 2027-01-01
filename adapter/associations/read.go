@@ -127,6 +127,9 @@ func (r reader) readControllers(ctx context.Context, db *sql.DB, selector device
 			c.Status = evidence.StatusFailed
 		}
 	}
+	if r.Subject == "" {
+		return nil // Inventory-only pass for an exact account lookup.
+	}
 	return r.readCandidates(ctx, db, keys)
 }
 

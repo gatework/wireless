@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -26,7 +27,7 @@ const assessmentMetadataSQL = `SELECT o.collection_id, o.device_key, o.rule, o.p
   AND v.collection_id=o.collection_id AND v.device_key=o.device_key AND v.status='complete'
  GROUP BY o.collection_id,o.device_key,o.rule,o.policy,v.observation_id`
 
-func assessmentMetadata(ctx context.Context, db *sql.DB, visible [][2]string, page []Assessment) error {
+func assessmentMetadata(ctx context.Context, db *sql.DB, scope []string, visible [][2]string, page []Assessment) error {
 	if len(visible) == 0 {
 		return nil
 	}
@@ -35,9 +36,11 @@ func assessmentMetadata(ctx context.Context, db *sql.DB, visible [][2]string, pa
 		return err
 	}
 	batches := make(map[string]*Assessment, len(page))
+	witnesses := make(map[string]map[string]bool, len(page))
 	for i := range page {
 		page[i].PolicyIDs = []string{}
 		batches[page[i].CollectionID] = &page[i]
+		witnesses[page[i].CollectionID] = make(map[string]bool)
 	}
 	keys, _ := json.Marshal(visible)
 	rows, err := db.QueryContext(ctx, assessmentMetadataSQL, string(keys))
@@ -66,6 +69,7 @@ func assessmentMetadata(ctx context.Context, db *sql.DB, visible [][2]string, pa
 			continue
 		}
 		row.LinkedOutcomes += linked
+		witnesses[id][key] = true
 		if row.FirstObservedAt.IsZero() || at.Before(row.FirstObservedAt) {
 			row.FirstObservedAt = at.UTC()
 		}
@@ -73,9 +77,17 @@ func assessmentMetadata(ctx context.Context, db *sql.DB, visible [][2]string, pa
 			row.LastObservedAt = at.UTC()
 		}
 	}
-	for i := range page {
-		slices.Sort(page[i].PolicyIDs)
-		page[i].PolicyIDs = slices.Compact(page[i].PolicyIDs)
+	// Compare the actual keys before discarding them. Multiple passing
+	// outcomes on one controller cannot stand in for another controller.
+	required := make(map[string]bool, len(scope))
+	for _, key := range scope {
+		required[key] = true
+	}
+	for id, row := range batches {
+		row.LinkedDevices = len(witnesses[id])
+		row.LinkedScopeComplete = len(required) > 0 && maps.Equal(witnesses[id], required)
+		slices.Sort(row.PolicyIDs)
+		row.PolicyIDs = slices.Compact(row.PolicyIDs)
 	}
 	return rows.Err()
 }
